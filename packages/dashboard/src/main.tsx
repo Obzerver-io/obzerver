@@ -1,0 +1,103 @@
+import './styles.css';
+import { StrictMode, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
+import { WindowProvider } from './lib/ctx';
+import { Layout, Logo } from './components/Layout';
+import { api } from './lib/api';
+import { Spinner } from './components/ui';
+import Overview from './pages/Overview';
+import Operations from './pages/Operations';
+import Operation from './pages/Operation';
+import Execution from './pages/Execution';
+import Traces from './pages/Traces';
+import Errors from './pages/Errors';
+import ErrorGroup from './pages/ErrorGroup';
+import Logs from './pages/Logs';
+import Functions from './pages/Functions';
+import Queries from './pages/Queries';
+import UsersPage from './pages/Users';
+import UserDetail from './pages/UserDetail';
+import Profiler from './pages/Profiler';
+import Metrics from './pages/Metrics';
+import Releases from './pages/Releases';
+import ServiceMap from './pages/ServiceMap';
+import Alerts from './pages/Alerts';
+import Issues from './pages/Issues';
+import IssueDetail from './pages/IssueDetail';
+import SettingsPage from './pages/Settings';
+
+function TraceRedirect() {
+  const { traceId } = useParams();
+  const [id, setId] = useState<number | null | undefined>(undefined);
+  useEffect(() => { api(`/api/traces/${traceId}`).then((d: any) => setId(d.execution.id)).catch(() => setId(null)); }, [traceId]);
+  if (id === undefined) return <Spinner />;
+  if (id === null) return <div className="text-mute py-10 text-center">Trace {traceId} not found.</div>;
+  return <Navigate to={`/executions/${id}${window.location.search}`} replace />;
+}
+
+function Login({ onDone }: { onDone: () => void }) {
+  const [pw, setPw] = useState('');
+  const [err, setErr] = useState('');
+  return (
+    <div className="h-full flex items-center justify-center">
+      <form className="card p-6 w-[340px] flex flex-col gap-4" onSubmit={async (e) => {
+        e.preventDefault();
+        try { await api('/api/auth/login', { method: 'POST', json: { password: pw } }); onDone(); } catch { setErr('Wrong password'); }
+      }}>
+        <div className="flex items-center gap-2.5"><Logo size={28} /><div className="font-semibold text-[16px]">Tracebeam</div></div>
+        <input type="password" autoFocus className="input" placeholder="Dashboard password" value={pw} onChange={(e) => setPw(e.target.value)} />
+        {err && <div className="text-[#ff8a8a] text-[12px]">{err}</div>}
+        <button className="btn btn-primary justify-center">Sign in</button>
+      </form>
+    </div>
+  );
+}
+
+function App() {
+  const [auth, setAuth] = useState<'loading' | 'ok' | 'login'>('loading');
+  const check = () => api<{ required: boolean; ok: boolean }>('/api/auth').then((a) => setAuth(a.ok ? 'ok' : 'login')).catch(() => setAuth('ok'));
+  useEffect(() => {
+    check();
+    const h = () => setAuth('login');
+    window.addEventListener('tb:unauthorized', h);
+    return () => window.removeEventListener('tb:unauthorized', h);
+  }, []);
+  if (auth === 'loading') return <Spinner />;
+  if (auth === 'login') return <Login onDone={() => setAuth('ok')} />;
+  return (
+    <BrowserRouter>
+      <WindowProvider>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route index element={<Overview />} />
+            <Route path="requests" element={<Operations kind="http" />} />
+            <Route path="jobs" element={<Operations kind="job" />} />
+            <Route path="operations/:kind/:service/:name" element={<Operation />} />
+            <Route path="executions/:id" element={<Execution />} />
+            <Route path="traces" element={<Traces />} />
+            <Route path="traces/:traceId" element={<TraceRedirect />} />
+            <Route path="map" element={<ServiceMap />} />
+            <Route path="errors" element={<Errors />} />
+            <Route path="errors/:fp" element={<ErrorGroup />} />
+            <Route path="logs" element={<Logs />} />
+            <Route path="functions" element={<Functions />} />
+            <Route path="queries" element={<Queries />} />
+            <Route path="users" element={<UsersPage />} />
+            <Route path="users/:id" element={<UserDetail />} />
+            <Route path="profiler" element={<Profiler />} />
+            <Route path="metrics" element={<Metrics />} />
+            <Route path="releases" element={<Releases />} />
+            <Route path="alerts" element={<Alerts />} />
+            <Route path="issues" element={<Issues />} />
+            <Route path="issues/:id" element={<IssueDetail />} />
+            <Route path="settings" element={<SettingsPage />} />
+            <Route path="*" element={<div className="text-mute py-10 text-center">Not found</div>} />
+          </Route>
+        </Routes>
+      </WindowProvider>
+    </BrowserRouter>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);

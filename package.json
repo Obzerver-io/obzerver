@@ -1,0 +1,25 @@
+{
+  "name": "tracebeam",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
+  "workspaces": [
+    "packages/sdk",
+    "packages/server",
+    "packages/dashboard",
+    "examples/express-shop",
+    "examples/fastify-billing"
+  ],
+  "scripts": {
+    "build": "npm run build -w @tracebeam/dashboard",
+    "start": "node packages/server/bin/tracebeam.js",
+    "seed": "node packages/server/bin/tracebeam.js seed",
+    "demo": "node scripts/demo.js",
+    "dev:dashboard": "npm run dev -w @tracebeam/dashboard",
+    "test": "node --test --test-force-exit packages/sdk/test/sdk.test.js packages/server/test/server.test.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "MIT"
+}

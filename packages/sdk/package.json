@@ -1,0 +1,19 @@
+{
+  "name": "@tracebeam/node",
+  "version": "0.1.0",
+  "description": "Zero-config observability SDK for Express and Fastify",
+  "main": "src/index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./register": "./register.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "register.js", "index.d.ts"],
+  "keywords": ["express", "fastify", "observability", "tracing", "apm", "errors", "logs"],
+  "license": "MIT",
+  "engines": { "node": ">=18.19" }
+}

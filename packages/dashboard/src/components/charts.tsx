@@ -1,0 +1,119 @@
+import { useState, type ReactNode } from 'react';
+import { ResponsiveContainer, ComposedChart, Area, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ReferenceLine, BarChart, Cell } from 'recharts';
+import { axisTime, time } from '../lib/format';
+import { useWin } from '../lib/ctx';
+
+export const SERIES = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];
+export const STATUS = { good: '#0ca30c', warn: '#fab219', serious: '#ec835a', crit: '#d03b3b' };
+
+export interface SeriesDef {
+  key: string;
+  label: string;
+  color: string;
+  type?: 'area' | 'line' | 'bar';
+  stack?: string;
+  dashed?: boolean;
+}
+
+function TipBox({ active, payload, label, fmt, series }: any) {
+  if (!active || !payload || !payload.length) return null;
+  const rows = (series as SeriesDef[]).map((s) => ({ s, p: payload.find((x: any) => x.dataKey === s.key) })).filter((x) => x.p && x.p.value != null);
+  return (
+    <div className="rounded-lg border border-line2 px-3 py-2 text-[12px] shadow-xl" style={{ background: 'rgba(20,20,27,.97)', minWidth: 150 }}>
+      <div className="text-mute mb-1.5">{time(label, true)}</div>
+      {rows.map(({ s, p }) => (
+        <div key={s.key} className="flex items-center justify-between gap-4 py-[1px]">
+          <span className="flex items-center gap-1.5 text-ink2"><span className="inline-block w-2 h-2 rounded-sm" style={{ background: s.color }} />{s.label}</span>
+          <span className="tabular-nums font-medium">{fmt(p.value, s.key)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Legend({ series }: { series: SeriesDef[] }) {
+  if (series.length < 2) return null;
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-ink2">
+      {series.map((s) => (
+        <span key={s.key} className="inline-flex items-center gap-1.5">
+          <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: s.color, opacity: s.dashed ? 0.6 : 1 }} />{s.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Time series with crosshair tooltip. Drag across the plot to zoom the global
+ * time window to the selection.
+ */
+export function TimeChart({ data, series, height = 180, fmt = (v: number) => String(v), yFmt, zoom = true, markers, onPointClick }: {
+  data: any[]; series: SeriesDef[]; height?: number; fmt?: (v: number, key?: string) => string; yFmt?: (v: number) => string; zoom?: boolean;
+  markers?: { t: number; label: string; color?: string }[]; onPointClick?: (t: number) => void;
+}) {
+  const win = useWin();
+  const [sel, setSel] = useState<{ a?: number; b?: number }>({});
+  const span = data.length > 1 ? data[data.length - 1].t - data[0].t : 3600e3;
+  const hasBars = series.some((s) => s.type === 'bar');
+  return (
+    <div style={{ height }} className="select-none">
+      <ResponsiveContainer width="100%" height="100%">
+        <ComposedChart data={data} margin={{ top: 6, right: 6, bottom: 0, left: -8 }} barCategoryGap={1}
+          onMouseDown={(e: any) => zoom && e && e.activeLabel && setSel({ a: e.activeLabel })}
+          onMouseMove={(e: any) => sel.a && e && e.activeLabel && setSel((s) => ({ ...s, b: e.activeLabel }))}
+          onMouseUp={() => {
+            if (sel.a && sel.b && sel.a !== sel.b) win.setCustom(Math.min(sel.a, sel.b), Math.max(sel.a, sel.b));
+            else if (sel.a && onPointClick) onPointClick(sel.a);
+            setSel({});
+          }}>
+          <CartesianGrid vertical={false} />
+          <XAxis dataKey="t" type={hasBars ? 'category' : 'number'} domain={['dataMin', 'dataMax']} scale={hasBars ? 'auto' : 'time'} tickFormatter={(t) => axisTime(t, span)} tickLine={false} axisLine={{ stroke: '#2a2a35' }} minTickGap={40} />
+          <YAxis tickFormatter={yFmt || ((v) => fmt(v))} tickLine={false} axisLine={false} width={60} allowDecimals />
+          <Tooltip content={<TipBox fmt={fmt} series={series} />} cursor={{ stroke: '#55556a', strokeWidth: 1, fill: 'rgba(255,255,255,.03)' }} isAnimationActive={false} />
+          {series.map((s) => {
+            if (s.type === 'bar') return <Bar key={s.key} dataKey={s.key} stackId={s.stack} fill={s.color} isAnimationActive={false} maxBarSize={14} radius={s.stack ? 0 : [3, 3, 0, 0]} stroke="var(--color-panel)" strokeWidth={s.stack ? 1 : 0} />;
+            if (s.type === 'line' || !s.type) return <Line key={s.key} dataKey={s.key} stroke={s.color} strokeWidth={2} strokeDasharray={s.dashed ? '4 3' : undefined} dot={false} activeDot={{ r: 4, stroke: 'var(--color-panel)', strokeWidth: 2 }} isAnimationActive={false} connectNulls />;
+            return <Area key={s.key} dataKey={s.key} stackId={s.stack} stroke={s.color} strokeWidth={2} fill={s.color} fillOpacity={0.14} dot={false} activeDot={{ r: 4, stroke: 'var(--color-panel)', strokeWidth: 2 }} isAnimationActive={false} connectNulls />;
+          })}
+          {markers?.map((m) => <ReferenceLine key={`${m.t}${m.label}`} x={m.t} stroke={m.color || '#ff6b9d'} strokeDasharray="3 3" label={{ value: m.label, position: 'insideTopLeft', fill: m.color || '#ff6b9d', fontSize: 10 }} />)}
+          {sel.a && sel.b && <ReferenceArea x1={sel.a} x2={sel.b} fill="#ff3d7f" fillOpacity={0.12} stroke="#ff3d7f" strokeOpacity={0.4} />}
+        </ComposedChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+export function ChartCard({ title, sub, series, children, right }: { title: ReactNode; sub?: ReactNode; series?: SeriesDef[]; children: ReactNode; right?: ReactNode }) {
+  return (
+    <section className="card">
+      <div className="card-h">
+        <div className="flex items-baseline gap-2"><span>{title}</span>{sub && <span className="card-sub">{sub}</span>}</div>
+        <div className="flex items-center gap-3">{series && <Legend series={series} />}{right}</div>
+      </div>
+      <div className="px-2 pb-2 pt-2">{children}</div>
+    </section>
+  );
+}
+
+/** Simple categorical histogram. */
+export function Histogram({ data, height = 150, color = SERIES[0], highlight }: { data: { label: string; count: number }[]; height?: number; color?: string; highlight?: (d: any) => boolean }) {
+  return (
+    <div style={{ height }}>
+      <ResponsiveContainer width="100%" height="100%">
+        <BarChart data={data} margin={{ top: 6, right: 4, bottom: 0, left: -18 }} barCategoryGap={2}>
+          <CartesianGrid vertical={false} />
+          <XAxis dataKey="label" tickLine={false} axisLine={{ stroke: '#2a2a35' }} interval={0} tick={{ fontSize: 9.5 }} />
+          <YAxis tickLine={false} axisLine={false} allowDecimals={false} />
+          <Tooltip cursor={{ fill: 'rgba(255,255,255,.04)' }} isAnimationActive={false}
+            content={({ active, payload }: any) => active && payload?.length ? (
+              <div className="rounded-lg border border-line2 px-3 py-1.5 text-[12px]" style={{ background: 'rgba(20,20,27,.97)' }}>{payload[0].payload.label}: <b>{payload[0].value}</b> calls</div>
+            ) : null} />
+          <Bar dataKey="count" radius={[3, 3, 0, 0]} isAnimationActive={false}>
+            {data.map((d, i) => <Cell key={i} fill={highlight && highlight(d) ? STATUS.serious : color} />)}
+          </Bar>
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}

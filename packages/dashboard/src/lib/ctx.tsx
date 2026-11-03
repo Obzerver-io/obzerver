@@ -1,0 +1,102 @@
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { api } from './api';
+
+export const RANGES = [
+  { id: '15m', label: '15m', ms: 15 * 60e3 },
+  { id: '1h', label: '1h', ms: 3600e3 },
+  { id: '6h', label: '6h', ms: 6 * 3600e3 },
+  { id: '24h', label: '24h', ms: 86400e3 },
+  { id: '7d', label: '7d', ms: 7 * 86400e3 },
+];
+
+export interface Meta {
+  services: { id: string; lastSeen: number; frameworks: string[]; instances: string[]; environment: string; sdk: string; node: string }[];
+  versions: { service: string; version: string; first: number; last: number }[];
+  counts: { traces: number; errors: number; logs: number };
+  unreadAlerts: number;
+  openIssues: number;
+}
+
+interface Ctx {
+  range: string;
+  rangeMs: number;
+  from: number;
+  to: number;
+  service: string;
+  tick: number;
+  live: boolean;
+  setRange(r: string): void;
+  setService(s: string): void;
+  setLive(v: boolean): void;
+  setCustom(from: number, to: number): void;
+  refresh(): void;
+  /** query string for the current window (from/to/service) */
+  q: (extra?: Record<string, unknown>) => string;
+  meta: Meta | null;
+}
+
+const C = createContext<Ctx>(null as unknown as Ctx);
+
+export function WindowProvider({ children }: { children: ReactNode }) {
+  const [sp, setSp] = useSearchParams();
+  const range = sp.get('range') || '1h';
+  const service = sp.get('service') || '';
+  const customFrom = Number(sp.get('from')) || 0;
+  const customTo = Number(sp.get('to')) || 0;
+  const [tick, setTick] = useState(0);
+  const [live, setLive] = useState(true);
+  const [meta, setMeta] = useState<Meta | null>(null);
+  const rangeMs = RANGES.find((r) => r.id === range)?.ms ?? 3600e3;
+
+  useEffect(() => {
+    if (!live || customFrom) return;
+    const t = setInterval(() => setTick((x) => x + 1), 30000);
+    return () => clearInterval(t);
+  }, [live, customFrom]);
+
+  useEffect(() => { api<Meta>('/api/meta').then(setMeta).catch(() => {}); }, [tick]);
+
+  const { from, to } = useMemo(() => {
+    if (customFrom && customTo) return { from: customFrom, to: customTo };
+    const now = Date.now();
+    return { from: now - rangeMs, to: now };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rangeMs, tick, customFrom, customTo]);
+
+  const update = (patch: Record<string, string | null>) => {
+    const next = new URLSearchParams(sp);
+    for (const [k, v] of Object.entries(patch)) { if (v === null || v === '') next.delete(k); else next.set(k, v); }
+    setSp(next, { replace: true });
+  };
+
+  const value: Ctx = {
+    range: customFrom ? 'custom' : range, rangeMs: to - from, from, to, service, tick, live, meta,
+    setRange: (r) => update({ range: r, from: null, to: null }),
+    setService: (s) => update({ service: s }),
+    setLive,
+    setCustom: (f, t) => update({ from: String(Math.round(f)), to: String(Math.round(t)) }),
+    refresh: () => setTick((x) => x + 1),
+    q: (extra = {}) => {
+      const p = new URLSearchParams({ from: String(from), to: String(to) });
+      if (service) p.set('service', service);
+      for (const [k, v] of Object.entries(extra)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
+      return `?${p}`;
+    },
+  };
+  return <C.Provider value={value}>{children}</C.Provider>;
+}
+
+export const useWin = () => useContext(C);
+
+/** Keep range/service when navigating. */
+export function useLinkQS() {
+  const [sp] = useSearchParams();
+  return (path: string) => {
+    const keep = new URLSearchParams();
+    for (const k of ['range', 'service', 'from', 'to']) { const v = sp.get(k); if (v) keep.set(k, v); }
+    const s = keep.toString();
+    if (!s) return path;
+    return path.includes('?') ? `${path}&${s}` : `${path}?${s}`;
+  };
+}

@@ -1,0 +1,123 @@
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, RefreshCw, X, Search } from 'lucide-react';
+import { RANGES, useWin, useLinkQS } from '../lib/ctx';
+import { time } from '../lib/format';
+import { useEffect, useState } from 'react';
+
+const NAV = [
+  { items: [{ to: '/', label: 'Overview', Icon: LayoutDashboard, end: true }] },
+  { title: 'Activity', items: [
+    { to: '/requests', label: 'Requests', Icon: Activity },
+    { to: '/jobs', label: 'Jobs', Icon: Workflow },
+    { to: '/traces', label: 'Traces', Icon: GitBranch },
+    { to: '/map', label: 'Service map', Icon: Network },
+  ] },
+  { title: 'Diagnose', items: [
+    { to: '/errors', label: 'Errors', Icon: Bug },
+    { to: '/logs', label: 'Logs', Icon: ScrollText },
+    { to: '/functions', label: 'Functions', Icon: Boxes },
+    { to: '/queries', label: 'Queries', Icon: Database },
+    { to: '/users', label: 'Users', Icon: Users },
+  ] },
+  { title: 'Runtime', items: [
+    { to: '/profiler', label: 'Profiler', Icon: Cpu },
+    { to: '/metrics', label: 'Custom metrics', Icon: Gauge },
+    { to: '/releases', label: 'Releases', Icon: Rocket },
+  ] },
+  { title: 'Respond', items: [
+    { to: '/alerts', label: 'Alerts', Icon: Bell, badge: 'alerts' },
+    { to: '/issues', label: 'Issues', Icon: ClipboardList, badge: 'issues' },
+  ] },
+];
+
+export function Logo({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden>
+      <defs><filter id="glow"><feGaussianBlur stdDeviation="1.2" result="b" /><feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge></filter></defs>
+      <rect width="32" height="32" rx="8" fill="#17171f" />
+      <path d="M4 18h6l3-9 5 15 3-6h7" fill="none" stroke="#ff3d7f" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" filter="url(#glow)" />
+    </svg>
+  );
+}
+
+export function Layout() {
+  const win = useWin();
+  const link = useLinkQS();
+  const nav = useNavigate();
+  const [traceQ, setTraceQ] = useState('');
+  const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0 };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); document.getElementById('global-search')?.focus(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  return (
+    <div className="flex h-full">
+      <aside className="w-[214px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14]">
+        <div className="h-[52px] flex items-center gap-2.5 px-4 border-b border-line">
+          <Logo />
+          <div className="leading-tight">
+            <div className="font-semibold tracking-tight text-[14px]">Tracebeam</div>
+            <div className="text-[10.5px] text-mute">Express · Fastify</div>
+          </div>
+        </div>
+        <nav className="flex-1 overflow-y-auto px-2 py-3 flex flex-col gap-4">
+          {NAV.map((g, i) => (
+            <div key={i}>
+              {g.title && <div className="px-2 pb-1 text-[10.5px] uppercase tracking-wider text-mute font-medium">{g.title}</div>}
+              {g.items.map((it: any) => (
+                <NavLink key={it.to} to={link(it.to)} end={it.end}
+                  className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e] hover:text-ink'}`}>
+                  {({ isActive }) => (<>
+                    <it.Icon size={15} style={{ color: isActive ? '#ff3d7f' : undefined }} />
+                    <span className="flex-1">{it.label}</span>
+                    {it.badge && badges[it.badge] > 0 && <span className="text-[10px] font-semibold px-1.5 rounded-full" style={{ background: it.badge === 'alerts' ? '#d03b3b' : '#2a2a36', color: '#fff' }}>{badges[it.badge]}</span>}
+                  </>)}
+                </NavLink>
+              ))}
+            </div>
+          ))}
+        </nav>
+        <div className="px-2 py-2 border-t border-line">
+          <NavLink to={link('/settings')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
+            <Settings size={15} /> Setup & settings
+          </NavLink>
+        </div>
+      </aside>
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header className="h-[52px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14]">
+          <form className="relative" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
+            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
+            <input id="global-search" className="input pl-8 w-[300px]" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
+            <span className="kbd absolute right-2 top-1/2 -translate-y-1/2">/</span>
+          </form>
+          <div className="flex-1" />
+          <select className="select" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
+            <option value="">All applications</option>
+            {win.meta?.services.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+          </select>
+          {win.range === 'custom' ? (
+            <div className="flex items-center gap-1 pill !h-[30px] !px-2.5 !text-[12px]" style={{ borderColor: '#5a2340', color: '#ff9cc0' }}>
+              {time(win.from, true)} → {time(win.to, true)}
+              <button className="ml-1 hover:text-white" onClick={() => win.setRange('1h')} title="Back to live window"><X size={12} /></button>
+            </div>
+          ) : (
+            <div className="seg">
+              {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
+            </div>
+          )}
+          <button className="btn" onClick={() => win.setLive(!win.live)} title="Auto-refresh every 30s">
+            <span className={`w-1.5 h-1.5 rounded-full ${win.live && win.range !== 'custom' ? 'live-dot' : ''}`} style={{ background: win.live && win.range !== 'custom' ? '#0ca30c' : '#55556a' }} />
+            {win.live && win.range !== 'custom' ? 'Live' : 'Paused'}
+          </button>
+          <button className="btn px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={13} /></button>
+        </header>
+        <main className="flex-1 overflow-y-auto">
+          <div className="max-w-[1500px] mx-auto px-5 py-5"><Outlet /></div>
+        </main>
+      </div>
+    </div>
+  );
+}

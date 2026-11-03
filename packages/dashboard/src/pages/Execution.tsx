@@ -1,0 +1,158 @@
+import { useState } from 'react';
+import { useParams, Link, useNavigate } from 'react-router-dom';
+import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert } from 'lucide-react';
+import { api, useApi } from '../lib/api';
+import { useLinkQS } from '../lib/ctx';
+import { ms, time, enc, bytes } from '../lib/format';
+import { Card, Spinner, ErrorBox, OpName, StatusBadge, CopyButton, KV, StateTag, Empty } from '../components/ui';
+import { Waterfall } from '../components/Waterfall';
+import { StackTrace } from '../components/StackTrace';
+import { opLink } from './Overview';
+import { LogLine } from './Logs';
+
+export default function Execution() {
+  const { id } = useParams();
+  const link = useLinkQS();
+  const nav = useNavigate();
+  const { data, error } = useApi<any>(`/api/executions/${id}`, [id]);
+  const [creating, setCreating] = useState(false);
+  if (error) return <ErrorBox error={error} />;
+  if (!data) return <Spinner />;
+  const e = data.execution;
+  const b = data.baseline;
+  const err = data.errors.find((x: any) => !x.handled) || data.errors[0];
+  const t0 = e.ts;
+  const rootOffset = Math.min(...data.waterfall.spans.filter((s: any) => s.executionId === e.id).map((s: any) => s.start));
+  const logs = data.logs.map((l: any) => ({ ...l, offset: l.ts - t0 + (Number.isFinite(rootOffset) ? rootOffset : 0) }));
+  const host = data.host;
+  const pressure = host && host.baseline && ((host.cpu > host.baseline.cpu * 1.5 && host.cpu > 40) || (host.elP99 > host.baseline.elP99 * 2 && host.elP99 > 50));
+
+  const createIssue = async () => {
+    setCreating(true);
+    try {
+      const r = await api<{ id: number }>('/api/issues', { method: 'POST', json: {
+        title: err ? `${err.class}: ${err.message.slice(0, 100)}` : `${e.name} ${e.failed ? 'failed' : 'slow'} (${ms(e.duration)})`,
+        severity: e.failed ? 'high' : 'medium', service: e.service,
+        sourceType: err ? 'error' : 'execution', sourceRef: err ? err.fingerprint : String(e.id),
+        description: `From execution #${e.id} (trace ${e.traceId}) at ${new Date(e.ts).toISOString()}.`,
+      } });
+      nav(link(`/issues/${r.id}`));
+    } finally { setCreating(false); }
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Link to={link(opLink(e.kind, e.service, e.name))} className="text-mute hover:text-ink text-[12px] -mb-2">← {e.name}</Link>
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-3">
+            <h1 className="text-[19px] font-semibold tracking-tight"><OpName name={e.name} /></h1>
+            <StatusBadge status={e.status} />
+            {e.failed ? <StateTag kind="crit">failed</StateTag> : e.status >= 400 ? <StateTag kind="warn">client error</StateTag> : <StateTag kind="good">ok</StateTag>}
+          </div>
+          <div className="text-ink2 mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[12.5px]">
+            <span>{time(e.ts, true)}</span>
+            <span className="font-medium text-ink">{ms(e.duration)}</span>
+            <span>{e.service}{e.version && <span className="mono text-mute">@{e.version}</span>}</span>
+            {e.path && e.kind === 'http' && <span className="mono text-mute">{e.method} {e.path}</span>}
+            {e.userId && <Link className="link" to={link(`/users/${enc(e.userId)}`)}>{e.userId}</Link>}
+            <span className="mono text-mute text-[11.5px]">trace {e.traceId}</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <CopyButton text={e.traceId} label="Trace id" />
+          {data.worthInvestigating && (
+            <CopyButton className="btn btn-primary" label="Copy agent prompt" text={async () => (await api<{ prompt: string }>(`/api/executions/${e.id}/prompt`)).prompt} />
+          )}
+          {data.issue ? (
+            <button className="btn" onClick={() => nav(link(`/issues/${data.issue.id}`))}><ExternalLink size={13} />Issue #{data.issue.id}</button>
+          ) : (e.failed || err) && (
+            <button className="btn" disabled={creating} onClick={createIssue}><ClipboardPlus size={13} />Create issue</button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        <Card title="Compared with this route">
+          {b.samples ? (
+            <div className="flex flex-col gap-2">
+              <div className="text-[15px]">
+                {b.slowerThanPct >= 50
+                  ? <>Slower than <b style={{ color: b.slowerThanPct >= 95 ? '#ffb38a' : undefined }}>{b.slowerThanPct}%</b> of calls</>
+                  : <>Faster than <b>{100 - b.slowerThanPct}%</b> of calls</>}
+              </div>
+              <KV items={[['Route average', ms(b.avg)], ['Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`]]} />
+            </div>
+          ) : <span className="text-mute">Not enough history.</span>}
+        </Card>
+        <Card title="Host at the time" right={pressure ? <StateTag kind="serious">under pressure</StateTag> : host ? <StateTag kind="good">normal</StateTag> : null}>
+          {host ? (
+            <KV items={[
+              ['Instance', <span className="mono text-[11.5px]">{e.instance}</span>],
+              ['CPU', <>{host.cpu?.toFixed(0)}% <span className="text-mute">(hour avg {host.baseline?.cpu?.toFixed(0)}%)</span></>],
+              ['Event loop p99', <>{ms(host.elP99)} <span className="text-mute">(avg {ms(host.baseline?.elP99)})</span></>],
+              ['Memory', bytes(host.rss)],
+            ]} />
+          ) : <span className="text-mute">No runtime sample near this execution.</span>}
+        </Card>
+        <Card title="Request">
+          <KV items={[
+            ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : 'HTTP'],
+            ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
+            ['Services in trace', data.waterfall.services.join(', ')],
+            ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+            ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
+          ]} />
+        </Card>
+      </div>
+
+      {err && (
+        <Card title={<span className="flex items-center gap-2"><TriangleAlert size={14} style={{ color: '#ff7070' }} /><span className="text-[#ff9b9b]">{err.class}</span></span>}
+          sub={err.handled ? 'handled' : 'unhandled'} right={<Link className="btn h-7" to={link(`/errors/${err.fingerprint}`)}>Error group</Link>}>
+          <div className="mb-3 text-[13px]">{err.message}</div>
+          <StackTrace frames={err.frames} stack={err.stack} />
+        </Card>
+      )}
+
+      <Card title="Waterfall" sub={data.waterfall.services.length > 1 ? `distributed across ${data.waterfall.services.length} services` : undefined} pad>
+        {e.sampled || data.waterfall.services.length > 1 ? <Waterfall spans={data.waterfall.spans} logs={logs} /> : (
+          <Empty title="Span detail not kept" icon={<Gauge size={20} />}>This execution was not sampled. Failed, slow and sampled executions keep their full waterfall (tracesSampleRate).</Empty>
+        )}
+      </Card>
+
+      {data.waterfall.executions.length > 1 && (
+        <Card title="Executions in this trace" pad={false}>
+          <div className="flex flex-col">
+            {data.waterfall.executions.map((x: any) => (
+              <Link key={x.id} to={link(`/executions/${x.id}`)} className={`flex items-center gap-3 px-3.5 py-2 border-b border-[#1d1d26] last:border-0 hover:bg-[#181821] ${x.id === e.id ? 'bg-[#16161f]' : ''}`}>
+                <span className="w-28 text-ink2">{x.service}</span><OpName name={x.name} /><span className="ml-auto"><StatusBadge status={x.status} /></span><span className="w-20 text-right tabular-nums">{ms(x.duration)}</span>
+              </Link>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+        <Card title="Logs" sub={`${data.logs.length} line${data.logs.length === 1 ? '' : 's'} written during this trace`} pad={false} className={e.capture ? 'xl:col-span-2' : 'xl:col-span-3'}>
+          {data.logs.length ? (
+            <div className="max-h-[360px] overflow-auto">{logs.map((l: any) => <LogLine key={l.id} l={l} offset={l.offset} />)}</div>
+          ) : <Empty title="No logs for this trace">Logs written with console, pino (tracebeam.pino()) or tracebeam.log() inside the request are correlated automatically.</Empty>}
+        </Card>
+        {e.capture && (
+          <Card title="Captured request" sub={`kept because the request was ${e.capture.reason}`}>
+            <div className="flex flex-col gap-3">
+              {e.capture.headers && <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Request headers</div><div className="code text-[11.5px]">{Object.entries(e.capture.headers).map(([k, v]) => `${k}: ${v}`).join('\n')}</div></div>}
+              {e.capture.query && <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Query</div><div className="code text-[11.5px]">{e.capture.query}</div></div>}
+              {e.capture.body && <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Request body</div><div className="code text-[11.5px] !whitespace-pre-wrap">{prettyJson(e.capture.body)}</div></div>}
+              <div className="text-mute text-[11px] flex items-center gap-1"><Bot size={11} />Redacted inside your process before sending.</div>
+            </div>
+          </Card>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function prettyJson(s: string) {
+  try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; }
+}

@@ -1,0 +1,222 @@
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Check, Copy, Loader2, AlertTriangle, ArrowUp, ArrowDown, Inbox, CircleAlert, CircleCheck, CircleDot, ChevronUp, ChevronDown } from 'lucide-react';
+
+export function Card({ title, sub, right, children, className = '', pad = true }: { title?: ReactNode; sub?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; pad?: boolean }) {
+  return (
+    <section className={`card ${className}`}>
+      {(title || right) && (
+        <div className="card-h">
+          <div className="flex items-baseline gap-2 min-w-0"><span className="truncate">{title}</span>{sub && <span className="card-sub truncate">{sub}</span>}</div>
+          {right}
+        </div>
+      )}
+      <div className={pad ? 'p-3.5' : ''}>{children}</div>
+    </section>
+  );
+}
+
+export function PageHeader({ title, sub, right, icon }: { title: ReactNode; sub?: ReactNode; right?: ReactNode; icon?: ReactNode }) {
+  return (
+    <div className="flex items-end justify-between gap-4 mb-4">
+      <div className="min-w-0">
+        <h1 className="text-[19px] font-semibold tracking-tight flex items-center gap-2 min-w-0">{icon}<span className="truncate">{title}</span></h1>
+        {sub && <div className="text-ink2 mt-1 text-[12.5px]">{sub}</div>}
+      </div>
+      {right && <div className="flex items-center gap-2 shrink-0">{right}</div>}
+    </div>
+  );
+}
+
+export function Spinner({ label }: { label?: string }) {
+  return <div className="flex items-center justify-center gap-2 text-mute py-10"><Loader2 size={16} className="animate-spin" />{label || 'Loading…'}</div>;
+}
+
+export function Empty({ title, children, icon }: { title: string; children?: ReactNode; icon?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center justify-center text-center py-10 px-6 gap-2">
+      <div className="text-mute">{icon || <Inbox size={22} />}</div>
+      <div className="font-medium">{title}</div>
+      {children && <div className="text-mute max-w-md text-[12.5px]">{children}</div>}
+    </div>
+  );
+}
+
+export function ErrorBox({ error }: { error: Error | null }) {
+  if (!error) return null;
+  return <div className="card p-3 text-[12.5px] flex gap-2 items-center" style={{ borderColor: '#5a2328', color: '#ff9b9b' }}><AlertTriangle size={14} />{error.message}</div>;
+}
+
+export function Stat({ label, value, sub, deltaText, deltaDir, badWhen = 'up', spark, color, onClick }: {
+  label: string; value: ReactNode; sub?: ReactNode; deltaText?: string; deltaDir?: 'up' | 'down' | 'flat'; badWhen?: 'up' | 'down' | 'none'; spark?: number[]; color?: string; onClick?: () => void;
+}) {
+  const bad = deltaDir && deltaDir !== 'flat' && badWhen !== 'none' && deltaDir === badWhen;
+  return (
+    <div className={`card px-3.5 py-3 flex flex-col gap-1 min-w-0 ${onClick ? 'cursor-pointer hover:border-line2' : ''}`} onClick={onClick}>
+      <div className="text-mute text-[11.5px] font-medium flex items-center justify-between gap-2">
+        <span className="truncate">{label}</span>
+        {deltaText && (
+          <span className="flex items-center gap-0.5 text-[11px]" style={{ color: deltaDir === 'flat' || badWhen === 'none' ? 'var(--color-mute)' : bad ? '#ff8a8a' : '#5fd38a' }}>
+            {deltaDir === 'up' ? <ArrowUp size={11} /> : deltaDir === 'down' ? <ArrowDown size={11} /> : null}{deltaText}
+          </span>
+        )}
+      </div>
+      <div className="flex items-end justify-between gap-2">
+        <div className="text-[22px] font-semibold tracking-tight tabular-nums leading-none" style={color ? { color } : undefined}>{value}</div>
+        {spark && spark.length > 1 && <Spark data={spark} color={color} />}
+      </div>
+      {sub && <div className="text-mute text-[11.5px] truncate">{sub}</div>}
+    </div>
+  );
+}
+
+/** Tiny bar sparkline (decorative; the numbers sit next to it). */
+export function Spark({ data, color = 'var(--color-s1)', w = 72, h = 22 }: { data: number[]; color?: string; w?: number; h?: number }) {
+  const max = Math.max(1, ...data);
+  const bw = w / data.length;
+  return (
+    <svg width={w} height={h} className="shrink-0" aria-hidden>
+      {data.map((v, i) => {
+        const bh = v ? Math.max(1.5, (v / max) * h) : 0;
+        return <rect key={i} x={i * bw + 0.5} y={h - bh} width={Math.max(1, bw - 1)} height={bh} rx={1} fill={color} opacity={0.85} />;
+      })}
+    </svg>
+  );
+}
+
+export function StatusBadge({ status }: { status: number | null | undefined }) {
+  if (status == null) return <span className="text-mute">—</span>;
+  const c = status >= 500 ? 'var(--color-crit)' : status >= 400 ? 'var(--color-warn)' : 'var(--color-good)';
+  return <span className="mono text-[11.5px] px-1.5 py-[1px] rounded" style={{ color: c, background: `color-mix(in srgb, ${c} 14%, transparent)` }}>{status}</span>;
+}
+
+export function Method({ m }: { m?: string | null }) {
+  if (!m) return null;
+  const c: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070' };
+  return <span className="mono text-[10.5px] font-semibold w-[44px] inline-block" style={{ color: c[m] || 'var(--color-ink2)' }}>{m}</span>;
+}
+
+export function OpName({ name }: { name: string }) {
+  const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL)\s+(.*)$/.exec(name);
+  if (!m) return <span className="mono">{name}</span>;
+  return <span className="inline-flex items-center min-w-0"><Method m={m[1]} /><span className="mono truncate">{m[2]}</span></span>;
+}
+
+/** Status: icon + label + color (never color alone). */
+export function StateTag({ kind, children }: { kind: 'good' | 'warn' | 'serious' | 'crit' | 'neutral'; children: ReactNode }) {
+  const map = { good: ['var(--color-good)', CircleCheck], warn: ['var(--color-warn)', CircleAlert], serious: ['var(--color-serious)', CircleAlert], crit: ['var(--color-crit)', CircleAlert], neutral: ['var(--color-mute)', CircleDot] } as const;
+  const [c, Icon] = map[kind];
+  return <span className="pill" style={{ color: c, borderColor: `color-mix(in srgb, ${c} 40%, transparent)`, background: `color-mix(in srgb, ${c} 10%, transparent)` }}><Icon size={11} />{children}</span>;
+}
+
+export function CopyButton({ text, label = 'Copy', className = 'btn' }: { text: string | (() => Promise<string> | string); label?: string; className?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button className={className} onClick={async () => {
+      const t = typeof text === 'function' ? await text() : text;
+      try { await navigator.clipboard.writeText(t); } catch {
+        const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+      }
+      setDone(true); setTimeout(() => setDone(false), 1400);
+    }}>
+      {done ? <Check size={13} /> : <Copy size={13} />}{done ? 'Copied' : label}
+    </button>
+  );
+}
+
+export function Seg<T extends string>({ value, options, onChange }: { value: T; options: { id: T; label: ReactNode }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="seg">
+      {options.map((o) => <button key={o.id} className={value === o.id ? 'on' : ''} onClick={() => onChange(o.id)}>{o.label}</button>)}
+    </div>
+  );
+}
+
+export interface Col<T> {
+  key: string;
+  label: ReactNode;
+  render: (row: T) => ReactNode;
+  sort?: (row: T) => number | string;
+  num?: boolean;
+  width?: string | number;
+  className?: string;
+}
+
+export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'desc', empty, maxHeight, rowKey }: {
+  rows: T[]; cols: Col<T>[]; onRow?: (r: T) => void; initialSort?: string; initialDir?: 'asc' | 'desc'; empty?: ReactNode; maxHeight?: number; rowKey?: (r: T, i: number) => string | number;
+}) {
+  const [sort, setSort] = useState(initialSort);
+  const [dir, setDir] = useState<'asc' | 'desc'>(initialDir);
+  const sorted = useMemo(() => {
+    const c = cols.find((x) => x.key === sort);
+    if (!c || !c.sort) return rows;
+    const f = c.sort;
+    return [...rows].sort((a, b) => {
+      const x = f(a); const y = f(b);
+      const r = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
+      return dir === 'asc' ? r : -r;
+    });
+  }, [rows, cols, sort, dir]);
+  if (!rows.length && empty) return <>{empty}</>;
+  return (
+    <div className="overflow-auto" style={maxHeight ? { maxHeight } : undefined}>
+      <table className="tbl">
+        <thead>
+          <tr>
+            {cols.map((c) => (
+              <th key={c.key} style={{ width: c.width }} className={`${c.num ? 'num' : ''} ${c.sort ? 'cursor-pointer select-none hover:text-ink' : ''}`}
+                onClick={() => { if (!c.sort) return; if (sort === c.key) setDir(dir === 'asc' ? 'desc' : 'asc'); else { setSort(c.key); setDir('desc'); } }}>
+                <span className="inline-flex items-center gap-0.5">{c.label}{sort === c.key && (dir === 'asc' ? <ChevronUp size={11} /> : <ChevronDown size={11} />)}</span>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((r, i) => (
+            <tr key={rowKey ? rowKey(r, i) : i} className={onRow ? 'clickable' : ''} onClick={onRow ? () => onRow(r) : undefined}>
+              {cols.map((c) => <td key={c.key} className={`${c.num ? 'num' : ''} ${c.className || ''}`}>{c.render(r)}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Horizontal share bar, used inline in tables. */
+export function ShareBar({ value, max, color = 'var(--color-s1)', w = 80 }: { value: number; max: number; color?: string; w?: number }) {
+  return (
+    <span className="inline-block align-middle rounded-full overflow-hidden" style={{ width: w, height: 5, background: '#22222c' }}>
+      <span className="block h-full rounded-full" style={{ width: `${Math.min(100, (value / Math.max(max, 1e-9)) * 100)}%`, background: color }} />
+    </span>
+  );
+}
+
+export function KV({ items }: { items: [ReactNode, ReactNode][] }) {
+  return (
+    <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 text-[12.5px]">
+      {items.map(([k, v], i) => (<Fragment key={i}><dt className="text-mute">{k}</dt><dd className="min-w-0 truncate">{v}</dd></Fragment>))}
+    </dl>
+  );
+}
+
+export function Modal({ open, onClose, title, children, wide }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; wide?: boolean }) {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center pt-[8vh] px-4" style={{ background: 'rgba(5,5,8,.7)' }} onMouseDown={onClose}>
+      <div className={`card w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} shadow-2xl`} onMouseDown={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-4 py-3 border-b border-line"><div className="font-semibold">{title}</div><button className="btn btn-ghost h-7 px-2" onClick={onClose}>✕</button></div>
+        <div className="p-4 max-h-[75vh] overflow-auto">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: ReactNode }) {
+  return (
+    <label className="flex flex-col gap-1 text-[12px]">
+      <span className="text-ink2 font-medium">{label}</span>
+      {children}
+      {hint && <span className="text-mute text-[11px]">{hint}</span>}
+    </label>
+  );
+}

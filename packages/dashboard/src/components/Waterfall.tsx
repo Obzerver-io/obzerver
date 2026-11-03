@@ -1,0 +1,162 @@
+import { useMemo, useState, Fragment } from 'react';
+import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow } from 'lucide-react';
+import { ms } from '../lib/format';
+import { CopyButton } from './ui';
+
+export interface WSpan {
+  id: string; parentId: string | null; name: string; kind: string; start: number; duration: number; self: number;
+  attrs?: Record<string, any>; error?: string; count?: number; service?: string; root?: boolean; executionId?: number;
+}
+
+export const KIND_STYLE: Record<string, { color: string; label: string; Icon: any }> = {
+  request: { color: '#3987e5', label: 'Request', Icon: Server },
+  job: { color: '#3987e5', label: 'Job', Icon: Workflow },
+  middleware: { color: '#9085e9', label: 'Middleware', Icon: Layers },
+  handler: { color: '#199e70', label: 'Handler', Icon: Zap },
+  function: { color: '#d55181', label: 'Function', Icon: Box },
+  custom: { color: '#c98500', label: 'Custom span', Icon: Code2 },
+  db: { color: '#d95926', label: 'Database', Icon: Database },
+  http: { color: '#e66767', label: 'Outbound HTTP', Icon: Globe },
+};
+
+const CLAUSES = /\b(SELECT|FROM|WHERE|AND|OR|ORDER BY|GROUP BY|HAVING|LIMIT|OFFSET|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|ON|RETURNING|UNION)\b/g;
+
+export function Sql({ text }: { text: string }) {
+  const parts = text.replace(CLAUSES, '\n$1').trim().split('\n');
+  return (
+    <div className="code !whitespace-pre-wrap">
+      {parts.map((line, i) => {
+        const m = /^(SELECT|FROM|WHERE|AND|OR|ORDER BY|GROUP BY|HAVING|LIMIT|OFFSET|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|ON|RETURNING|UNION)\b(.*)$/.exec(line);
+        const kw = m ? m[1] : '';
+        const rest = m ? m[2] : line;
+        const indent = ['AND', 'OR', 'ON'].includes(kw) ? '  ' : '';
+        return (
+          <div key={i}>{indent}{kw && <span style={{ color: '#ff6b9d' }}>{kw}</span>}
+            {rest.split(/(\?)/).map((p, j) => p === '?' ? <span key={j} className="px-[3px] rounded" style={{ background: 'rgba(201,133,0,.25)', color: '#ffc85a' }}>?</span> : <Fragment key={j}>{p}</Fragment>)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function order(spans: WSpan[]) {
+  const kids = new Map<string | null, WSpan[]>();
+  for (const s of spans) {
+    const k = s.parentId ?? null;
+    if (!kids.has(k)) kids.set(k, []);
+    kids.get(k)!.push(s);
+  }
+  for (const l of kids.values()) l.sort((a, b) => a.start - b.start);
+  const out: { s: WSpan; depth: number; hasKids: boolean }[] = [];
+  const walk = (parent: string | null, depth: number) => {
+    for (const s of kids.get(parent) || []) {
+      out.push({ s, depth, hasKids: (kids.get(s.id) || []).length > 0 });
+      walk(s.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return out;
+}
+
+export function Waterfall({ spans, logs = [], highlightSelf = true }: { spans: WSpan[]; logs?: { ts: number; level: string; message: string; spanId?: string }[] & any[]; highlightSelf?: boolean; }) {
+  const rows = useMemo(() => order(spans), [spans]);
+  const total = Math.max(1, ...spans.map((s) => s.start + s.duration));
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [open, setOpen] = useState<string | null>(null);
+  const multiService = new Set(spans.map((s) => s.service).filter(Boolean)).size > 1;
+  const maxSelf = Math.max(...spans.filter((s) => !s.root).map((s) => s.self), 0);
+  const hidden = new Set<string>();
+  const visible = rows.filter(({ s }) => {
+    if (s.parentId && (hidden.has(s.parentId) || collapsed.has(s.parentId))) { hidden.add(s.id); return false; }
+    return true;
+  });
+  const ticks = [0, 0.25, 0.5, 0.75, 1];
+  const kindsUsed = [...new Set(spans.map((s) => s.kind))].filter((k) => KIND_STYLE[k]);
+  return (
+    <div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-ink2 mb-2 px-1">
+        {kindsUsed.map((k) => <span key={k} className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: KIND_STYLE[k].color }} />{KIND_STYLE[k].label}</span>)}
+        <span className="ml-auto text-mute">Bar = total time · bright segment = self time</span>
+      </div>
+      <div className="grid text-[12px]" style={{ gridTemplateColumns: 'minmax(260px, 38%) 1fr 72px 72px' }}>
+        <div className="text-mute text-[10.5px] uppercase tracking-wider px-2 py-1.5 border-b border-line">Span</div>
+        <div className="relative border-b border-line">
+          {ticks.map((t) => <span key={t} className="absolute top-1.5 text-[10px] text-mute -translate-x-1/2" style={{ left: `${t * 100}%`, transform: t === 1 ? 'translateX(-100%)' : t === 0 ? 'none' : undefined }}>{ms(total * t)}</span>)}
+          {logs.map((l: any, i: number) => (
+            <span key={i} title={`${l.level.toUpperCase()} ${l.message}`} className="absolute bottom-0 w-[2px] h-2 rounded" style={{ left: `${Math.min(100, Math.max(0, (l.offset ?? 0) / total) * 100)}%`, background: l.level === 'error' ? '#d03b3b' : l.level === 'warn' ? '#fab219' : '#82829a' }} />
+          ))}
+        </div>
+        <div className="text-mute text-[10.5px] uppercase tracking-wider px-2 py-1.5 border-b border-line text-right">Total</div>
+        <div className="text-mute text-[10.5px] uppercase tracking-wider px-2 py-1.5 border-b border-line text-right">Self</div>
+        {visible.map(({ s, depth, hasKids }) => {
+          const st = KIND_STYLE[s.kind] || KIND_STYLE.function;
+          const left = (s.start / total) * 100;
+          const width = Math.max(0.3, (s.duration / total) * 100);
+          const selfW = s.duration ? Math.max(0, Math.min(1, s.self / s.duration)) : 0;
+          const hot = highlightSelf && !s.root && s.self === maxSelf && maxSelf > 0;
+          const isOpen = open === s.id;
+          return (
+            <Fragment key={s.id}>
+              <div className={`flex items-center gap-1 px-2 py-[5px] border-b border-[#1c1c25] cursor-pointer min-w-0 ${isOpen ? 'bg-[#1a1a24]' : 'hover:bg-[#16161e]'}`} style={{ paddingLeft: 8 + depth * 14 }} onClick={() => setOpen(isOpen ? null : s.id)}>
+                {hasKids ? (
+                  <button className="text-mute hover:text-ink shrink-0" onClick={(e) => { e.stopPropagation(); const n = new Set(collapsed); n.has(s.id) ? n.delete(s.id) : n.add(s.id); setCollapsed(n); }}>
+                    {collapsed.has(s.id) ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  </button>
+                ) : <span className="w-[13px] shrink-0" />}
+                <st.Icon size={12} style={{ color: st.color }} className="shrink-0" />
+                <span className={`truncate ${s.kind === 'db' ? 'mono text-[11.5px]' : ''}`} title={s.name}>{s.name}</span>
+                {s.count && s.count > 1 && <span className="pill !text-[10px] !py-0" style={{ color: '#ffc85a', borderColor: '#5a4512' }}>×{s.count}</span>}
+                {multiService && s.root && s.service && <span className="pill !text-[10px] !py-0">{s.service}</span>}
+                {s.error && <AlertTriangle size={12} className="shrink-0" style={{ color: '#ff7070' }} />}
+                {hot && <span className="pill !text-[10px] !py-0" style={{ color: '#ffb38a', borderColor: '#5a3322' }}>most self time</span>}
+              </div>
+              <div className="relative border-b border-[#1c1c25] cursor-pointer" onClick={() => setOpen(isOpen ? null : s.id)}>
+                {ticks.slice(1, -1).map((t) => <span key={t} className="absolute top-0 bottom-0 w-px bg-[#1c1c26]" style={{ left: `${t * 100}%` }} />)}
+                <div className="absolute top-1/2 -translate-y-1/2 h-[12px] rounded-[3px] overflow-hidden flex" style={{ left: `${left}%`, width: `${width}%`, background: `color-mix(in srgb, ${st.color} 32%, transparent)`, outline: s.error ? '1.5px solid #ff5a5a' : undefined }}>
+                  <div className="h-full ml-auto" style={{ width: `${selfW * 100}%`, background: st.color }} />
+                </div>
+              </div>
+              <div className="num px-2 py-[5px] border-b border-[#1c1c25] tabular-nums">{ms(s.duration)}</div>
+              <div className="num px-2 py-[5px] border-b border-[#1c1c25] tabular-nums" style={{ color: hot ? '#ffb38a' : 'var(--color-ink2)' }}>{ms(s.self)}</div>
+              {isOpen && (
+                <div className="col-span-4 bg-[#111118] border-b border-line px-4 py-3" style={{ paddingLeft: 24 + depth * 14 }}>
+                  <SpanDetail s={s} />
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function SpanDetail({ s }: { s: WSpan }) {
+  const a = s.attrs || {};
+  const rest = Object.entries(a).filter(([k]) => !['statement', 'system', 'url', 'collapsed', 'totalMs'].includes(k));
+  return (
+    <div className="flex flex-col gap-2.5 text-[12px]">
+      <div className="flex flex-wrap gap-x-5 gap-y-1 text-ink2">
+        <span><span className="text-mute">Kind</span> {KIND_STYLE[s.kind]?.label || s.kind}</span>
+        <span><span className="text-mute">Starts at</span> +{ms(s.start)}</span>
+        <span><span className="text-mute">Total</span> {ms(s.duration)}</span>
+        <span><span className="text-mute">Self</span> {ms(s.self)}</span>
+        {s.count && s.count > 1 && <span><span className="text-mute">Repeated</span> {s.count}× (collapsed; {ms(a.totalMs)} combined)</span>}
+        {a.system && <span><span className="text-mute">System</span> {a.system}</span>}
+        {s.service && <span><span className="text-mute">Service</span> {s.service}</span>}
+      </div>
+      {s.error && <div className="text-[#ff9b9b] flex items-center gap-1.5"><AlertTriangle size={13} />{s.error}</div>}
+      {a.statement && a.system !== 'redis' && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between"><span className="text-mute">Statement (values removed before sending)</span><CopyButton text={a.statement} className="btn h-6 text-[11px]" /></div>
+          <Sql text={a.statement} />
+        </div>
+      )}
+      {a.url && <div><span className="text-mute">URL</span> <span className="mono">{a.method} {a.url}</span>{a.status && <span className="ml-2 mono" style={{ color: a.status >= 500 ? '#ff7070' : '#5fd38a' }}>{a.status}</span>}</div>}
+      {rest.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">{rest.map(([k, v]) => <span key={k} className="pill mono !text-[11px]"><span className="text-mute">{k}</span>&nbsp;{typeof v === 'object' ? JSON.stringify(v) : String(v)}</span>)}</div>
+      )}
+    </div>
+  );
+}

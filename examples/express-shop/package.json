@@ -1,0 +1,14 @@
+{
+  "name": "example-express-shop",
+  "private": true,
+  "version": "1.5.0",
+  "description": "Example Express 5 service instrumented with @tracebeam/node",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": {
+    "@tracebeam/node": "*",
+    "express": "^5.1.0",
+    "ioredis": "^5.4.0",
+    "pg": "^8.13.0"
+  }
+}

@@ -1,0 +1,11 @@
+services:
+  tracebeam:
+    build: .
+    ports: ["4319:4319"]
+    volumes: ["tracebeam-data:/data"]
+    environment:
+      # TRACEBEAM_PASSWORD: change-me          # protect the dashboard
+      # TRACEBEAM_PUBLIC_URL: https://observe.example.com
+      TRACEBEAM_RETENTION_DAYS: "7"
+volumes:
+  tracebeam-data:
