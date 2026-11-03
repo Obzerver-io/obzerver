@@ -1,0 +1,15 @@
+{
+  "//": "Type-checks the TypeScript that Node runs directly (examples, scripts, tests). Packages build with their own tsconfig.",
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "declaration": false
+  },
+  "include": ["examples/**/*.ts", "scripts/*.ts", "packages/sdk/test/*.mts", "packages/server/test/*.ts"],
+  "exclude": ["**/node_modules", "**/dist"]
+}

@@ -11,6 +11,7 @@ export const RANGES = [
 ];
 
 export interface Meta {
+  version: string;
   services: { id: string; lastSeen: number; frameworks: string[]; instances: string[]; environment: string; sdk: string; node: string }[];
   versions: { service: string; version: string; first: number; last: number }[];
   counts: { traces: number; errors: number; logs: number };

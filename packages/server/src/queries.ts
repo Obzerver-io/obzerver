@@ -1,0 +1,888 @@
+// Read-side queries shared by the dashboard API and the MCP server.
+import type { Db, Row } from './db.js';
+import type { StackFrame } from '@tracebeam/node/protocol';
+import { VERSION } from './version.js';
+
+// ------------------------------------------------------------------ types
+
+export interface Window { from: number; to: number; service: string | null }
+export interface WindowQuery { from?: string | number; to?: string | number; range?: string | number; service?: string }
+
+/** Minimal shape of a traces row used by stats/series. */
+interface TimedRow { ts: number; duration: number; failed: number | boolean; status?: number | null; queue_wait?: number | null }
+
+export interface Stats {
+  calls: number; failed: number; failureRate: number; avg: number | null; p50: number | null; p95: number | null; p99: number | null; max: number | null; totalTime: number;
+}
+
+export interface SeriesPoint {
+  t: number; count: number; rpm: number | null; failed: number; s2xx: number; s4xx: number; s5xx: number;
+  avg: number | null; p95: number | null; p50: number | null; failureRate: number; queueWaitAvg?: number | null; queueWaitP95?: number | null;
+}
+
+export interface OperationRow extends Stats {
+  service: string; name: string; method: string | null; route: string | null; rpm: number | null; lastSeen: number; spark: number[]; s4xx: number;
+  queue?: string | null; queueWaitAvg?: number | null; queueWaitP95?: number | null;
+}
+
+export interface OperationQuery { kind?: string; name: string; service?: string; sort?: string; filter?: string; limit?: number | string; offset?: number | string }
+export interface TracesQuery { q?: string; failed?: string | boolean; minDuration?: string | number; kind?: string; limit?: number | string }
+export interface LogsQuery { level?: string; q?: string; traceId?: string; before?: string | number; limit?: number | string }
+
+export interface ExecSpan {
+  id: string; parentId: string | null; name: string; kind: string; start: number; duration: number; self: number; count?: number;
+  attrs?: Record<string, any>; error?: string;
+}
+export interface MergedSpan extends ExecSpan { service: string; executionId: number; root: boolean }
+
+export interface ExecutionRecord {
+  id: number; traceId: string; spanId: string; parentSpanId: string | null; service: string; version: string | null; instance: string | null;
+  kind: string; name: string; method: string | null; route: string | null; path: string | null; status: number | null; duration: number; ts: number;
+  userId: string | null; failed: boolean; errorClass: string | null; fingerprint: string | null; errorMessage: string | null; queue: string | null;
+  queueWait: number | null; attempt: number | null; sampled: boolean; tags: Record<string, unknown> | null; capture: Record<string, any> | null; spans: ExecSpan[];
+}
+
+export interface ErrorEvent {
+  id: number; ts: number; service: string; version: string | null; instance: string | null; traceId: string | null; fingerprint: string; class: string;
+  message: string; stack: string; frames: StackFrame[]; handled: boolean; httpStatus: number | null; operation: string | null; kind: string | null; userId: string | null; code: string | null;
+}
+
+export interface LogEntry {
+  id: number; ts: number; service: string; instance: string | null; level: string; message: string; logger: string | null; traceId: string | null; spanId: string | null;
+  attrs: Record<string, unknown> | null; executionId?: number | null;
+}
+
+export interface ReleaseChange { type: string; label: string; change: 'new' | 'gone' | 'more_frequent' | 'less_frequent' | 'slower'; perRequest?: number | null; multiplier?: number | null; selfMs?: number | null }
+export type Verdict = 'regression' | 'changed' | 'clean' | 'not_enough_data' | 'baseline';
+
+export interface VersionStats {
+  requests: number; s5xx: number; errorRate: number | null; p95: number | null; avg: number | null; first: number | null; last: number | null; rpm: number | null;
+}
+
+export interface ReleaseVerdict {
+  service: string; version: string; previous: string | null; verdict: Verdict; summary: string; stats: VersionStats; previousStats?: VersionStats;
+  newErrors: Row[]; evidence: { type: string; text: string }[]; changes: ReleaseChange[]; z?: number | null;
+}
+
+// ------------------------------------------------------------------ helpers
+
+const BUCKETS = [10e3, 30e3, 60e3, 2 * 60e3, 5 * 60e3, 10 * 60e3, 15 * 60e3, 30 * 60e3, 3600e3, 3 * 3600e3, 6 * 3600e3, 12 * 3600e3, 86400e3];
+
+export function bucketFor(from: number, to: number, target = 60): number {
+  const span = Math.max(1, to - from);
+  return BUCKETS.find((b) => span / b <= target) ?? BUCKETS[BUCKETS.length - 1];
+}
+
+export function percentile(sorted: number[], p: number): number | null {
+  if (!sorted.length) return null;
+  const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[i];
+}
+
+const round = (v: number | null | undefined, d = 2): number | null => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
+const round0 = (v: number | null | undefined, d = 2): number => round(v, d) ?? 0;
+const avg = (arr: number[]): number | null => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+const sum = (arr: number[]): number => arr.reduce((a, b) => a + b, 0);
+const asc = (a: number, b: number): number => a - b;
+function parse<T>(s: string | null | undefined, fb: T): T {
+  try { return s ? (JSON.parse(s) as T) : fb; } catch { return fb; }
+}
+const group = <T, K>(items: T[], key: (t: T) => K): Map<K, T[]> => {
+  const m = new Map<K, T[]>();
+  for (const it of items) { const k = key(it); const l = m.get(k); if (l) l.push(it); else m.set(k, [it]); }
+  return m;
+};
+
+/** Normalise the common window params. */
+export function windowOf(q: WindowQuery = {}): Window {
+  const to = Number(q.to) || Date.now();
+  const from = Number(q.from) || to - (Number(q.range) || 3600e3);
+  return { from, to, service: q.service || null };
+}
+
+function scope(w: Window, alias = ''): { sql: string; args: Array<string | number> } {
+  const a = alias ? `${alias}.` : '';
+  const cond = [`${a}ts >= ?`, `${a}ts <= ?`];
+  const args: Array<string | number> = [w.from, w.to];
+  if (w.service) { cond.push(`${a}service = ?`); args.push(w.service); }
+  return { sql: cond.join(' AND '), args };
+}
+
+function stats(rows: TimedRow[]): Stats {
+  const d = rows.map((r) => r.duration).sort(asc);
+  const failed = rows.filter((r) => r.failed).length;
+  return {
+    calls: rows.length,
+    failed,
+    failureRate: rows.length ? round0((failed / rows.length) * 100) : 0,
+    avg: round(avg(d)),
+    p50: round(percentile(d, 50)),
+    p95: round(percentile(d, 95)),
+    p99: round(percentile(d, 99)),
+    max: round(d[d.length - 1]),
+    totalTime: round0(sum(d), 0),
+  };
+}
+
+interface Buckets { size: number; start: number; n: number; index(ts: number): number }
+function buckets(w: Window, target?: number): Buckets {
+  const size = bucketFor(w.from, w.to, target);
+  const start = Math.floor(w.from / size) * size;
+  const n = Math.ceil((w.to - start) / size);
+  return { size, start, n, index: (ts) => { const i = Math.floor((ts - start) / size); return i >= 0 && i < n ? i : -1; } };
+}
+
+/** Time series of count / failures / avg / p95 per bucket. */
+function series(rows: TimedRow[], w: Window, extra?: string): { bucketMs: number; points: SeriesPoint[] } {
+  const b = buckets(w);
+  const acc = Array.from({ length: b.n }, (_, i) => ({ t: b.start + i * b.size, d: [] as number[], failed: 0, s2: 0, s4: 0, s5: 0, qw: [] as number[] }));
+  for (const r of rows) {
+    const i = b.index(r.ts);
+    if (i < 0) continue;
+    const x = acc[i];
+    x.d.push(r.duration);
+    if (r.failed) x.failed++;
+    const st = r.status ?? 0;
+    if (st >= 500) x.s5++; else if (st >= 400) x.s4++; else x.s2++;
+    if (r.queue_wait != null) x.qw.push(r.queue_wait);
+  }
+  return {
+    bucketMs: b.size,
+    points: acc.map((x) => {
+      x.d.sort(asc);
+      const o: SeriesPoint = {
+        t: x.t, count: x.d.length, rpm: round(x.d.length / (b.size / 60000)), failed: x.failed, s2xx: x.s2, s4xx: x.s4, s5xx: x.s5,
+        avg: round(avg(x.d)), p95: round(percentile(x.d, 95)), p50: round(percentile(x.d, 50)), failureRate: x.d.length ? round0((x.failed / x.d.length) * 100) : 0,
+      };
+      if (extra === 'job') { x.qw.sort(asc); o.queueWaitAvg = round(avg(x.qw)); o.queueWaitP95 = round(percentile(x.qw, 95)); }
+      return o;
+    }),
+  };
+}
+
+// ------------------------------------------------------------------ meta / overview
+
+export function meta(db: Db) {
+  const services = db.all('SELECT * FROM services ORDER BY last_seen DESC').map((s) => ({
+    id: s.id as string, firstSeen: s.first_seen as number, lastSeen: s.last_seen as number, environment: s.environment as string | null, sdk: s.sdk as string | null,
+    node: s.node as string | null, frameworks: parse<string[]>(s.frameworks, []), instances: Object.keys(parse<Record<string, number>>(s.instances, {})),
+  }));
+  const versions = db.all<{ service: string; version: string; first: number; last: number }>('SELECT service, version, MIN(ts) first, MAX(ts) last FROM traces WHERE version IS NOT NULL GROUP BY service, version ORDER BY first');
+  const counts = db.get<{ traces: number; errors: number; logs: number }>('SELECT (SELECT COUNT(*) FROM traces) traces, (SELECT COUNT(*) FROM errors) errors, (SELECT COUNT(*) FROM logs) logs')!;
+  const unreadAlerts = db.get<{ n: number }>('SELECT COUNT(*) n FROM alert_events WHERE read = 0 AND state = ?', 'firing')!.n;
+  const openIssues = db.get<{ n: number }>("SELECT COUNT(*) n FROM issues WHERE status NOT IN ('closed','resolved')")!.n;
+  return { version: VERSION, services, versions, counts, unreadAlerts, openIssues, now: Date.now() };
+}
+
+export function overview(db: Db, w: Window) {
+  const s = scope(w);
+  const http = db.all<TimedRow>(`SELECT ts, duration, failed, status FROM traces WHERE kind = 'http' AND ${s.sql}`, ...s.args);
+  const ps = scope({ ...w, from: w.from - (w.to - w.from), to: w.from });
+  const prev = db.all<TimedRow>(`SELECT ts, duration, failed, status FROM traces WHERE kind = 'http' AND ${ps.sql}`, ...ps.args);
+  const jobs = db.all<TimedRow>(`SELECT ts, duration, failed, queue_wait, status FROM traces WHERE kind = 'job' AND ${s.sql}`, ...s.args);
+  const minutes = (w.to - w.from) / 60000;
+  const cur = stats(http);
+  const pre = stats(prev);
+  const ops = operations(db, w, 'http');
+  const errorCount = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE handled = 0 AND ${s.sql}`, ...s.args)!.n;
+  const users = db.get<{ n: number }>(`SELECT COUNT(DISTINCT user_id) n FROM traces WHERE user_id IS NOT NULL AND ${s.sql}`, ...s.args)!.n;
+  const logCounts = db.all<{ level: string; n: number }>(`SELECT level, COUNT(*) n FROM logs WHERE ${s.sql} GROUP BY level`, ...s.args);
+  const runtimeRows = db.all(`SELECT r.* FROM runtime r JOIN (SELECT service, instance, MAX(ts) mts FROM runtime WHERE ${s.sql} GROUP BY service, instance) m
+    ON r.service = m.service AND r.instance = m.instance AND r.ts = m.mts`, ...s.args);
+  const firing = db.all("SELECT id, name, type, last_value, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1");
+  const s4 = http.filter((r) => (r.status ?? 0) >= 400 && (r.status ?? 0) < 500).length;
+  return {
+    kpis: {
+      requests: cur.calls, rpm: round(cur.calls / minutes), failureRate: cur.failureRate, failed: cur.failed, clientErrors: s4,
+      avg: cur.avg, p95: cur.p95, p99: cur.p99, errors: errorCount, users,
+      prev: { requests: pre.calls, failureRate: pre.failureRate, avg: pre.avg, p95: pre.p95 },
+      jobs: jobs.length, jobsFailed: jobs.filter((j) => j.failed).length,
+    },
+    series: series(http, w),
+    jobSeries: series(jobs, w, 'job'),
+    topByTime: [...ops].sort((a, b) => b.totalTime - a.totalTime).slice(0, 6),
+    slowest: ops.filter((o) => o.calls >= 3).sort((a, b) => (b.p95 ?? 0) - (a.p95 ?? 0)).slice(0, 6),
+    mostFailing: ops.filter((o) => o.failed > 0).sort((a, b) => b.failureRate - a.failureRate).slice(0, 6),
+    errorGroups: errorGroups(db, w, { handled: '0' }).slice(0, 6),
+    logCounts: Object.fromEntries(logCounts.map((l) => [l.level, l.n])),
+    runtime: runtimeRows.map((r) => ({ service: r.service as string, instance: r.instance as string, cpu: round(r.cpu), rss: r.rss as number, elP99: round(r.el_p99), elu: round(r.elu), ts: r.ts as number })),
+    firing,
+  };
+}
+
+// ------------------------------------------------------------------ operations
+
+export function operations(db: Db, w: Window, kind = 'http'): OperationRow[] {
+  const s = scope(w);
+  type R = TimedRow & { service: string; name: string; method: string | null; route: string | null; queue: string | null };
+  const rows = db.all<R>(`SELECT service, name, method, route, duration, failed, status, ts, queue, queue_wait FROM traces WHERE kind = ? AND ${s.sql}`, kind, ...s.args);
+  const minutes = (w.to - w.from) / 60000;
+  const b = buckets(w, 24);
+  return [...group(rows, (r) => `${r.service}\u0000${r.name}`).values()].map((g) => {
+    const first = g[0];
+    const spark = new Array<number>(b.n).fill(0);
+    for (const r of g) { const i = b.index(r.ts); if (i >= 0) spark[i]++; }
+    const st = stats(g);
+    const out: OperationRow = {
+      service: first.service, name: first.name, method: first.method, route: first.route, ...st,
+      rpm: round(st.calls / minutes), lastSeen: Math.max(...g.map((r) => r.ts)), spark,
+      s4xx: g.filter((r) => (r.status ?? 0) >= 400 && (r.status ?? 0) < 500).length,
+    };
+    if (kind === 'job') {
+      const qw = g.map((r) => r.queue_wait).filter((v): v is number => v != null).sort(asc);
+      out.queue = first.queue; out.queueWaitAvg = round(avg(qw)); out.queueWaitP95 = round(percentile(qw, 95));
+    }
+    return out;
+  }).sort((a, b2) => b2.calls - a.calls);
+}
+
+export function operation(db: Db, w: Window, { kind = 'http', name, service, sort = 'recent', filter = 'all', limit = 50, offset = 0 }: OperationQuery) {
+  const s = scope(w);
+  const svcCond = service ? ' AND service = ?' : '';
+  const svcArgs = service ? [service] : [];
+  const rows = db.all<TimedRow>(`SELECT id, ts, duration, failed, status, queue_wait, user_id, trace_id, version FROM traces WHERE kind = ? AND name = ? AND ${s.sql}${svcCond}`, kind, name, ...s.args, ...svcArgs);
+  const st = stats(rows);
+  const statuses: Record<string, number> = {};
+  for (const r of rows) { const k = String(r.status ?? 'none'); statuses[k] = (statuses[k] || 0) + 1; }
+  // latency histogram (log buckets)
+  const edges = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, Infinity];
+  const hist = edges.map((e, i) => ({ le: e, label: i === edges.length - 1 ? `>${edges[i - 1]}ms` : `≤${e}ms`, count: 0 }));
+  for (const r of rows) hist[edges.findIndex((e) => r.duration <= e)].count++;
+  while (hist.length > 1 && hist[hist.length - 1].count === 0) hist.pop();
+
+  let where = `kind = ? AND name = ? AND ${s.sql}${svcCond}`;
+  const args: Array<string | number> = [kind, name, ...s.args, ...svcArgs];
+  if (filter === 'failed') where += ' AND failed = 1';
+  if (filter === 'slow' && st.p95 != null) { where += ' AND duration >= ?'; args.push(st.p95); }
+  const order = sort === 'slowest' ? 'duration DESC' : sort === 'fastest' ? 'duration ASC' : 'ts DESC';
+  const executions = db.all(`SELECT id, ts, duration, failed, status, user_id, trace_id, version, instance, error_class, error_message, queue_wait, attempt, sampled
+    FROM traces WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, Number(limit), Number(offset));
+  const total = db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces WHERE ${where}`, ...args)!.n;
+
+  // Where the time goes for this operation (own time per span name)
+  const ss = scope(w, 's');
+  const breakdown = db.all<{ name: string; kind: string; calls: number; execs: number; self: number; total: number; traces: number }>(
+    `SELECT s.name, s.kind, COUNT(*) calls, SUM(s.count) execs, SUM(s.self) self, SUM(s.duration) total, COUNT(DISTINCT s.trace_row) traces
+    FROM spans s WHERE s.operation = ? AND ${ss.sql}${service ? ' AND s.service = ?' : ''} GROUP BY s.name, s.kind ORDER BY self DESC LIMIT 15`, name, ...ss.args, ...svcArgs);
+  const sampled = db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces WHERE kind = ? AND name = ? AND sampled = 1 AND ${s.sql}${svcCond}`, kind, name, ...s.args, ...svcArgs)!.n || 1;
+  const errors = db.all(`SELECT fingerprint, class, MAX(message) message, COUNT(*) n, MIN(handled) handled FROM errors WHERE operation = ? AND ${s.sql}${svcCond} GROUP BY fingerprint ORDER BY n DESC LIMIT 10`, name, ...s.args, ...svcArgs);
+  return {
+    name, kind, service, stats: { ...st, rpm: round(st.calls / ((w.to - w.from) / 60000)) }, statuses, histogram: hist,
+    series: series(rows, w, kind), executions, total,
+    breakdown: breakdown.map((b) => ({ ...b, self: round(b.self), total: round(b.total), perExec: round(b.execs / sampled), avgSelf: round(b.self / sampled) })),
+    errors,
+  };
+}
+
+// ------------------------------------------------------------------ executions & traces
+
+function rowToExecution(r: Row): ExecutionRecord {
+  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; spans?: ExecSpan[] }>(r.data, {});
+  return {
+    id: r.id, traceId: r.trace_id, spanId: r.span_id, parentSpanId: r.parent_span_id, service: r.service, version: r.version,
+    instance: r.instance, kind: r.kind, name: r.name, method: r.method, route: r.route, path: r.path, status: r.status,
+    duration: r.duration, ts: r.ts, userId: r.user_id, failed: !!r.failed, errorClass: r.error_class, fingerprint: r.fingerprint,
+    errorMessage: r.error_message, queue: r.queue, queueWait: r.queue_wait, attempt: r.attempt, sampled: !!r.sampled,
+    tags: data.tags || null, capture: data.capture || null, spans: data.spans || [],
+  };
+}
+
+/** Merge every service's part of a distributed trace into one waterfall relative to `base`. */
+function mergeTrace(db: Db, base: ExecutionRecord) {
+  const rows = db.all('SELECT * FROM traces WHERE trace_id = ? ORDER BY ts LIMIT 50', base.traceId);
+  const spans: MergedSpan[] = [];
+  for (const r of rows) {
+    const ex = r.id === base.id ? base : rowToExecution(r);
+    const offset = ex.ts - base.ts;
+    const list: ExecSpan[] = ex.spans.length ? ex.spans : [{ id: ex.spanId, parentId: null, name: ex.name, kind: ex.kind === 'job' ? 'job' : 'request', start: 0, duration: ex.duration, self: ex.duration }];
+    for (const s of list) {
+      spans.push({
+        ...s,
+        start: s.start + offset,
+        parentId: s.parentId || (ex.parentSpanId && rows.length > 1 ? ex.parentSpanId : null),
+        service: ex.service,
+        executionId: ex.id,
+        root: !s.parentId,
+        name: !s.parentId ? ex.name : s.name,
+        error: !s.parentId && ex.failed ? (ex.errorMessage || `HTTP ${ex.status}`) : s.error,
+      });
+    }
+  }
+  const byId = new Map(spans.map((s) => [s.id, s]));
+  for (const s of spans) if (s.parentId && !byId.has(s.parentId)) s.parentId = null;
+  // A remote service's request is time the calling span spent waiting, not its own.
+  for (const s of spans) {
+    const p = s.parentId ? byId.get(s.parentId) : undefined;
+    if (p && p.service !== s.service) p.self = Math.max(0, p.self - Math.min(s.duration, p.duration));
+  }
+  const t0 = Math.min(...spans.map((s) => s.start));
+  for (const s of spans) s.start -= t0;
+  return {
+    spans,
+    services: [...new Set(rows.map((r) => r.service as string))],
+    executions: rows.map((r) => ({ id: r.id as number, service: r.service as string, name: r.name as string, ts: r.ts as number, duration: r.duration as number, status: r.status as number | null, failed: !!r.failed })),
+  };
+}
+
+export function execution(db: Db, id: number | string) {
+  const r = db.get('SELECT * FROM traces WHERE id = ?', Number(id));
+  if (!r) return null;
+  const ex = rowToExecution(r);
+  const waterfall = mergeTrace(db, ex);
+  const errors = db.all('SELECT * FROM errors WHERE trace_id = ? ORDER BY ts LIMIT 20', ex.traceId).map(errorRow);
+  const logs = db.all('SELECT * FROM logs WHERE trace_id = ? ORDER BY ts, id LIMIT 500', ex.traceId).map(logRow);
+  const base = db.all<{ duration: number }>('SELECT duration FROM traces WHERE kind = ? AND name = ? AND service = ? AND ts BETWEEN ? AND ?', ex.kind, ex.name, ex.service, ex.ts - 86400e3, ex.ts + 3600e3)
+    .map((x) => x.duration).sort(asc);
+  const rank = base.length ? round((base.filter((d) => d < ex.duration).length / base.length) * 100, 0) : null;
+  const rt = ex.instance ? db.get('SELECT * FROM runtime WHERE instance = ? AND service = ? ORDER BY ABS(ts - ?) LIMIT 1', ex.instance, ex.service, ex.ts) : undefined;
+  const rtBase = ex.instance ? db.get('SELECT AVG(cpu) cpu, AVG(el_p99) el, AVG(rss) rss FROM runtime WHERE instance = ? AND ts BETWEEN ? AND ?', ex.instance, ex.ts - 3600e3, ex.ts) : undefined;
+  const issue = db.get("SELECT id, title, status FROM issues WHERE (source_type = 'execution' AND source_ref = ?) OR (source_type = 'error' AND source_ref = ?) LIMIT 1", String(ex.id), ex.fingerprint || '-');
+  return {
+    execution: ex,
+    waterfall,
+    errors,
+    logs,
+    baseline: { samples: base.length, avg: round(avg(base)), p50: round(percentile(base, 50)), p95: round(percentile(base, 95)), slowerThanPct: rank },
+    host: rt ? {
+      cpu: round(rt.cpu), elP99: round(rt.el_p99), rss: rt.rss as number, elu: round(rt.elu), ts: rt.ts as number,
+      baseline: rtBase ? { cpu: round(rtBase.cpu), elP99: round(rtBase.el), rss: rtBase.rss as number } : null,
+    } : null,
+    issue: issue || null,
+    worthInvestigating: ex.failed || (rank != null && rank >= 95 && base.length >= 20) || errors.length > 0,
+  };
+}
+
+export type ExecutionDetail = NonNullable<ReturnType<typeof execution>>;
+
+export function traceById(db: Db, traceId: string) {
+  const r = db.get<{ id: number }>('SELECT id FROM traces WHERE trace_id = ? ORDER BY ts LIMIT 1', traceId);
+  return r ? execution(db, r.id) : null;
+}
+
+export function traces(db: Db, w: Window, { q, failed, minDuration, kind, limit = 100 }: TracesQuery = {}): Row[] {
+  const s = scope(w, 't');
+  let where = s.sql;
+  const args: Array<string | number> = [...s.args];
+  if (kind) { where += ' AND t.kind = ?'; args.push(kind); }
+  if (failed === '1' || failed === true) where += ' AND t.failed = 1';
+  if (minDuration) { where += ' AND t.duration >= ?'; args.push(Number(minDuration)); }
+  if (q) {
+    const term = String(q).trim();
+    if (/^[0-9a-f]{32}$/i.test(term)) { where += ' AND t.trace_id = ?'; args.push(term.toLowerCase()); } else {
+      where += ' AND (t.name LIKE ? OR t.path LIKE ? OR t.user_id = ? OR t.error_message LIKE ?)';
+      args.push(`%${term}%`, `%${term}%`, term, `%${term}%`);
+    }
+  }
+  return db.all(`SELECT t.id, t.trace_id, t.service, t.kind, t.name, t.status, t.duration, t.ts, t.failed, t.user_id, t.error_message, t.sampled,
+    (SELECT COUNT(*) FROM traces t2 WHERE t2.trace_id = t.trace_id) parts
+    FROM traces t WHERE ${where} ORDER BY t.ts DESC LIMIT ?`, ...args, Number(limit));
+}
+
+// ------------------------------------------------------------------ errors
+
+function errorRow(e: Row): ErrorEvent {
+  return {
+    id: e.id, ts: e.ts, service: e.service, version: e.version, instance: e.instance, traceId: e.trace_id, fingerprint: e.fingerprint,
+    class: e.class, message: e.message, stack: e.stack, frames: parse<StackFrame[]>(e.frames, []), handled: !!e.handled, httpStatus: e.http_status,
+    operation: e.operation, kind: e.kind, userId: e.user_id, code: e.code,
+  };
+}
+
+export interface ErrorGroupRow {
+  fingerprint: string; class: string; message: string; operation: string | null; service: string; count: number; users: number; lastSeen: number;
+  firstSeen: number; firstVersion: string | null; status: string; handled: boolean; total: number; isNew: boolean; spark: number[];
+}
+
+export function errorGroups(db: Db, w: Window, { handled = '0', status }: { handled?: string; status?: string } = {}): ErrorGroupRow[] {
+  const s = scope(w, 'e');
+  let cond = s.sql;
+  if (handled === '0' || handled === '1') cond += ` AND e.handled = ${handled === '1' ? 1 : 0}`;
+  const rows = db.all(`SELECT e.fingerprint, COUNT(*) n, COUNT(DISTINCT e.user_id) users, MAX(e.ts) last,
+      MAX(e.message) message, MAX(e.class) class, MAX(e.operation) operation, MAX(e.service) service, MIN(e.handled) handled,
+      g.first_seen, g.first_version, g.status, g.count total
+    FROM errors e LEFT JOIN error_groups g ON g.fingerprint = e.fingerprint WHERE ${cond}
+    GROUP BY e.fingerprint ORDER BY n DESC LIMIT 200`, ...s.args);
+  const b = buckets(w, 24);
+  const sparks = new Map<string, number[]>();
+  for (const r of db.all<{ fingerprint: string; b: number; c: number }>(`SELECT fingerprint, ((ts - ?) / ?) b, COUNT(*) c FROM errors e WHERE ${cond} GROUP BY fingerprint, b`, b.start, b.size, ...s.args)) {
+    if (!sparks.has(r.fingerprint)) sparks.set(r.fingerprint, new Array<number>(b.n).fill(0));
+    const i = Math.floor(r.b);
+    if (i >= 0 && i < b.n) sparks.get(r.fingerprint)![i] = r.c;
+  }
+  return rows
+    .filter((r) => !status || (r.status || 'open') === status)
+    .map((r) => ({
+      fingerprint: r.fingerprint, class: r.class, message: r.message, operation: r.operation, service: r.service, count: r.n,
+      users: r.users, lastSeen: r.last, firstSeen: r.first_seen, firstVersion: r.first_version, status: r.status || 'open',
+      handled: !!r.handled, total: r.total, isNew: r.first_seen >= w.from, spark: sparks.get(r.fingerprint) || [],
+    }));
+}
+
+export function errorGroup(db: Db, w: Window, fp: string) {
+  const g = db.get('SELECT * FROM error_groups WHERE fingerprint = ?', fp);
+  if (!g) return null;
+  const s = scope(w);
+  const se = scope(w, 'e');
+  const rows = db.all<TimedRow>(`SELECT ts, 1 failed, 0 duration, 500 status FROM errors WHERE fingerprint = ? AND ${s.sql}`, fp, ...s.args);
+  const latest = db.get('SELECT * FROM errors WHERE fingerprint = ? ORDER BY ts DESC LIMIT 1', fp);
+  const occurrences = db.all(`SELECT e.id, e.ts, e.service, e.version, e.instance, e.trace_id, e.user_id, e.operation, e.http_status, e.message,
+      (SELECT t.id FROM traces t WHERE t.trace_id = e.trace_id ORDER BY t.ts LIMIT 1) execution_id
+    FROM errors e WHERE fingerprint = ? AND ${se.sql} ORDER BY e.ts DESC LIMIT 50`, fp, ...se.args);
+  const ser = series(rows, w);
+  return {
+    group: {
+      fingerprint: g.fingerprint as string, class: g.class as string, message: g.message as string, service: g.service as string, operation: g.operation as string | null,
+      firstSeen: g.first_seen as number, lastSeen: g.last_seen as number, count: g.count as number, firstVersion: g.first_version as string | null,
+      status: g.status as string, handled: !!g.handled, resolvedAt: g.resolved_at as number | null,
+    },
+    windowCount: rows.length,
+    series: { bucketMs: ser.bucketMs, points: ser.points.map((p) => ({ t: p.t, count: p.count })) },
+    latest: latest ? errorRow(latest) : null,
+    occurrences,
+    versions: db.all('SELECT version, COUNT(*) n, MIN(ts) first, MAX(ts) last FROM errors WHERE fingerprint = ? GROUP BY version ORDER BY first', fp),
+    operations: db.all(`SELECT operation, COUNT(*) n FROM errors WHERE fingerprint = ? AND ${s.sql} GROUP BY operation ORDER BY n DESC LIMIT 10`, fp, ...s.args),
+    users: db.all(`SELECT user_id, COUNT(*) n FROM errors WHERE fingerprint = ? AND user_id IS NOT NULL AND ${s.sql} GROUP BY user_id ORDER BY n DESC LIMIT 20`, fp, ...s.args),
+    issues: db.all("SELECT id, title, status, severity FROM issues WHERE source_type = 'error' AND source_ref = ?", fp),
+  };
+}
+
+export function errorTrend(db: Db, w: Window, fp?: string) {
+  const half = (w.from + w.to) / 2;
+  const cond = fp ? 'fingerprint = ? AND ' : '';
+  const a = fp ? [fp] : [];
+  const first = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE ${cond}handled = 0 AND ts >= ? AND ts < ?`, ...a, w.from, half)!.n;
+  const second = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE ${cond}handled = 0 AND ts >= ? AND ts <= ?`, ...a, half, w.to)!.n;
+  let direction: 'growing' | 'decaying' | 'flat' | 'none' = 'flat';
+  if (second > first * 1.5 && second - first >= 3) direction = 'growing';
+  else if (second < first * 0.5 && first - second >= 3) direction = 'decaying';
+  if (first + second === 0) direction = 'none';
+  return { firstHalf: first, secondHalf: second, direction };
+}
+
+// ------------------------------------------------------------------ logs
+
+function logRow(l: Row): LogEntry {
+  return { id: l.id, ts: l.ts, service: l.service, instance: l.instance, level: l.level, message: l.message, logger: l.logger, traceId: l.trace_id, spanId: l.span_id, attrs: parse<Record<string, unknown> | null>(l.attrs, null) };
+}
+
+type LevelBucket = { t: number; debug: number; info: number; warn: number; error: number };
+
+export function logs(db: Db, w: Window, { level, q, traceId, before, limit = 200 }: LogsQuery = {}) {
+  const s = scope(w);
+  let where = s.sql;
+  const args: Array<string | number> = [...s.args];
+  if (level) {
+    const levels = String(level).split(',').filter(Boolean);
+    where += ` AND level IN (${levels.map(() => '?').join(',')})`;
+    args.push(...levels);
+  }
+  if (q) { where += ' AND message LIKE ?'; args.push(`%${q}%`); }
+  if (traceId) { where += ' AND trace_id = ?'; args.push(traceId); }
+  if (before) { where += ' AND id < ?'; args.push(Number(before)); }
+  const rows = db.all(`SELECT * FROM logs WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`, ...args, Math.min(1000, Number(limit)));
+  const execMap = new Map<string, number>();
+  const ids = [...new Set(rows.map((r) => r.trace_id as string | null).filter((x): x is string => !!x))];
+  if (ids.length) {
+    for (const r of db.all<{ trace_id: string; id: number }>(`SELECT trace_id, MIN(id) id FROM traces WHERE trace_id IN (${ids.map(() => '?').join(',')}) GROUP BY trace_id`, ...ids)) execMap.set(r.trace_id, r.id);
+  }
+  const b = buckets(w);
+  const levelSeries: LevelBucket[] = Array.from({ length: b.n }, (_, i) => ({ t: b.start + i * b.size, debug: 0, info: 0, warn: 0, error: 0 }));
+  for (const r of db.all<{ level: string; ts: number }>(`SELECT level, ts FROM logs WHERE ${s.sql}`, ...s.args)) {
+    const i = b.index(r.ts);
+    if (i < 0) continue;
+    const k = r.level === 'fatal' ? 'error' : r.level === 'trace' ? 'debug' : r.level;
+    if (k === 'debug' || k === 'info' || k === 'warn' || k === 'error') levelSeries[i][k]++;
+  }
+  return { logs: rows.map((r) => ({ ...logRow(r), executionId: execMap.get(r.trace_id) ?? null })), series: levelSeries };
+}
+
+// ------------------------------------------------------------------ functions, queries, outbound
+
+export function functions(db: Db, w: Window) {
+  const s = scope(w);
+  const rows = db.all<{ service: string; name: string; kind: string; calls: number; total: number; self: number; max: number; errors: number; traces: number }>(
+    `SELECT service, name, kind, SUM(count) calls, SUM(duration) total, SUM(self) self, MAX(duration) max, SUM(error) errors, COUNT(DISTINCT trace_row) traces
+    FROM spans WHERE kind IN ('function','handler','middleware','custom') AND ${s.sql} GROUP BY service, name, kind ORDER BY self DESC LIMIT 300`, ...s.args);
+  const allSelf = db.get<{ v: number | null }>(`SELECT SUM(self) v FROM spans WHERE ${s.sql}`, ...s.args)!.v || 1;
+  return rows.map((r) => ({
+    service: r.service, name: r.name, kind: r.kind, calls: r.calls, errors: r.errors, total: round(r.total), self: round(r.self),
+    avgTotal: round(r.total / r.calls), avgSelf: round(r.self / r.calls), max: round(r.max), share: round((r.self / allSelf) * 100, 1), traces: r.traces,
+  }));
+}
+
+export function queries(db: Db, w: Window) {
+  const s = scope(w);
+  const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number }>(
+    `SELECT service, system, name, statement, count, duration, trace_row FROM spans WHERE kind = 'db' AND ${s.sql}`, ...s.args);
+  return [...group(rows, (r) => `${r.service}\u0000${r.system}\u0000${r.statement || r.name}`).values()].map((g) => {
+    const per = new Map<number, number>();
+    let calls = 0;
+    const d: number[] = [];
+    for (const r of g) {
+      const c = r.count || 1;
+      calls += c;
+      d.push(r.duration / c);
+      per.set(r.trace_row, (per.get(r.trace_row) || 0) + c);
+    }
+    d.sort(asc);
+    const perList = [...per.values()];
+    const first = g[0];
+    return {
+      service: first.service, system: first.system, name: first.name, statement: first.statement || first.name, calls, avg: round(avg(d)), p95: round(percentile(d, 95)),
+      total: round0(sum(d) * (calls / d.length), 0), traces: perList.length, perRequest: round(avg(perList), 1), maxPerRequest: Math.max(...perList),
+      nPlusOne: Math.max(...perList) >= 10,
+    };
+  }).sort((a, b) => b.total - a.total).slice(0, 200);
+}
+
+export function outbound(db: Db, w: Window) {
+  const s = scope(w);
+  const rows = db.all<{ service: string; host: string | null; name: string; duration: number; error: number }>(`SELECT service, host, name, duration, error FROM spans WHERE kind = 'http' AND ${s.sql}`, ...s.args);
+  return [...group(rows, (r) => `${r.service}\u0000${r.host || r.name}`).values()].map((g) => {
+    const d = g.map((r) => r.duration).sort(asc);
+    return { service: g[0].service, host: g[0].host || g[0].name, calls: d.length, errors: sum(g.map((r) => r.error)), avg: round(avg(d)), p95: round(percentile(d, 95)) };
+  }).sort((a, b) => b.calls - a.calls);
+}
+
+// ------------------------------------------------------------------ users
+
+export function users(db: Db, w: Window, { groupBy }: { groupBy?: string } = {}): Row[] {
+  const s = scope(w);
+  const list = db.all<{ user_id: string; calls: number; failed: number; avg: number; last: number; first: number; ops: number }>(
+    `SELECT user_id, COUNT(*) calls, SUM(failed) failed, AVG(duration) avg, MAX(ts) last, MIN(ts) first, COUNT(DISTINCT name) ops
+    FROM traces WHERE user_id IS NOT NULL AND ${s.sql} GROUP BY user_id ORDER BY calls DESC LIMIT 500`, ...s.args)
+    .map((r) => ({ userId: r.user_id, calls: r.calls, failed: r.failed, failureRate: round((r.failed / r.calls) * 100), avg: round(r.avg), lastSeen: r.last, firstSeen: r.first, operations: r.ops }));
+  if (groupBy !== 'customer') return list;
+  return [...group(list, (u) => (u.userId.includes('@') ? u.userId.split('@')[1] : '(no domain)')).entries()].map(([customer, us]) => {
+    const calls = sum(us.map((u) => u.calls));
+    const failed = sum(us.map((u) => u.failed));
+    return { customer, users: us.length, calls, failed, lastSeen: Math.max(...us.map((u) => u.lastSeen)), failureRate: round((failed / calls) * 100) };
+  }).sort((a, b) => b.calls - a.calls);
+}
+
+export function user(db: Db, w: Window, id: string) {
+  const s = scope(w);
+  const actions = db.all<{ id: number; ts: number; name: string; kind: string; status: number | null; duration: number; failed: number; error_message: string | null; trace_id: string }>(
+    `SELECT id, ts, name, kind, status, duration, failed, error_message, trace_id FROM traces WHERE user_id = ? AND ${s.sql} ORDER BY ts DESC LIMIT 300`, id, ...s.args);
+  const ops = db.all<{ name: string; calls: number; failed: number; avg: number }>(`SELECT name, COUNT(*) calls, SUM(failed) failed, AVG(duration) avg FROM traces WHERE user_id = ? AND ${s.sql} GROUP BY name ORDER BY calls DESC`, id, ...s.args);
+  const errors = db.all(`SELECT fingerprint, class, MAX(message) message, COUNT(*) n FROM errors WHERE user_id = ? AND ${s.sql} GROUP BY fingerprint ORDER BY n DESC`, id, ...s.args);
+  // Paths: consecutive action transitions within 30 minutes.
+  const chron = [...actions].reverse();
+  const paths = new Map<string, number>();
+  for (let i = 1; i < chron.length; i++) {
+    if (chron[i].ts - chron[i - 1].ts > 30 * 60e3) continue;
+    const k = `${chron[i - 1].name} → ${chron[i].name}`;
+    paths.set(k, (paths.get(k) || 0) + 1);
+  }
+  return {
+    userId: id, actions, operations: ops.map((o) => ({ ...o, avg: round(o.avg) })), errors,
+    paths: [...paths.entries()].map(([path, n]) => ({ path, n })).sort((a, b) => b.n - a.n).slice(0, 15),
+  };
+}
+
+// ------------------------------------------------------------------ runtime & metrics
+
+export function runtime(db: Db, w: Window) {
+  const s = scope(w);
+  const rows = db.all(`SELECT * FROM runtime WHERE ${s.sql} ORDER BY ts`, ...s.args);
+  const size = bucketFor(w.from, w.to, 90);
+  const pick = (arr: Row[], f: (x: Row) => number | null): number | null => avg(arr.map(f).filter((v): v is number => v != null));
+  return [...group(rows, (r) => `${r.service}\u0000${r.instance}`).values()].map((inst) => ({
+    service: inst[0].service as string,
+    instance: inst[0].instance as string,
+    points: [...group(inst, (r) => Math.floor(r.ts / size) * size).entries()].sort((a, b) => a[0] - b[0]).map(([t, arr]) => ({
+      t,
+      cpu: round(pick(arr, (x) => x.cpu)),
+      rss: round((pick(arr, (x) => x.rss) ?? 0) / 1048576, 1),
+      heapUsed: round((pick(arr, (x) => x.heap_used) ?? 0) / 1048576, 1),
+      heapTotal: round((pick(arr, (x) => x.heap_total) ?? 0) / 1048576, 1),
+      elP50: round(pick(arr, (x) => x.el_p50)),
+      elP99: round(pick(arr, (x) => x.el_p99)),
+      elMax: round(Math.max(...arr.map((x) => x.el_max || 0))),
+      elu: round(pick(arr, (x) => x.elu)),
+      gcMs: round(sum(arr.map((x) => x.gc_ms || 0))),
+      gcCount: sum(arr.map((x) => x.gc_count || 0)),
+      inflight: round(pick(arr, (x) => x.inflight), 1),
+      handles: round(pick(arr, (x) => x.handles), 0),
+    })),
+  }));
+}
+
+/** Operations running around a spike, ranked by how far they deviate from their own baseline. */
+export function runtimeSpike(db: Db, { service, instance, ts, windowMs = 60000 }: { service: string; instance?: string; ts: number; windowMs?: number }) {
+  const near = db.all<{ name: string; duration: number }>(`SELECT name, duration FROM traces WHERE service = ? ${instance ? 'AND instance = ?' : ''} AND ts BETWEEN ? AND ?`,
+    ...[service, ...(instance ? [instance] : []), ts - windowMs, ts + windowMs]);
+  const base = db.all<{ name: string; avg: number; n: number }>('SELECT name, AVG(duration) avg, COUNT(*) n FROM traces WHERE service = ? AND ts BETWEEN ? AND ? GROUP BY name', service, ts - 6 * 3600e3, ts - windowMs);
+  const bmap = new Map(base.map((b) => [b.name, b]));
+  const baseRate = new Map(base.map((b) => [b.name, b.n / ((6 * 3600e3 - windowMs) / (2 * windowMs))]));
+  return [...group(near, (r) => r.name).entries()].map(([name, g]) => {
+    const d = g.map((r) => r.duration);
+    const b = bmap.get(name);
+    const a = avg(d) ?? 0;
+    const rate = baseRate.get(name);
+    return { name, calls: d.length, avg: round(a), baselineAvg: b ? round(b.avg) : null, latencyX: b ? round(a / b.avg) : null, volumeX: rate ? round(d.length / rate) : null };
+  }).map((x) => ({ ...x, score: (x.latencyX || 1) * Math.sqrt(x.volumeX || 1) })).sort((a, b) => b.score - a.score).slice(0, 12);
+}
+
+export function metricsList(db: Db, w: Window) {
+  const s = scope(w);
+  return db.all(`SELECT name, type, labels, service, COUNT(*) points, SUM(count) count, AVG(value) avg, MAX(ts) last FROM metrics WHERE ${s.sql} GROUP BY name, labels, service ORDER BY name`, ...s.args)
+    .map((r) => ({ ...r, labels: parse<Record<string, string>>(r.labels, {}), avg: round(r.avg) }));
+}
+
+export function metricSeries(db: Db, w: Window, name: string) {
+  const s = scope(w);
+  const rows = db.all<{ ts: number; type: string; labels: string | null; value: number | null; count: number | null; sum: number | null }>(
+    `SELECT ts, type, labels, value, count, sum FROM metrics WHERE name = ? AND ${s.sql} ORDER BY ts`, name, ...s.args);
+  const size = bucketFor(w.from, w.to);
+  return {
+    name, bucketMs: size,
+    series: [...group(rows, (r) => r.labels || '{}').entries()].map(([lk, list]) => {
+      const type = list[0].type;
+      return {
+        labels: parse<Record<string, string>>(lk, {}), type,
+        points: [...group(list, (r) => Math.floor(r.ts / size) * size).entries()].sort((a, b) => a[0] - b[0]).map(([t, g]) => {
+          const total = sum(g.map((r) => (type === 'summary' ? r.sum || 0 : r.value || 0)));
+          const cnt = sum(g.map((r) => r.count || 0));
+          return { t, value: round(type === 'counter' ? total : type === 'gauge' ? g[g.length - 1].value : cnt ? total / cnt : null) };
+        }),
+      };
+    }),
+  };
+}
+
+// ------------------------------------------------------------------ releases
+
+function twoPropZ(f1: number, n1: number, f2: number, n2: number): number {
+  if (!n1 || !n2) return 0;
+  const p = (f1 + f2) / (n1 + n2);
+  const se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2));
+  return se ? (f2 / n2 - f1 / n1) / se : 0;
+}
+
+function versionStats(db: Db, service: string, version: string | null): VersionStats & { routes: Map<string, number> } {
+  const rows = db.all<{ name: string; duration: number; status: number | null; ts: number }>("SELECT name, duration, status, ts FROM traces WHERE service = ? AND version IS ? AND kind = 'http'", service, version);
+  const d = rows.map((r) => r.duration).sort(asc);
+  const s5 = rows.filter((r) => (r.status ?? 0) >= 500).length;
+  const first = rows.length ? Math.min(...rows.map((r) => r.ts)) : null;
+  const last = rows.length ? Math.max(...rows.map((r) => r.ts)) : null;
+  const routes = new Map<string, number>();
+  for (const r of rows) routes.set(r.name, (routes.get(r.name) || 0) + 1);
+  return {
+    requests: rows.length, s5xx: s5, errorRate: rows.length ? round((s5 / rows.length) * 100) : 0, p95: round(percentile(d, 95)), avg: round(avg(d)), first, last,
+    rpm: first && last && last > first ? round(rows.length / ((last - first) / 60000)) : null, routes,
+  };
+}
+
+function spanProfile(db: Db, service: string, version: string) {
+  const traceCount = db.get<{ n: number }>('SELECT COUNT(*) n FROM traces WHERE service = ? AND version IS ? AND sampled = 1', service, version)!.n || 1;
+  const rows = db.all<{ kind: string; name: string; statement: string | null; host: string | null; calls: number; self: number }>(
+    'SELECT kind, name, statement, host, SUM(count) calls, SUM(self) self FROM spans WHERE service = ? AND version IS ? GROUP BY kind, name, statement, host', service, version);
+  const m = new Map<string, { calls: number; self: number; perReq: number; selfPerCall: number }>();
+  for (const r of rows) {
+    const key = r.kind === 'db' ? `query|${r.statement || r.name}` : r.kind === 'http' ? `outbound|${r.host || r.name}` : `method|${r.name}`;
+    const x = m.get(key) || { calls: 0, self: 0, perReq: 0, selfPerCall: 0 };
+    x.calls += r.calls; x.self += r.self;
+    m.set(key, x);
+  }
+  for (const x of m.values()) { x.perReq = x.calls / traceCount; x.selfPerCall = x.self / Math.max(1, x.calls); }
+  return m;
+}
+
+const stripRoutes = ({ routes: _routes, ...rest }: VersionStats & { routes: Map<string, number> }): VersionStats => rest;
+
+/** Verdicts are expensive; cache them per database for a minute. */
+const verdictCaches = new WeakMap<Db, Map<string, ReleaseVerdict | null>>();
+export function releaseVerdict(db: Db, service: string, version: string): ReleaseVerdict | null {
+  let verdictCache = verdictCaches.get(db);
+  if (!verdictCache) { verdictCache = new Map(); verdictCaches.set(db, verdictCache); }
+  const key = `${service}|${version}|${Math.floor(Date.now() / 60000)}`;
+  if (verdictCache.has(key)) return verdictCache.get(key) ?? null;
+  if (verdictCache.size > 200) verdictCache.clear();
+  const out = computeVerdict(db, service, version);
+  verdictCache.set(key, out);
+  return out;
+}
+
+function computeVerdict(db: Db, service: string, version: string): ReleaseVerdict | null {
+  const versions = db.all<{ version: string }>("SELECT version, MIN(ts) first FROM traces WHERE service = ? AND version IS NOT NULL AND kind = 'http' GROUP BY version ORDER BY first", service);
+  const idx = versions.findIndex((v) => v.version === version);
+  if (idx < 0) return null;
+  const cur = versionStats(db, service, version);
+  const prevV = idx > 0 ? versions[idx - 1].version : null;
+  const newErrors = db.all('SELECT fingerprint, class, message, count FROM error_groups WHERE service = ? AND first_version = ? AND handled = 0 ORDER BY count DESC LIMIT 20', service, version);
+  const base = { service, version, previous: prevV, stats: stripRoutes(cur), newErrors };
+  if (!prevV) return { ...base, verdict: 'baseline', summary: 'First release seen for this service; nothing to compare against.', changes: [], evidence: [] };
+  const prev = versionStats(db, service, prevV);
+  if (cur.requests < 50 || prev.requests < 50) {
+    return { ...base, previousStats: stripRoutes(prev), verdict: 'not_enough_data', summary: `Too few requests to judge (${cur.requests} vs ${prev.requests}; need 50 each).`, changes: [], evidence: [] };
+  }
+  const z = twoPropZ(prev.s5xx, prev.requests, cur.s5xx, cur.requests);
+  const evidence: { type: string; text: string }[] = [];
+  const quiet = [...prev.routes.entries()].filter(([r, n]) => n >= 20 && !cur.routes.has(r)).map(([r]) => r);
+  if (newErrors.length) evidence.push({ type: 'new_errors', text: `${newErrors.length} new error group(s) first seen in ${version}` });
+  if (quiet.length) evidence.push({ type: 'quiet_routes', text: `Routes that stopped after the boundary: ${quiet.slice(0, 5).join(', ')}` });
+  if (prev.p95 && cur.p95 && cur.p95 > prev.p95 * 1.3 && cur.p95 - prev.p95 > 20) evidence.push({ type: 'latency', text: `p95 rose from ${prev.p95}ms to ${cur.p95}ms` });
+
+  // What changed in the code: queries, outbound calls and methods per request.
+  const a = spanProfile(db, service, prevV);
+  const b = spanProfile(db, service, version);
+  const changes: ReleaseChange[] = [];
+  for (const k of new Set([...a.keys(), ...b.keys()])) {
+    const sep = k.indexOf('|');
+    const type = k.slice(0, sep);
+    const label = k.slice(sep + 1);
+    const x = a.get(k);
+    const y = b.get(k);
+    if (!x && y && y.calls >= 5) changes.push({ type, label, change: 'new', perRequest: round(y.perReq) });
+    else if (x && !y && x.calls >= 5) changes.push({ type, label, change: 'gone', perRequest: round(x.perReq) });
+    else if (x && y && x.calls >= 5 && y.calls >= 5) {
+      const freq = y.perReq / x.perReq;
+      const slow = y.selfPerCall / Math.max(0.01, x.selfPerCall);
+      if (freq >= 2) changes.push({ type, label, change: 'more_frequent', multiplier: round(freq, 1), perRequest: round(y.perReq) });
+      else if (freq <= 0.5) changes.push({ type, label, change: 'less_frequent', multiplier: round(freq, 1), perRequest: round(y.perReq) });
+      if (slow >= 2 && y.selfPerCall > 1) changes.push({ type, label, change: 'slower', multiplier: round(slow, 1), selfMs: round(y.selfPerCall) });
+    }
+  }
+  if (changes.some((c) => c.type === 'outbound' && c.change === 'new')) evidence.push({ type: 'outbound', text: 'New outbound hosts called' });
+
+  let verdict: Verdict = 'clean';
+  let summary = `5xx rate ${prev.errorRate}% → ${cur.errorRate}%, p95 ${prev.p95}ms → ${cur.p95}ms; no new error groups or behaviour changes beyond noise.`;
+  if (z > 2.5 && (cur.errorRate ?? 0) - (prev.errorRate ?? 0) > 0.3) {
+    verdict = 'regression';
+    summary = `5xx errors rose across the release boundary: ${prev.errorRate}% (${prev.s5xx}/${prev.requests}) → ${cur.errorRate}% (${cur.s5xx}/${cur.requests}), z=${round(z, 1)}.`;
+  } else if (evidence.length || changes.some((c) => c.change === 'new' || c.change === 'more_frequent' || c.change === 'slower')) {
+    verdict = 'changed';
+    summary = `No rise in 5xx (${prev.errorRate}% → ${cur.errorRate}%), but behaviour changed: ${evidence.map((e) => e.text).join('; ') || 'calls in the code path moved beyond noise'}.`;
+  }
+  return { ...base, previousStats: stripRoutes(prev), verdict, summary, evidence, changes: changes.slice(0, 40), z: round(z) };
+}
+
+export function releases(db: Db, w: Window) {
+  const services = db.all<{ service: string }>(`SELECT DISTINCT service FROM traces WHERE version IS NOT NULL${w.service ? ' AND service = ?' : ''}`, ...(w.service ? [w.service] : []));
+  const out = [];
+  for (const { service } of services) {
+    const versions = db.all<{ version: string; first: number; last: number; n: number }>(
+      "SELECT version, MIN(ts) first, MAX(ts) last, COUNT(*) n FROM traces WHERE service = ? AND version IS NOT NULL AND kind = 'http' GROUP BY version ORDER BY first DESC LIMIT 15", service);
+    for (const v of versions) {
+      const verdict = releaseVerdict(db, service, v.version);
+      if (!verdict) continue;
+      out.push({ service, version: v.version, first: v.first, last: v.last, requests: v.n, verdict: verdict.verdict, summary: verdict.summary, stats: verdict.stats, previous: verdict.previous, newErrors: verdict.newErrors.length });
+    }
+  }
+  return out.sort((a, b) => b.first - a.first);
+}
+
+// ------------------------------------------------------------------ service map
+
+type NodeType = 'service' | 'queue' | 'database' | 'external';
+interface MapNode { id: string; type: NodeType; label: string; calls: number; errors: number; d: number[]; owner?: string }
+interface MapEdge { from: string; to: string; kind: string; calls: number; errors: number; d: number[] }
+
+export function serviceMap(db: Db, w: Window) {
+  const s = scope(w);
+  const st = scope(w, 't');
+  const nodes = new Map<string, MapNode>();
+  const edges = new Map<string, MapEdge>();
+  const node = (id: string, type: NodeType, label: string, extra: Partial<MapNode> = {}): MapNode => {
+    let n = nodes.get(id);
+    if (!n) { n = { id, type, label, calls: 0, errors: 0, d: [], ...extra }; nodes.set(id, n); }
+    return n;
+  };
+  const edge = (from: string, to: string, kind: string): MapEdge => {
+    const k = `${from}->${to}`;
+    let e = edges.get(k);
+    if (!e) { e = { from, to, kind, calls: 0, errors: 0, d: [] }; edges.set(k, e); }
+    return e;
+  };
+  const add = (x: MapNode | MapEdge, n: number, f: number, a?: number) => { x.calls += n; x.errors += f; if (a != null) x.d.push(a); };
+
+  for (const r of db.all<{ service: string; kind: string; queue: string | null; n: number; f: number; a: number }>(
+    `SELECT service, kind, queue, COUNT(*) n, SUM(failed) f, AVG(duration) a FROM traces WHERE ${s.sql} GROUP BY service, kind, queue`, ...s.args)) {
+    const n = node(`svc:${r.service}`, 'service', r.service);
+    add(n, r.n, r.f, r.a);
+    if (r.kind === 'job') {
+      const q = node(`queue:${r.queue || 'default'}`, 'queue', r.queue || 'default');
+      add(q, r.n, r.f);
+      add(edge(q.id, n.id, 'consume'), r.n, r.f, r.a);
+    }
+  }
+  // service -> service from distributed parent spans
+  const linkedHosts = new Set<string>();
+  for (const r of db.all<{ src: string; dst: string; host: string | null; n: number; f: number; a: number }>(
+    `SELECT s.service src, t.service dst, s.host host, COUNT(*) n, SUM(t.failed) f, AVG(t.duration) a FROM traces t JOIN spans s ON s.span_id = t.parent_span_id
+      WHERE t.parent_span_id IS NOT NULL AND ${st.sql} GROUP BY s.service, t.service, s.host`, ...st.args)) {
+    if (r.src === r.dst) continue;
+    add(edge(`svc:${r.src}`, `svc:${r.dst}`, 'http'), r.n, r.f, r.a);
+    if (r.host) linkedHosts.add(`${r.src}|${r.host}`);
+  }
+  for (const r of db.all<{ service: string; kind: string; system: string | null; host: string | null; n: number; f: number; a: number }>(
+    `SELECT service, kind, system, host, SUM(count) n, SUM(error) f, AVG(duration) a FROM spans WHERE kind IN ('db','http') AND ${s.sql} GROUP BY service, kind, system, host`, ...s.args)) {
+    if (r.kind === 'db') {
+      const id = `db:${r.service}:${r.system}`;
+      add(node(id, 'database', r.system || 'db', { owner: r.service }), r.n, r.f);
+      add(edge(`svc:${r.service}`, id, 'db'), r.n, r.f, r.a);
+    } else if (!linkedHosts.has(`${r.service}|${r.host}`)) {
+      const id = `ext:${r.host}`;
+      add(node(id, 'external', r.host || 'external'), r.n, r.f);
+      add(edge(`svc:${r.service}`, id, 'http'), r.n, r.f, r.a);
+    }
+  }
+  // keep the 8 busiest external hosts per service
+  const keepExt = new Set<string>();
+  for (const list of group([...edges.values()].filter((e) => e.to.startsWith('ext:')), (e) => e.from).values()) {
+    list.sort((a, b) => b.calls - a.calls).slice(0, 8).forEach((e) => keepExt.add(e.to));
+  }
+  for (const id of [...nodes.keys()]) if (id.startsWith('ext:') && !keepExt.has(id)) nodes.delete(id);
+  const fin = <T extends { calls: number; errors: number; d: number[] }>({ d, ...x }: T) => ({ ...x, avg: round(avg(d)), errorRate: x.calls ? round0((x.errors / x.calls) * 100) : 0 });
+  return {
+    nodes: [...nodes.values()].map(fin),
+    edges: [...edges.values()].filter((e) => nodes.has(e.from) && nodes.has(e.to)).map(fin),
+  };
+}
+
+// ------------------------------------------------------------------ agent prompt
+
+export function agentPrompt(db: Db, id: number | string): string | null {
+  const ex = execution(db, id);
+  if (!ex) return null;
+  const e = ex.execution;
+  const err = ex.errors.find((x) => !x.handled) || ex.errors[0];
+  const lines: string[] = [
+    `# Investigate: ${e.name} (${e.service}${e.version ? `@${e.version}` : ''})`,
+    '',
+    'You are debugging a production issue reported by Tracebeam. Find the root cause and propose a minimal diff with tests.',
+    '',
+    '## Context',
+    `- Operation: \`${e.name}\` (${e.kind})`,
+    `- When: ${new Date(e.ts).toISOString()}`,
+    `- Status: ${e.status ?? 'n/a'}${e.failed ? ' (failed)' : ''}`,
+    `- Duration: ${e.duration.toFixed(1)}ms (route avg ${ex.baseline.avg ?? '?'}ms, p95 ${ex.baseline.p95 ?? '?'}ms; slower than ${ex.baseline.slowerThanPct ?? '?'}% of calls)`,
+  ];
+  if (e.userId) lines.push(`- User: ${e.userId}`);
+  lines.push(`- Trace id: ${e.traceId}`);
+  if (err) {
+    lines.push('', '## Error', `\`${err.class}: ${err.message}\``, '');
+    for (const f of err.frames.filter((x) => x.inApp).slice(0, 5)) {
+      lines.push(`- at ${f.fn} (${f.rel}:${f.line})`);
+      if (f.context) {
+        const ctx = f.context;
+        lines.push('```js', ...ctx.lines.map((l, i) => `${ctx.start + i === f.line ? '>' : ' '} ${String(ctx.start + i).padStart(4)} | ${l}`), '```');
+      }
+    }
+  }
+  const top = ex.waterfall.spans.filter((s) => !s.root).sort((a, b) => b.self - a.self).slice(0, 8);
+  if (top.length) {
+    lines.push('', '## Top spans by self time');
+    for (const s of top) {
+      const stmt = typeof s.attrs?.statement === 'string' ? ` — \`${s.attrs.statement.slice(0, 160)}\`` : '';
+      lines.push(`- ${s.name} [${s.kind}] self ${s.self.toFixed(1)}ms / total ${s.duration.toFixed(1)}ms${(s.count ?? 1) > 1 ? ` ×${s.count}` : ''}${stmt}${s.error ? ` — error: ${s.error}` : ''}`);
+    }
+  }
+  const logLines = [...ex.logs].sort((a, b) => Number(b.level === 'error') - Number(a.level === 'error')).slice(0, 40);
+  if (logLines.length) {
+    lines.push('', '## Logs (errors first)', '```', ...logLines.map((l) => `${new Date(l.ts).toISOString()} ${l.level.toUpperCase()} ${l.message.slice(0, 300)}`), '```');
+  }
+  lines.push('', '## Task', '1. Explain the root cause, citing the spans/logs/source above.', '2. Propose a diff that fixes it.', '3. Add or update tests that would have caught it.');
+  return lines.join('\n');
+}

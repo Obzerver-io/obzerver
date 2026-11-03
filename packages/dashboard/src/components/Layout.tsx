@@ -60,7 +60,7 @@ export function Layout() {
           <Logo />
           <div className="leading-tight">
             <div className="font-semibold tracking-tight text-[14px]">Tracebeam</div>
-            <div className="text-[10.5px] text-mute">Express · Fastify</div>
+            <div className="text-[10.5px] text-mute">Express · Fastify{win.meta?.version ? ` · v${win.meta.version}` : ''}</div>
           </div>
         </div>
         <nav className="flex-1 overflow-y-auto px-2 py-3 flex flex-col gap-4">

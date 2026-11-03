@@ -1,7 +1,8 @@
 {
   "name": "tracebeam",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.0.0",
+  "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
   "workspaces": [
     "packages/sdk",
@@ -11,15 +12,23 @@
     "examples/fastify-billing"
   ],
   "scripts": {
-    "build": "npm run build -w @tracebeam/dashboard",
-    "start": "node packages/server/bin/tracebeam.js",
-    "seed": "node packages/server/bin/tracebeam.js seed",
-    "demo": "node scripts/demo.js",
-    "dev:dashboard": "npm run dev -w @tracebeam/dashboard",
-    "test": "node --test --test-force-exit packages/sdk/test/sdk.test.js packages/server/test/server.test.js"
+    "build": "npm run build -w @tracebeam/node && npm run build -w @tracebeam/server && npm run build -w @tracebeam/dashboard",
+    "typecheck": "tsc -p packages/sdk --noEmit && tsc -p packages/server --noEmit && tsc -p packages/dashboard --noEmit && tsc -p tsconfig.json",
+    "test": "npm run build -w @tracebeam/node && npm run build -w @tracebeam/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/server/test/server.test.ts",
+    "start": "node packages/server/dist/cli.js",
+    "seed": "node packages/server/dist/cli.js seed",
+    "demo": "node scripts/demo.ts",
+    "traffic": "node scripts/traffic.ts",
+    "dev:dashboard": "npm run dev -w @tracebeam/dashboard"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.18"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.5",
+    "@types/pg": "^8.23.1",
+    "typescript": "^5.9.3"
+  }
 }

@@ -1,0 +1,156 @@
+// Wire format between @tracebeam/node and @tracebeam/server (POST /v1/ingest, gzip JSON).
+
+export interface StackFrame {
+  fn: string;
+  file: string;
+  rel: string;
+  line: number;
+  col: number;
+  inApp: boolean;
+  context?: { start: number; lines: string[] };
+}
+
+export interface WireSpan {
+  id: string;
+  parentId: string | null;
+  name: string;
+  kind: SpanKind;
+  /** ms offset from the trace start */
+  start: number;
+  duration: number;
+  /** duration minus the union of child intervals */
+  self: number;
+  /** >1 when repeated sibling spans were collapsed into one */
+  count?: number;
+  attrs?: Record<string, unknown>;
+  error?: string;
+}
+
+export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'http';
+
+export interface CaptureData {
+  reason: 'failed' | 'error' | 'slow';
+  headers?: Record<string, unknown>;
+  query?: string;
+  body?: string;
+}
+
+export interface WireTrace {
+  traceId: string;
+  spanId: string;
+  parentSpanId: string | null;
+  kind: 'http' | 'job';
+  name: string;
+  method: string | null;
+  route: string | null;
+  path: string | null;
+  status: number | null;
+  ts: number;
+  duration: number;
+  userId: string | null;
+  failed: boolean;
+  errorClass: string | null;
+  fingerprint: string | null;
+  errorMessage: string | null;
+  tags?: Record<string, unknown>;
+  capture?: CaptureData;
+  queue: string | null;
+  queueWait: number | null;
+  attempt: number | null;
+  sampled: boolean;
+  spans?: WireSpan[];
+}
+
+export interface WireError {
+  ts: number;
+  class: string;
+  message: string;
+  stack: string;
+  frames: StackFrame[];
+  fingerprint: string;
+  status: number | null;
+  handled: boolean;
+  code: string | null;
+  httpStatus?: number | null;
+  traceId?: string | null;
+  operation?: string | null;
+  kind?: string;
+  userId?: string | null;
+  version?: string | null;
+}
+
+export type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
+
+export interface WireLog {
+  ts: number;
+  level: LogLevel | string;
+  message: string;
+  logger: string | null;
+  traceId: string | null;
+  spanId: string | null;
+  attrs?: Record<string, unknown>;
+}
+
+export interface WireRuntime {
+  ts: number;
+  cpu: number;
+  rss: number;
+  heapUsed: number;
+  heapTotal: number;
+  external: number;
+  elDelayP50: number;
+  elDelayP99: number;
+  elDelayMax: number;
+  elu: number;
+  gcCount: number;
+  gcMs: number;
+  handles: number | null;
+  inflight: number;
+}
+
+export type MetricType = 'counter' | 'gauge' | 'summary';
+
+export interface WireMetric {
+  ts: number;
+  name: string;
+  type: MetricType;
+  labels: Record<string, string>;
+  value: number;
+  count: number;
+  sum?: number;
+  min?: number | null;
+  max?: number | null;
+}
+
+export interface ServiceInfo {
+  id: string;
+  version: string | null;
+  instance: string;
+  environment?: string;
+  node?: string;
+  host?: string;
+  pid?: number;
+  frameworks?: string[];
+}
+
+export interface IngestPayload {
+  sdk?: { name: string; version: string };
+  service: ServiceInfo;
+  sentAt?: number;
+  dropped?: number;
+  traces?: WireTrace[];
+  errors?: WireError[];
+  logs?: WireLog[];
+  runtime?: WireRuntime[];
+  metrics?: WireMetric[];
+}
+
+export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics';
+
+export interface QueueItems {
+  traces: WireTrace;
+  errors: WireError;
+  logs: WireLog;
+  runtime: WireRuntime;
+  metrics: WireMetric;
+}

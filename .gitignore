@@ -1,5 +1,7 @@
 node_modules/
+dist/
 .tracebeam/
 *.db
 *.db-wal
 *.db-shm
+*.tsbuildinfo

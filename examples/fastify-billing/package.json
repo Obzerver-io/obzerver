@@ -2,11 +2,11 @@
   "name": "example-fastify-billing",
   "private": true,
   "version": "2.1.0",
-  "description": "Example Fastify 5 service, instrumented with zero code via -r @tracebeam/node/register",
-  "main": "server.js",
-  "scripts": { "start": "node -r @tracebeam/node/register server.js" },
+  "type": "module",
+  "description": "Example Fastify 5 service in TypeScript, instrumented with zero code via --import @tracebeam/node/register",
+  "scripts": { "start": "node --import @tracebeam/node/register server.ts" },
   "dependencies": {
-    "@tracebeam/node": "*",
+    "@tracebeam/node": "^2.0.0",
     "fastify": "^5.2.0",
     "pg": "^8.13.0"
   }

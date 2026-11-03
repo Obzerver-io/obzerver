@@ -1,0 +1,152 @@
+import { Agent, type JobOptions } from './agent';
+import * as ctx from './context';
+import { instrumentExpress } from './instrument/express';
+import { fastifyPlugin, type FastifyPlugin } from './instrument/fastify';
+import { pinoOptions, type PinoOptions } from './instrument/console';
+import type { Counter, Gauge, Summary } from './runtime';
+import type { TracebeamOptions } from './options';
+import type { SpanKind } from './protocol';
+
+export type { TracebeamOptions, IgnoreRule, CaptureOptions, HttpOptions, InstrumentationName } from './options';
+export type { JobOptions, JobMeta } from './agent';
+export type { Counter, Gauge, Summary } from './runtime';
+export type { PinoOptions } from './instrument/console';
+export type * from './protocol';
+
+export interface SpanHandle {
+  end(error?: unknown): void;
+  setAttr(key: string, value: unknown): SpanHandle;
+  addTags(tags: Record<string, unknown>): SpanHandle;
+  fail(error: unknown): SpanHandle;
+}
+
+export interface Tracebeam {
+  /** Start the SDK. Call before express/fastify/pg/ioredis are loaded. Idempotent. */
+  init(options?: TracebeamOptions): Tracebeam;
+  readonly agent: Agent | null;
+  /** Run fn inside a named span (promise-aware). */
+  span<T>(name: string, fn: () => T, attrs?: Record<string, unknown>): T;
+  startSpan(name: string, attrs?: Record<string, unknown>): SpanHandle;
+  wrap<F extends (...args: any[]) => any>(name: string, fn: F, kind?: SpanKind): F;
+  /** Every method becomes a `ClassName.method` span (Functions view). */
+  instrument<T>(target: T, name?: string): T;
+  tag(key: string | Record<string, unknown>, value?: unknown): void;
+  setUser(id: string | number | null): void;
+  captureError(error: unknown, extra?: { handled?: boolean; operation?: string }): void;
+  log(level: 'debug' | 'info' | 'warn' | 'error', message: string, attrs?: Record<string, unknown>): void;
+  currentTraceId(): string | null;
+  job<A extends unknown[], R>(name: string, fn: (...args: A) => R, opts?: JobOptions<A>): (...args: A) => R;
+  cron<A extends unknown[], R>(name: string, fn: (...args: A) => R): (...args: A) => R;
+  /** new Worker('emails', tracebeam.bullmq(processor)) */
+  bullmq<J extends BullJobLike, R>(processor: (job: J, ...rest: any[]) => R, opts?: { name?: string; queue?: string }): (job: J, ...rest: any[]) => R;
+  metrics: {
+    counter(name: string, labels?: Record<string, string>): Counter;
+    gauge(name: string, labels?: Record<string, string>): Gauge;
+    summary(name: string, labels?: Record<string, string>): Summary;
+  };
+  /** Explicit Express instrumentation (normally automatic). */
+  express<T>(expressModule: T): T;
+  /** Fastify plugin (not encapsulated): await app.register(tracebeam.fastify) */
+  fastify: FastifyPlugin;
+  /** Spread into pino() or Fastify's logger options. */
+  pino(): PinoOptions;
+  flush(): Promise<void>;
+}
+
+export interface BullJobLike { name?: string; queueName?: string; attemptsMade?: number; timestamp?: number; processedOn?: number }
+
+let agent: Agent | null = null;
+const getAgent = (): Agent | null => agent;
+
+const noopSpan: SpanHandle = { end() {}, setAttr: () => noopSpan, addTags: () => noopSpan, fail: () => noopSpan };
+const noop = { inc() {}, set() {}, observe() {} };
+
+type Method = ((...a: unknown[]) => unknown) & { __tracebeam?: boolean };
+
+function wrapMethods(target: object, prefix: string): void {
+  const seen = new Set<string>();
+  let proto: object | null = target;
+  while (proto && proto !== Object.prototype && proto !== Function.prototype) {
+    for (const key of Object.getOwnPropertyNames(proto)) {
+      if (key === 'constructor' || seen.has(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(proto, key);
+      if (!desc || typeof desc.value !== 'function' || (desc.value as Method).__tracebeam) continue;
+      seen.add(key);
+      const fn = desc.value as Method;
+      const name = `${prefix}.${key}`;
+      const w = function (this: unknown, ...args: unknown[]) { return ctx.runSpan(name, 'function', fn, { class: prefix, method: key }, this, args); } as Method;
+      Object.defineProperty(w, 'name', { value: key });
+      Object.defineProperty(w, 'length', { value: fn.length });
+      w.__tracebeam = true;
+      Object.defineProperty(proto, key, { ...desc, value: w });
+    }
+    proto = Object.getPrototypeOf(proto) as object | null;
+  }
+}
+
+const tracebeam: Tracebeam = {
+  init(options = {}) {
+    if (!agent) agent = new Agent(options).start();
+    return tracebeam;
+  },
+  get agent() { return agent; },
+  span(name, fn, attrs) { return ctx.runSpan(name, 'custom', fn, attrs); },
+  startSpan(name, attrs) {
+    const s = ctx.startSpan(name, 'custom', attrs);
+    if (!s) return noopSpan;
+    const h: SpanHandle = {
+      end: (err) => { if (err) s.fail(err); s.finish(); },
+      setAttr: (k, v) => { s.setAttr(k, v); return h; },
+      addTags: (t) => { s.addTags(t); return h; },
+      fail: (e) => { s.fail(e); return h; },
+    };
+    return h;
+  },
+  wrap(name, fn, kind = 'function') {
+    const w = function (this: unknown, ...args: unknown[]) { return ctx.runSpan(name, kind, fn, undefined, this, args); };
+    Object.defineProperty(w, 'length', { value: fn.length });
+    return w as typeof fn;
+  },
+  instrument(target, name) {
+    if (typeof target === 'function' && target.prototype) wrapMethods(target.prototype as object, name || target.name);
+    else if (target && typeof target === 'object') wrapMethods(target, name || target.constructor?.name || 'object');
+    return target;
+  },
+  tag(key, value) {
+    const s = ctx.current();
+    if (!s) return;
+    if (typeof key === 'object') Object.assign(s.trace.tags, key);
+    else s.trace.tags[key] = value;
+  },
+  setUser(id) { const t = ctx.currentTrace(); if (t) t.userId = id == null ? null : String(id); },
+  captureError(err, extra) { agent?.captureError(err, extra); },
+  log(level, message, attrs) { agent?.recordLog(level, message, 'app', attrs); },
+  currentTraceId() { return agent ? agent.currentTraceId() : null; },
+  job(name, fn, opts) { return agent ? agent.job(name, fn, opts) : fn; },
+  cron(name, fn) { return tracebeam.job(name, fn, { queue: 'cron' }); },
+  bullmq(processor, opts = {}) {
+    return tracebeam.job(opts.name || processor.name || 'job', processor, {
+      meta: (job) => ({
+        name: job?.name,
+        queue: job?.queueName || opts.queue,
+        attempt: job ? (job.attemptsMade || 0) + 1 : 1,
+        queueWait: job?.timestamp ? Math.max(0, (job.processedOn || Date.now()) - job.timestamp) : null,
+      }),
+    });
+  },
+  metrics: {
+    counter: (name, labels) => agent?.metrics?.counter(name, labels) ?? noop,
+    gauge: (name, labels) => agent?.metrics?.gauge(name, labels) ?? noop,
+    summary: (name, labels) => agent?.metrics?.summary(name, labels) ?? noop,
+  },
+  express(expressModule) { if (agent) instrumentExpress(agent, expressModule); return expressModule; },
+  fastify: fastifyPlugin(getAgent),
+  pino: () => pinoOptions(getAgent),
+  flush() { return agent ? agent.shutdown() : Promise.resolve(); },
+};
+
+// CommonJS consumers get the API object itself (`require('@tracebeam/node').init()`),
+// ESM consumers can use the default export or named functions.
+export default tracebeam;
+export const { init, span, startSpan, wrap, instrument, tag, setUser, captureError, log, currentTraceId, job, cron, bullmq, metrics, fastify, pino, flush } = tracebeam;
+export { Agent };

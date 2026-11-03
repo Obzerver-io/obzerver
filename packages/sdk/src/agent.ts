@@ -1,0 +1,468 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as dc from 'node:diagnostics_channel';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+// transport must load before http is patched so the SDK keeps raw references.
+import { Transport } from './transport';
+import { als, Trace, nowMs, parseTraceparent, currentTrace, currentSpan, isThenable } from './context';
+import { createRedactor, type Redactor } from './redact';
+import { buildError, statusOf } from './errors';
+import { patchServers, patchClients, patchFetch } from './instrument/http';
+import { instrumentExpress } from './instrument/express';
+import { instrumentFastify } from './instrument/fastify';
+import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
+import { patchConsole } from './instrument/console';
+import { RuntimeSampler, Metrics } from './runtime';
+import type { AgentHooks } from './agent-types';
+import type { CaptureData, QueueKind, WireError, WireSpan } from './protocol';
+import type { IgnoreRule, ResolvedOptions, TracebeamOptions } from './options';
+
+export const SDK_VERSION: string = (JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')) as { version: string }).version;
+
+const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
+const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis'] as const;
+type ModuleName = typeof MODULE_NAMES[number];
+
+interface PackageJson { name?: string; version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
+
+function readPackage(cwd: string): PackageJson {
+  try { return JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')) as PackageJson; } catch { return {}; }
+}
+
+function matchIgnore(rule: IgnoreRule | string | RegExp, method: string, p: string, req: IncomingMessage): boolean {
+  if (typeof rule === 'string') return rule === p;
+  if (rule instanceof RegExp) return rule.test(p);
+  if (typeof rule === 'function') return !!rule(req);
+  if (rule && typeof rule === 'object') {
+    if (rule.method && String(rule.method).toUpperCase() !== method) return false;
+    return matchIgnore(rule.path, method, p, req);
+  }
+  return false;
+}
+
+/** /orders/123/items/9f1c… -> /orders/:id/items/:id (only when no framework route is known) */
+export function normalizePath(p: string): string {
+  return p.split('/').map((seg) => {
+    if (!seg) return seg;
+    if (/^\d+$/.test(seg) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seg) || /^[0-9a-f]{16,}$/i.test(seg) || /^[A-Za-z0-9_-]{20,}$/.test(seg)) return ':id';
+    return seg;
+  }).join('/') || '/';
+}
+
+function resolveOptions(options: TracebeamOptions, cwd: string): ResolvedOptions {
+  const env = process.env;
+  const pkg = readPackage(cwd);
+  const capture = options.http?.capture;
+  return {
+    enabled: options.enabled ?? env.TRACEBEAM_ENABLED !== 'false',
+    appKey: options.appKey || env.TRACEBEAM_KEY || env.TRACEBEAM_APP_KEY || '',
+    endpoint: options.endpoint || env.TRACEBEAM_ENDPOINT || 'http://localhost:4319',
+    serviceId: options.serviceId || env.TRACEBEAM_SERVICE || pkg.name || path.basename(cwd),
+    serviceVersion: options.serviceVersion || env.TRACEBEAM_VERSION || env.GIT_SHA || env.SOURCE_VERSION || pkg.version || null,
+    environment: options.environment || env.TRACEBEAM_ENV || env.NODE_ENV || 'development',
+    instanceId: options.instanceId || `${os.hostname()}:${process.pid}`,
+    debug: options.debug ?? env.TRACEBEAM_DEBUG === 'true',
+    tracesSampleRate: options.tracesSampleRate ?? (env.TRACEBEAM_SAMPLE_RATE ? Number(env.TRACEBEAM_SAMPLE_RATE) : 1),
+    flushInterval: options.flushInterval ?? 5000,
+    maxTracesPerBatch: options.maxTracesPerBatch ?? 1000,
+    runtimeMetricsInterval: options.runtimeMetricsInterval ?? 15000,
+    forwardLogs: options.forwardLogs ?? env.TRACEBEAM_FORWARD_LOGS !== 'false',
+    spanCollapse: options.spanCollapse === false ? false : { threshold: 20, keepSlowest: 3, ...(options.spanCollapse || {}) },
+    sourceContext: options.sourceContext ?? { linesOfContext: 5, maxFrames: 5 },
+    http: {
+      ignore: options.http?.ignore ?? ['/favicon.ico'],
+      getUserId: options.http?.getUserId ?? null,
+      capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
+    },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, ...(options.instrument || {}) },
+  };
+}
+
+interface EmitFields {
+  method?: string | null;
+  route?: string | null;
+  path?: string | null;
+  status: number | null;
+  userId?: string | null;
+  unhandled?: boolean;
+  failed?: boolean;
+  failMessage?: string | null;
+  capture?: CaptureData;
+  errorEvents: WireError[];
+  slow: boolean;
+  queue?: string | null;
+  queueWait?: number | null;
+  attempt?: number | null;
+}
+
+export interface JobMeta { name?: string; queue?: string; attempt?: number; queueWait?: number | null }
+export interface JobOptions<A extends unknown[]> { queue?: string; meta?: (...args: A) => JobMeta | undefined }
+
+export class Agent implements AgentHooks {
+  readonly cwd: string;
+  readonly options: ResolvedOptions;
+  readonly redactor: Redactor;
+  readonly frameworks = new Set<string>();
+  transport: Transport | null = null;
+  runtime: RuntimeSampler | null = null;
+  metrics: Metrics | null = null;
+  inflight = 0;
+  inLog = false;
+  private readonly patched = new Set<unknown>();
+
+  constructor(options: TracebeamOptions = {}) {
+    this.cwd = options.cwd || process.cwd();
+    this.options = resolveOptions(options, this.cwd);
+    this.redactor = createRedactor(options.redaction);
+  }
+
+  log(...args: unknown[]): void { process.stderr.write(`[tracebeam] ${args.join(' ')}\n`); }
+  debug(...args: unknown[]): void { if (this.options.debug) this.log(...args.map((a) => (a instanceof Error ? a.stack : String(a)))); }
+
+  start(): this {
+    const o = this.options;
+    if (!o.enabled) { this.debug('disabled'); return this; }
+    this.transport = new Transport(o, (m) => this.log(m));
+    const frameworks = this.frameworks;
+    this.transport.meta = {
+      sdk: { name: '@tracebeam/node', version: SDK_VERSION },
+      service: {
+        id: o.serviceId, version: o.serviceVersion, instance: o.instanceId, environment: o.environment, node: process.version, host: os.hostname(), pid: process.pid,
+        get frameworks() { return [...frameworks]; },
+      },
+    };
+    this.loadSpool();
+    if (o.instrument.http) { patchServers(this); patchClients(this); }
+    if (o.instrument.fetch) patchFetch(this);
+    if (o.forwardLogs && o.instrument.console) patchConsole(this);
+    this.hookModules();
+    this.runtime = new RuntimeSampler(this, o.runtimeMetricsInterval);
+    this.metrics = new Metrics(this, 10000);
+    this.installProcessHooks();
+    this.debug(`started service=${o.serviceId} version=${o.serviceVersion} endpoint=${o.endpoint}`);
+    if (!o.appKey) this.log('no TRACEBEAM_KEY set; sending without a key (accepted only by an open collector).');
+    return this;
+  }
+
+  // ---------------------------------------------------------------- modules
+  applyPatch(name: ModuleName, exportsObj: unknown): unknown {
+    if (!exportsObj || this.patched.has(exportsObj)) return exportsObj;
+    const ins = this.options.instrument;
+    try {
+      if (name === 'express' && ins.express) instrumentExpress(this, exportsObj);
+      else if (name === 'pg' && ins.pg && patchPg(exportsObj)) this.frameworks.add('pg');
+      else if (name === 'mysql2' && ins.mysql2 && patchMysql2(exportsObj)) this.frameworks.add('mysql2');
+      else if (name === 'ioredis' && ins.ioredis && patchIoredis(exportsObj)) this.frameworks.add('ioredis');
+      this.patched.add(exportsObj);
+    } catch (e) { this.debug(`failed to instrument ${name}`, e); }
+    return exportsObj;
+  }
+
+  private hookModules(): void {
+    // Already loaded, or declared by the app: patch the shared copy now so a
+    // later ESM `import` (which reuses the CommonJS cache) gets it too.
+    const pkg = readPackage(this.cwd);
+    const declared = new Set([...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.devDependencies || {})]);
+    for (const n of MODULE_NAMES) {
+      try {
+        const resolved = require.resolve(n, { paths: [this.cwd] });
+        if (require.cache[resolved] || declared.has(n)) this.applyPatch(n, require(resolved));
+      } catch { /* not installed */ }
+    }
+    // Anything required later (nested node_modules, lazy requires).
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const Module = require('node:module') as { _load: ((request: string, ...rest: unknown[]) => unknown) & { __tracebeam?: boolean } };
+    const origLoad = Module._load;
+    if (!origLoad.__tracebeam) {
+      const agent = this;
+      const load = function (this: unknown, request: string, ...rest: unknown[]) {
+        const out = origLoad.call(this, request, ...rest);
+        if ((MODULE_NAMES as readonly string[]).includes(request)) agent.applyPatch(request as ModuleName, out);
+        return out;
+      } as typeof origLoad;
+      load.__tracebeam = true;
+      Module._load = load;
+    }
+    // Fastify announces every instance it creates on a diagnostics channel (v4+).
+    if (this.options.instrument.fastify) {
+      dc.subscribe('fastify.initialization', (msg) => {
+        const f = (msg as { fastify?: unknown } | undefined)?.fastify;
+        if (f) instrumentFastify(this, f);
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- http
+  startHttp(req: IncomingMessage, res: ServerResponse): Trace | null {
+    const method = (req.method || 'GET').toUpperCase();
+    const rawPath = String(req.url || '/').split('?')[0];
+    if (req.headers['x-tracebeam-internal']) return null;
+    for (const rule of this.options.http.ignore) if (matchIgnore(rule, method, rawPath, req)) return null;
+    const remote = parseTraceparent(req.headers.traceparent);
+    const sampled = remote ? remote.sampled : Math.random() < this.options.tracesSampleRate;
+    const trace = new Trace({ kind: 'http', name: method, traceId: remote?.traceId, parentSpanId: remote?.parentSpanId, sampled });
+    trace.method = method;
+    trace.path = rawPath;
+    this.inflight++;
+    const done = () => this.finishHttp(trace, req, res);
+    res.once('finish', done);
+    res.once('close', done);
+    return trace;
+  }
+
+  recordRequestError(trace: Trace, err: unknown): void {
+    if (!trace || !err || trace.errors.some((e) => e.raw === err)) return;
+    trace.errors.push({ raw: err, at: nowMs() });
+  }
+
+  private finishHttp(trace: Trace, req: IncomingMessage, res: ServerResponse): void {
+    if (trace.finished) return;
+    trace.finished = true;
+    this.inflight = Math.max(0, this.inflight - 1);
+    try {
+      for (const end of trace.openSpans) end();
+      trace.root.finish();
+      const aborted = !res.writableFinished;
+      const status = aborted ? 499 : res.statusCode;
+      const route = trace.route || (status === 404 ? null : normalizePath(trace.path));
+      trace.name = `${trace.method} ${route || '(unmatched)'}`;
+      const fwReq = (trace.frameworkRequest || req) as { user?: Record<string, unknown>; body?: unknown };
+      let userId = trace.userId;
+      try {
+        if (!userId && this.options.http.getUserId) userId = (this.options.http.getUserId(fwReq) ?? null) as string | null;
+        if (!userId && fwReq.user) userId = (fwReq.user.id ?? fwReq.user.sub ?? fwReq.user.userId ?? null) as string | null;
+      } catch { /* user hook failed */ }
+      const unhandled = status >= 500;
+      const duration = trace.root.duration;
+      const errorEvents = trace.errors.map((e) => {
+        const s = statusOf(e.raw);
+        return this.makeErrorEvent(e.raw, trace, { status, unhandled: unhandled && (s === undefined || s >= 500), route: trace.name });
+      });
+      const cap = this.options.http.capture;
+      let capture: CaptureData | undefined;
+      if (cap && (unhandled || errorEvents.length || duration >= cap.slowerThanMs)) {
+        const headers: Record<string, unknown> = {};
+        for (const h of [...DEFAULT_CAPTURE_HEADERS, ...cap.headers]) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
+        capture = { headers: this.redactor.value(headers), reason: unhandled ? 'failed' : errorEvents.length ? 'error' : 'slow' };
+        const q = String(req.url || '').split('?')[1];
+        if (q) capture.query = this.redactor.string(q).slice(0, 2000);
+        if (cap.body) {
+          const body = fwReq.body ?? (req as { body?: unknown }).body;
+          if (body !== undefined) {
+            const max = (typeof cap.body === 'object' && cap.body.maxBytes) || 4096;
+            const s = typeof body === 'string' ? body : JSON.stringify(this.redactor.value(body));
+            capture.body = s.length > max ? `${s.slice(0, max)}…` : s;
+          }
+        }
+      }
+      this.emitTrace(trace, {
+        method: trace.method, route: route || '(unmatched)', path: this.redactor.string(trace.path), status,
+        userId: userId != null ? String(userId) : null, unhandled, capture, errorEvents,
+        slow: !!cap && duration >= cap.slowerThanMs,
+      });
+    } catch (e) { this.debug('finishHttp failed', e); }
+  }
+
+  makeErrorEvent(err: unknown, trace: Trace | null, { status, unhandled, route }: { status?: number | null; unhandled: boolean; route?: string | null }): WireError {
+    const ev = buildError(err, { cwd: this.cwd, redactor: this.redactor, sourceOptions: this.options.sourceContext, handled: !unhandled });
+    return {
+      ...ev,
+      handled: !unhandled,
+      httpStatus: status ?? null,
+      traceId: trace ? trace.traceId : null,
+      operation: route || trace?.name || null,
+      kind: trace ? trace.kind : 'process',
+      userId: trace?.userId ? String(trace.userId) : null,
+    };
+  }
+
+  // ---------------------------------------------------------------- serialization
+  serializeSpans(trace: Trace): WireSpan[] {
+    const t0 = trace.root.start;
+    const tEnd = trace.root.end ?? nowMs();
+    for (const s of trace.spans) if (s.end === null) { s.end = tEnd; s.attrs.incomplete = true; }
+    const children = new Map<string, typeof trace.spans>();
+    for (const s of trace.spans) {
+      if (!s.parentId) continue;
+      if (!children.has(s.parentId)) children.set(s.parentId, []);
+      children.get(s.parentId)!.push(s);
+    }
+    // Self time = own duration minus the union of child intervals.
+    const selfOf = (s: typeof trace.spans[number]): number => {
+      const end = s.end!;
+      const kids = (children.get(s.id) || []).map((c) => [Math.max(c.start, s.start), Math.min(c.end!, end)] as const).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
+      let covered = 0; let curS = -1; let curE = -1;
+      for (const [a, b] of kids) {
+        if (a > curE) { if (curE > curS) covered += curE - curS; curS = a; curE = b; } else curE = Math.max(curE, b);
+      }
+      if (curE > curS) covered += curE - curS;
+      return Math.max(0, (end - s.start) - covered);
+    };
+    let out: WireSpan[] = trace.spans.map((s) => ({
+      id: s.id, parentId: s.parentId, name: s.name, kind: s.kind,
+      start: +(s.start - t0).toFixed(3), duration: +(s.end! - s.start).toFixed(3), self: +selfOf(s).toFixed(3),
+      attrs: Object.keys(s.attrs).length ? s.attrs : undefined, error: s.error || undefined,
+    }));
+    const sc = this.options.spanCollapse;
+    if (sc) {
+      const groups = new Map<string, WireSpan[]>();
+      for (const s of out) {
+        const k = `${s.parentId}|${s.name}`;
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k)!.push(s);
+      }
+      const drop = new Set<string>();
+      const extra: WireSpan[] = [];
+      for (const list of groups.values()) {
+        if (list.length <= sc.threshold) continue;
+        const rest = [...list].sort((a, b) => b.duration - a.duration).slice(sc.keepSlowest).filter((s) => !(children.get(s.id) || []).length);
+        if (rest.length < 2) continue;
+        for (const s of rest) drop.add(s.id);
+        const start = Math.min(...rest.map((s) => s.start));
+        const end = Math.max(...rest.map((s) => s.start + s.duration));
+        extra.push({
+          id: `${rest[0].id}c`, parentId: rest[0].parentId, name: rest[0].name, kind: rest[0].kind, start, duration: +(end - start).toFixed(3),
+          self: +rest.reduce((n, s) => n + s.self, 0).toFixed(3), count: rest.length,
+          attrs: { ...(rest[0].attrs || {}), collapsed: rest.length, totalMs: +rest.reduce((n, s) => n + s.duration, 0).toFixed(3) },
+          error: rest.find((s) => s.error)?.error,
+        });
+      }
+      if (drop.size) out = out.filter((s) => !drop.has(s.id)).concat(extra).sort((a, b) => a.start - b.start);
+    }
+    return out.slice(0, 2000);
+  }
+
+  emitTrace(trace: Trace, f: EmitFields): void {
+    if (!this.transport) return;
+    const failed = !!(f.unhandled || f.failed);
+    const keepSpans = trace.sampled || failed || f.errorEvents.length > 0 || f.slow;
+    const firstErr = f.errorEvents.find((e) => !e.handled) || f.errorEvents[0];
+    for (const ev of f.errorEvents) this.transport.push('errors', { ...ev, ts: Math.round(trace.start) });
+    this.transport.push('traces', {
+      traceId: trace.traceId,
+      spanId: trace.root.id,
+      parentSpanId: trace.parentSpanId,
+      kind: trace.kind,
+      name: trace.name,
+      method: f.method || null,
+      route: f.route || null,
+      path: f.path || null,
+      status: f.status ?? null,
+      ts: Math.round(trace.start),
+      duration: +trace.root.duration.toFixed(3),
+      userId: f.userId || (trace.userId ? String(trace.userId) : null),
+      failed,
+      errorClass: firstErr ? firstErr.class : null,
+      fingerprint: firstErr ? firstErr.fingerprint : null,
+      errorMessage: firstErr ? firstErr.message.slice(0, 300) : (f.failMessage || null),
+      tags: Object.keys(trace.tags).length ? this.redactor.value(trace.tags) : undefined,
+      capture: f.capture,
+      queue: f.queue || null,
+      queueWait: f.queueWait ?? null,
+      attempt: f.attempt ?? null,
+      sampled: keepSpans,
+      spans: keepSpans ? this.serializeSpans(trace) : undefined,
+    });
+  }
+
+  // ---------------------------------------------------------------- jobs
+  job<A extends unknown[], R>(name: string, fn: (...args: A) => R, opts: JobOptions<A> = {}): (...args: A) => R {
+    const agent = this;
+    return function tracebeamJob(this: unknown, ...args: A): R {
+      if (!agent.transport) return fn.apply(this, args);
+      const meta = opts.meta?.(...args) || {};
+      const trace = new Trace({ kind: 'job', name: meta.name || name, sampled: Math.random() < agent.options.tracesSampleRate });
+      const finish = (err?: unknown): void => {
+        if (trace.finished) return;
+        trace.finished = true;
+        for (const end of trace.openSpans) end();
+        if (err) trace.root.fail(err);
+        trace.root.finish();
+        const errorEvents = err ? [agent.makeErrorEvent(err, trace, { unhandled: true, route: trace.name })] : [];
+        agent.emitTrace(trace, {
+          route: trace.name, status: err ? 500 : 200, failed: !!err, errorEvents, failMessage: err ? String((err as Error).message ?? err) : null,
+          queue: meta.queue || opts.queue || 'default', queueWait: meta.queueWait ?? null, attempt: meta.attempt ?? 1, slow: false,
+        });
+      };
+      return als.run({ trace, span: trace.root }, () => {
+        let out: R;
+        try { out = fn.apply(this, args); } catch (e) { finish(e); throw e; }
+        if (isThenable(out)) return Promise.resolve(out).then((v) => { finish(); return v; }, (e: unknown) => { finish(e); throw e; }) as R;
+        finish();
+        return out;
+      });
+    };
+  }
+
+  // ---------------------------------------------------------------- logs, errors, process
+  currentTraceId(): string | null { return currentTrace()?.traceId ?? null; }
+
+  recordLog(level: string, message: string, logger: string | null, attrs?: Record<string, unknown>): void {
+    if (!this.transport || !this.options.forwardLogs) return;
+    const store = als.getStore();
+    const t = store?.trace;
+    if (t) t.logs++;
+    this.transport.push('logs', {
+      ts: Date.now(), level, message: this.redactor.string(String(message)).slice(0, 8000), logger: logger || null,
+      traceId: t ? t.traceId : null, spanId: store?.span ? store.span.id : null,
+      attrs: attrs ? this.redactor.value(attrs) : undefined,
+    });
+  }
+
+  captureError(err: unknown, extra: { handled?: boolean; operation?: string; standalone?: boolean } = {}): void {
+    if (!this.transport || !err) return;
+    const t = currentTrace();
+    if (t && !t.finished && !extra.standalone) {
+      // Handled inside a request: record as an error event on the trace.
+      const ev = this.makeErrorEvent(err, t, { unhandled: false, route: t.name });
+      this.transport.push('errors', { ...ev, handled: extra.handled ?? true, ts: Date.now() });
+      const span = currentSpan();
+      if (span) span.attrs.error = ev.message.slice(0, 200);
+      return;
+    }
+    const ev = this.makeErrorEvent(err, null, { unhandled: extra.handled === undefined ? true : !extra.handled, route: extra.operation || null });
+    this.transport.push('errors', { ...ev, ts: Date.now() });
+  }
+
+  private installProcessHooks(): void {
+    process.on('uncaughtExceptionMonitor', (err) => {
+      try {
+        this.captureError(err, { standalone: true, handled: false, operation: 'uncaughtException' });
+        this.writeSpool();
+      } catch { /* ignore */ }
+    });
+    const onSignal = (sig: NodeJS.Signals): void => {
+      const exit = () => { if (process.listenerCount(sig) === 0) process.kill(process.pid, sig); };
+      void Promise.race([this.shutdown(), new Promise((r) => setTimeout(r, 2000).unref())]).finally(exit);
+    };
+    for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => onSignal(sig));
+    process.once('beforeExit', () => { void this.shutdown(); });
+  }
+
+  private spoolFile(): string { return path.join(os.tmpdir(), `tracebeam-spool-${this.options.serviceId.replace(/[^\w.-]/g, '_')}.json`); }
+
+  private writeSpool(): void {
+    try { if (this.transport) fs.writeFileSync(this.spoolFile(), JSON.stringify(this.transport.q)); } catch { /* ignore */ }
+  }
+
+  private loadSpool(): void {
+    try {
+      const f = this.spoolFile();
+      if (!fs.existsSync(f) || !this.transport) return;
+      const q = JSON.parse(fs.readFileSync(f, 'utf8')) as Partial<Record<QueueKind, unknown[]>>;
+      fs.unlinkSync(f);
+      const tr = this.transport;
+      for (const k of Object.keys(tr.q) as QueueKind[]) for (const it of q[k] || []) tr.push(k, it as never);
+      this.debug('recovered spooled telemetry from previous crash');
+    } catch { /* ignore */ }
+  }
+
+  async shutdown(): Promise<void> {
+    if (!this.transport) return;
+    this.runtime?.sample();
+    this.metrics?.flush();
+    await this.transport.flush();
+  }
+}
+

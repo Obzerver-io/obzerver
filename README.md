@@ -40,12 +40,12 @@ your Express / Fastify app ──@tracebeam/node──▶  tracebeam server  ─
 
 ## Quick start
 
-Requires **Node.js 22.13+** for the server, which uses the built-in `node:sqlite` with no native modules. The SDK runs on Node 18.19+.
+Requires **Node.js 22.18+**, which runs TypeScript files directly and ships `node:sqlite`, so there are no native modules. Everything in this repo is TypeScript; `npm run build` compiles the packages to `dist/`.
 
 ```bash
 npm install
-npm run build          # builds the dashboard into packages/server/public (already built in this repo)
-npm start              # http://localhost:4319 — prints your ingest key
+npm run build          # SDK + server to dist/, dashboard to packages/server/public
+npm start              # http://localhost:4319, prints your ingest key
 ```
 
 To explore without an app, load 24 hours of realistic demo data:
@@ -54,47 +54,56 @@ To explore without an app, load 24 hours of realistic demo data:
 npm run seed           # or: npm start -- --seed
 ```
 
-### Connect an Express app
+### Connect an Express app (TypeScript)
 
-```js
-// first lines of server.js
-const tracebeam = require('@tracebeam/node').init({
+```ts
+// instrument.ts: preloaded so the SDK starts before express/pg/ioredis are imported
+import { init } from '@tracebeam/node';
+import type { Request } from 'express';
+
+init({
   serviceId: 'shop-api',                     // or TRACEBEAM_SERVICE
   serviceVersion: process.env.GIT_SHA,       // enables Releases
-  http: { getUserId: (req) => req.user?.id },
+  http: { getUserId: (req: Request & { user?: { id: string } }) => req.user?.id },
 });
-const express = require('express');
-// …your app, unchanged
 ```
 
 ```bash
-TRACEBEAM_KEY=tb_live_… TRACEBEAM_ENDPOINT=http://localhost:4319 node server.js
+TRACEBEAM_KEY=tb_live_… TRACEBEAM_ENDPOINT=http://localhost:4319 node --import ./instrument.ts server.ts
 ```
+
+Your `server.ts` stays unchanged. Use `import { instrument, metrics, job, span } from '@tracebeam/node'` where you want class-level spans, metrics or jobs.
 
 ### Connect a Fastify app
 
-```js
-const tracebeam = require('@tracebeam/node').init({ serviceId: 'billing' });
-const Fastify = require('fastify');
-const app = Fastify({ logger: { ...tracebeam.pino() } }); // optional: forward Fastify's logs
+```ts
+import Fastify from 'fastify';
+import { pino } from '@tracebeam/node';
+
+const app = Fastify({ logger: { ...pino() } }); // optional: forward Fastify's logs to Tracebeam
 // Instances are detected automatically through diagnostics_channel.
-// Explicit form if you prefer: await app.register(tracebeam.fastify)
+// Explicit form if you prefer: await app.register(fastify) with `import { fastify } from '@tracebeam/node'`
 ```
 
 ### Zero code
 
 ```bash
-TRACEBEAM_KEY=… TRACEBEAM_ENDPOINT=… TRACEBEAM_SERVICE=api node -r @tracebeam/node/register server.js
-node --import @tracebeam/node/register server.mjs     # ESM
+TRACEBEAM_KEY=… TRACEBEAM_ENDPOINT=… TRACEBEAM_SERVICE=api node --import @tracebeam/node/register server.ts
+node -r @tracebeam/node/register dist/server.js      # compiled / CommonJS apps
 ```
 
 ### Full demo (two services, Postgres, Redis, traffic)
 
 ```bash
+npm run build
 DATABASE_URL=postgres://postgres@localhost:5432/postgres REDIS_URL=redis://localhost:6379 npm run demo
 ```
 
-This starts the collector, `examples/express-shop` (Express 5 + pg + ioredis, with explicit init, deliberate bugs, an N+1 query, jobs and metrics) and `examples/fastify-billing` (Fastify 5 + pg, zero-code via `-r`), then generates traffic. Checkout calls billing, so you get distributed traces.
+This starts the collector and both example services, then generates traffic:
+- `examples/express-shop`: Express 5 + pg + ioredis, using `instrument.ts`, with deliberate bugs, an N+1 query, jobs and metrics.
+- `examples/fastify-billing`: Fastify 5 + pg, zero-code via `--import`.
+
+Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
@@ -123,7 +132,7 @@ docker compose up -d   # collector + dashboard on :4319, data in a volume
 | `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `console` |
 | `enabled` | `true` | `false` makes the SDK a no-op |
 
-API: `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. TypeScript types are included.
+API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@tracebeam/node/protocol`.
 
 How it works: the SDK gives every incoming request on any `http`/`https` server its own `AsyncLocalStorage` context, so plain `http.createServer` apps are traced too. Express is instrumented through its public `Router`/`Route` prototypes, preserving handler arity so error handlers still work. Fastify is instrumented via `onRoute`/`onRequest`/`onError` hooks. Database drivers are patched at the prototype level. Telemetry the SDK can't send because of a crash is spooled to disk and sent on next start.
 
@@ -139,7 +148,7 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `TRACEBEAM_OPEN_INGEST` | `false` | Accept telemetry without a key |
 | `TRACEBEAM_DEFAULT_KEY` | random | Fixed ingest key on first run |
 
-CLI: `tracebeam [start] [--port] [--db] [--seed]`, `tracebeam seed [--hours 24] [--rpm 40]`, `tracebeam keys`.
+CLI (`packages/server/dist/cli.js`, the `tracebeam` bin): `tracebeam [start] [--port] [--db] [--seed]`, `tracebeam seed [--hours 24] [--rpm 40]`, `tracebeam keys`, `tracebeam version`.
 
 ### MCP
 
@@ -153,21 +162,30 @@ The token can only read. Rotating it from the dashboard revokes the old one.
 
 ## Project layout
 
+All source is TypeScript (`strict`).
+
 ```
-packages/sdk         @tracebeam/node — the instrumentation SDK (CommonJS, zero dependencies)
-packages/server      @tracebeam/server — Fastify collector, query API, alerts, issues, MCP, demo seeder
-packages/dashboard   React + Vite + Tailwind + Recharts UI (built into packages/server/public)
-examples/            express-shop (Express 5) and fastify-billing (Fastify 5)
-scripts/             demo launcher and traffic generator
+packages/sdk         @tracebeam/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
+packages/server      @tracebeam/server: Fastify collector, query API, alerts, issues, MCP, demo seeder (ESM, dist/)
+packages/dashboard   React + Vite + Tailwind + Recharts UI, built into packages/server/public
+examples/            express-shop (Express 5) and fastify-billing (Fastify 5), run directly as .ts
+scripts/             demo.ts launcher and traffic.ts generator
+tsconfig.base.json   shared compiler options; each package has its own tsconfig
+tsconfig.json        type-checks the .ts that Node runs directly (examples, scripts, tests)
 ```
 
-## Tests
+## Tests and type checks
 
 ```bash
-npm test
+npm run typecheck   # SDK, server, dashboard, and examples/scripts/tests
+npm test            # builds SDK + server, then runs the TypeScript test suites against dist/
 ```
 
-The tests run the SDK against real Express 5 and Fastify 5 servers and a stub collector, covering route templates, span kinds and nesting, self time, distributed parent/child links, errors with source context, redaction, jobs, logs and metrics. They also cover the server: ingest auth and gzip, every read endpoint on seeded data, release verdicts, alert transitions, issue verification, MCP, password protection and webhook delivery.
+The tests run the compiled SDK against real Express 5 and Fastify 5 servers and a stub collector. They cover route templates, span kinds and nesting, self time, distributed parent/child links, errors with source context, redaction, jobs, logs and metrics. On the server side they cover ingest auth and gzip, every read endpoint on seeded data, release verdicts, alert transitions, issue verification, MCP, password protection and webhook delivery.
+
+## Versioning
+
+Every release is tagged in git (`git tag` lists `v1`, `v2`, …), and all packages share one version number. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Differences from NestJS Observe, and current limits
 

@@ -1,0 +1,135 @@
+import { monitorEventLoopDelay, PerformanceObserver, performance, type IntervalHistogram, type EventLoopUtilization } from 'node:perf_hooks';
+import type { AgentHooks } from './agent-types';
+import type { MetricType } from './protocol';
+
+/** Samples CPU, memory, event loop delay/utilisation and GC on an interval. */
+export class RuntimeSampler {
+  private readonly hist: IntervalHistogram;
+  private lastCpu = process.cpuUsage();
+  private lastTime = process.hrtime.bigint();
+  private lastElu: EventLoopUtilization = performance.eventLoopUtilization();
+  private gc = { count: 0, ms: 0 };
+  private readonly obs: PerformanceObserver | null;
+  private readonly timer: NodeJS.Timeout;
+
+  constructor(private readonly agent: AgentHooks, intervalMs = 15000) {
+    this.hist = monitorEventLoopDelay({ resolution: 10 });
+    this.hist.enable();
+    let obs: PerformanceObserver | null = null;
+    try {
+      obs = new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) { this.gc.count++; this.gc.ms += e.duration; }
+      });
+      obs.observe({ entryTypes: ['gc'] });
+    } catch { obs = null; }
+    this.obs = obs;
+    this.timer = setInterval(() => this.sample(), Math.max(5000, intervalMs));
+    this.timer.unref();
+  }
+
+  sample(): void {
+    const now = process.hrtime.bigint();
+    const elapsedUs = Number(now - this.lastTime) / 1000;
+    const cpu = process.cpuUsage(this.lastCpu);
+    const elu = performance.eventLoopUtilization(this.lastElu);
+    const mem = process.memoryUsage();
+    const ms = (v: number) => (Number.isFinite(v) ? v / 1e6 : 0);
+    this.agent.transport?.push('runtime', {
+      ts: Date.now(),
+      cpu: Math.min(6400, ((cpu.user + cpu.system) / Math.max(1, elapsedUs)) * 100),
+      rss: mem.rss,
+      heapUsed: mem.heapUsed,
+      heapTotal: mem.heapTotal,
+      external: mem.external,
+      elDelayP50: ms(this.hist.percentile(50)),
+      elDelayP99: ms(this.hist.percentile(99)),
+      elDelayMax: ms(this.hist.max),
+      elu: elu.utilization * 100,
+      gcCount: this.gc.count,
+      gcMs: this.gc.ms,
+      handles: typeof process.getActiveResourcesInfo === 'function' ? process.getActiveResourcesInfo().length : null,
+      inflight: this.agent.inflight,
+    });
+    this.hist.reset();
+    this.gc = { count: 0, ms: 0 };
+    this.lastCpu = process.cpuUsage();
+    this.lastTime = now;
+    this.lastElu = performance.eventLoopUtilization();
+  }
+
+  stop(): void { clearInterval(this.timer); this.hist.disable(); this.obs?.disconnect(); }
+}
+
+interface Series {
+  type: MetricType;
+  name: string;
+  labels: Record<string, string>;
+  value: number;
+  count: number;
+  sum: number;
+  min: number;
+  max: number;
+  dirty: boolean;
+}
+
+export interface Counter { inc(value?: number): void }
+export interface Gauge { set(value: number): void }
+export interface Summary { observe(value: number): void }
+
+/** Counters, gauges and summaries, aggregated in-process and flushed as deltas. */
+export class Metrics {
+  private readonly series = new Map<string, Series>();
+  private readonly timer: NodeJS.Timeout;
+
+  constructor(private readonly agent: AgentHooks, intervalMs = 10000) {
+    this.timer = setInterval(() => this.flush(), Math.max(5000, intervalMs));
+    this.timer.unref();
+  }
+
+  private get(type: MetricType, name: string, labels?: Record<string, string>): Series | null {
+    const k = `${name}|${labels ? JSON.stringify(Object.entries(labels).sort()) : ''}`;
+    let s = this.series.get(k);
+    if (!s) {
+      if (this.series.size > 5000) return null;
+      s = { type, name, labels: labels || {}, value: 0, count: 0, sum: 0, min: Infinity, max: -Infinity, dirty: false };
+      this.series.set(k, s);
+    }
+    return s;
+  }
+
+  counter(name: string, labels?: Record<string, string>): Counter {
+    return { inc: (v = 1) => { const s = this.get('counter', name, labels); if (s) { s.value += v; s.count++; s.dirty = true; } } };
+  }
+
+  gauge(name: string, labels?: Record<string, string>): Gauge {
+    return { set: (v) => { const s = this.get('gauge', name, labels); if (s) { s.value = v; s.dirty = true; } } };
+  }
+
+  summary(name: string, labels?: Record<string, string>): Summary {
+    return {
+      observe: (v) => {
+        const s = this.get('summary', name, labels);
+        if (!s) return;
+        s.count++; s.sum += v; s.min = Math.min(s.min, v); s.max = Math.max(s.max, v); s.value = v; s.dirty = true;
+      },
+    };
+  }
+
+  flush(): void {
+    const ts = Date.now();
+    for (const s of this.series.values()) {
+      if (!s.dirty && s.type !== 'gauge') continue;
+      this.agent.transport?.push('metrics', {
+        ts, name: s.name, type: s.type, labels: s.labels,
+        value: s.type === 'summary' ? (s.count ? s.sum / s.count : 0) : s.value,
+        count: s.count, sum: s.sum,
+        min: Number.isFinite(s.min) ? s.min : null,
+        max: Number.isFinite(s.max) ? s.max : null,
+      });
+      if (s.type !== 'gauge') { s.value = 0; s.count = 0; s.sum = 0; s.min = Infinity; s.max = -Infinity; }
+      s.dirty = false;
+    }
+  }
+
+  stop(): void { clearInterval(this.timer); this.flush(); }
+}

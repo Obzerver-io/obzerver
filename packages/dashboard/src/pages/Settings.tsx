@@ -15,33 +15,37 @@ export function SetupSnippets() {
 npm i @tracebeam/node
 
 ${env.split('\n').join(' \\\n')} \\
-  node -r @tracebeam/node/register server.js
+  node --import @tracebeam/node/register server.ts
 
-# ESM apps
-node --import @tracebeam/node/register server.mjs`,
-    express: `// server.js — init before requiring express
-const tracebeam = require('@tracebeam/node').init({
-  serviceId: 'shop-api',              // or TRACEBEAM_SERVICE
-  serviceVersion: process.env.GIT_SHA, // enables Releases
-  http: { getUserId: (req) => req.user?.id },
+# compiled or CommonJS apps
+node -r @tracebeam/node/register dist/server.js`,
+    express: `// instrument.ts: loaded first with  node --import ./instrument.ts server.ts
+import { init } from '@tracebeam/node';
+import type { Request } from 'express';
+
+init({
+  serviceId: 'shop-api',                 // or TRACEBEAM_SERVICE
+  serviceVersion: process.env.GIT_SHA,   // enables Releases
+  http: { getUserId: (req: Request & { user?: { id: string } }) => req.user?.id },
 });
-const express = require('express');
 
+// server.ts: your app, unchanged
+import express from 'express';
 const app = express();
-app.use(express.json());
 app.get('/orders/:id', async (req, res) => {
   res.json(await orders.findById(req.params.id)); // pg/mysql2/redis queries are traced
 });
 app.listen(3000);`,
-    fastify: `// server.js — init before creating the instance
-const tracebeam = require('@tracebeam/node').init({ serviceId: 'billing' });
-const Fastify = require('fastify');
+    fastify: `// instrument.ts: loaded first with  node --import ./instrument.ts server.ts
+import { init } from '@tracebeam/node';
+init({ serviceId: 'billing' });
 
-const app = Fastify();
+// server.ts
+import Fastify from 'fastify';
+import { pino } from '@tracebeam/node';
+
+const app = Fastify({ logger: { ...pino() } }); // optional: forward Fastify's logs
 // Instances are picked up automatically via diagnostics_channel.
-// On older Fastify, register the plugin explicitly:
-// await app.register(tracebeam.fastify);
-
 app.get('/invoices/:id', async (req) => invoices.find(req.params.id));
 await app.listen({ port: 3001 });`,
   };
@@ -57,7 +61,7 @@ await app.listen({ port: 3001 });`,
           <div className="code">{snippets[fw]}</div>
         </div>
         <div className="text-mute text-[12px] leading-relaxed">
-          Traced automatically: every HTTP request (route templates, middleware &amp; handler timings), thrown and <span className="mono">next(err)</span> errors with source lines, console/pino logs, <span className="mono">pg</span>, <span className="mono">mysql2</span>, <span className="mono">ioredis</span>, outbound <span className="mono">http</span>/<span className="mono">fetch</span> with <span className="mono">traceparent</span> propagation, and CPU/memory/event-loop/GC. Add class methods with <span className="mono">tracebeam.instrument(OrdersService)</span>, jobs with <span className="mono">tracebeam.bullmq(processor)</span> or <span className="mono">tracebeam.cron('name', fn)</span>, and business numbers with <span className="mono">tracebeam.metrics.counter()</span>.
+          Traced automatically: every HTTP request (route templates, middleware &amp; handler timings), thrown and <span className="mono">next(err)</span> errors with source lines, console/pino logs, <span className="mono">pg</span>, <span className="mono">mysql2</span>, <span className="mono">ioredis</span>, outbound <span className="mono">http</span>/<span className="mono">fetch</span> with <span className="mono">traceparent</span> propagation, and CPU/memory/event-loop/GC. Add class methods with <span className="mono">instrument(OrdersService)</span>, jobs with <span className="mono">bullmq(processor)</span> or <span className="mono">cron('name', fn)</span>, and business numbers with <span className="mono">metrics.counter()</span>.
         </div>
       </div>
     </Card>

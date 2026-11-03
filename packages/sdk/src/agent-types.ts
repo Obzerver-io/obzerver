@@ -1,0 +1,25 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Trace } from './context';
+import type { Redactor } from './redact';
+import type { Transport } from './transport';
+
+/** What instrumentation modules need from the agent (keeps imports acyclic). */
+export interface AgentHooks {
+  readonly cwd: string;
+  readonly redactor: Redactor;
+  readonly frameworks: Set<string>;
+  readonly transport: Transport | null;
+  inLog: boolean;
+  inflight: number;
+  startHttp(req: IncomingMessage, res: ServerResponse): Trace | null;
+  recordRequestError(trace: Trace, err: unknown): void;
+  recordLog(level: string, message: string, logger: string | null, attrs?: Record<string, unknown>): void;
+  captureError(err: unknown, extra?: { handled?: boolean; operation?: string; standalone?: boolean }): void;
+  currentTraceId(): string | null;
+  debug(...args: unknown[]): void;
+}
+
+/** Symbol stored on the raw IncomingMessage pointing at its Trace (null = ignored). */
+export const kTrace: unique symbol = Symbol.for('tracebeam.trace') as never;
+
+export type TracedRequest = IncomingMessage & { [kTrace]?: Trace | null };

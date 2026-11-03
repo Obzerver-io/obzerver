@@ -1,0 +1,260 @@
+import { percentile } from './queries.js';
+import type { Db, Row } from './db.js';
+import type { NewErrorGroup } from './ingest.js';
+
+export type RuleType =
+  | 'error_rate' | 'p95_latency' | 'avg_latency' | 'throughput' | 'job_failure_rate' | 'job_queue_wait'
+  | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric';
+
+export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family: string }> = {
+  error_rate: { label: 'Request error rate (5xx %)', unit: '%', family: 'Request' },
+  p95_latency: { label: 'Request p95 latency', unit: 'ms', family: 'Request' },
+  avg_latency: { label: 'Request average latency', unit: 'ms', family: 'Request' },
+  throughput: { label: 'Request throughput', unit: 'rpm', family: 'Request' },
+  job_failure_rate: { label: 'Job failure rate', unit: '%', family: 'Job' },
+  job_queue_wait: { label: 'Job p95 queue wait', unit: 'ms', family: 'Job' },
+  silence: { label: 'Telemetry silence', unit: 'min', family: 'Absence' },
+  job_silence: { label: 'Job silence', unit: 'min', family: 'Absence' },
+  log_pattern: { label: 'Matching log lines', unit: 'lines', family: 'Logs' },
+  new_error_group: { label: 'New error group', unit: '', family: 'Errors' },
+  event_loop_delay: { label: 'Event loop delay p99', unit: 'ms', family: 'Runtime' },
+  memory: { label: 'Memory (RSS)', unit: 'MB', family: 'Runtime' },
+  cpu: { label: 'CPU', unit: '%', family: 'Runtime' },
+  custom_metric: { label: 'Custom metric', unit: '', family: 'Custom' },
+};
+
+export const isRuleType = (t: unknown): t is RuleType => typeof t === 'string' && t in RULE_TYPES;
+
+export interface RuleParams {
+  mode?: 'threshold' | 'anomaly';
+  threshold?: number;
+  op?: '>' | '<';
+  windowMin?: number;
+  minRequests?: number;
+  service?: string;
+  route?: string;
+  pattern?: string;
+  levels?: string[];
+  logger?: string;
+  metric?: string;
+  agg?: 'sum' | 'avg' | 'max' | 'min';
+  labels?: Record<string, string>;
+  mute?: { from?: number; to?: number; days?: number[] };
+}
+
+export interface Channel { type: 'inapp' | 'slack' | 'webhook'; url?: string }
+
+export interface Rule {
+  id: number;
+  name: string;
+  type: RuleType;
+  params: RuleParams;
+  channels: Channel[];
+  enabled: boolean;
+  state: 'ok' | 'firing';
+  create_issue: boolean;
+}
+
+export interface Delivery { type: string; ok: boolean; status?: number; error?: string }
+
+const parse = <T>(s: unknown, fb: T): T => { try { return typeof s === 'string' ? (JSON.parse(s) as T) : fb; } catch { return fb; } };
+
+export const toRule = (r: Row): Rule => ({
+  id: r.id, name: r.name, type: r.type, params: parse<RuleParams>(r.params, {}), channels: parse<Channel[]>(r.channels, []),
+  enabled: !!r.enabled, state: r.state === 'firing' ? 'firing' : 'ok', create_issue: !!r.create_issue,
+});
+
+interface Measurement { value: number; n: number; extra?: number }
+
+function scopeSql(p: RuleParams): { sql: string; args: string[] } {
+  const cond: string[] = [];
+  const args: string[] = [];
+  if (p.service) { cond.push('service = ?'); args.push(p.service); }
+  if (p.route) { cond.push('name = ?'); args.push(p.route); }
+  return { sql: cond.length ? ` AND ${cond.join(' AND ')}` : '', args };
+}
+
+/** The rule's metric for the window ending at `to`, or null if there is nothing to judge. */
+function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement | null {
+  const windowMs = (Number(p.windowMin) || 10) * 60000;
+  const from = to - windowMs;
+  const sc = scopeSql(p);
+  const durations = (kind: string, col = 'duration'): number[] =>
+    db.all<{ v: number }>(`SELECT ${col} v FROM traces WHERE kind = '${kind}' AND ${col} IS NOT NULL AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args).map((x) => x.v).sort((a, b) => a - b);
+  switch (type) {
+    case 'error_rate': {
+      const r = db.get<{ n: number; f: number | null }>(`SELECT COUNT(*) n, SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END) f FROM traces WHERE kind = 'http' AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
+      return { value: r.n ? ((r.f || 0) / r.n) * 100 : 0, n: r.n, extra: r.f || 0 };
+    }
+    case 'p95_latency':
+    case 'avg_latency': {
+      const d = durations('http');
+      if (!d.length) return { value: 0, n: 0 };
+      return { value: type === 'p95_latency' ? percentile(d, 95) ?? 0 : d.reduce((a, b) => a + b, 0) / d.length, n: d.length };
+    }
+    case 'throughput': {
+      const r = db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces WHERE kind = 'http' AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
+      return { value: r.n / (windowMs / 60000), n: r.n };
+    }
+    case 'job_failure_rate': {
+      const r = db.get<{ n: number; f: number | null }>(`SELECT COUNT(*) n, SUM(failed) f FROM traces WHERE kind = 'job' AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
+      return { value: r.n ? ((r.f || 0) / r.n) * 100 : 0, n: r.n };
+    }
+    case 'job_queue_wait': {
+      const d = durations('job', 'queue_wait');
+      return { value: percentile(d, 95) ?? 0, n: d.length };
+    }
+    case 'silence':
+    case 'job_silence': {
+      const kind = type === 'job_silence' ? " AND kind = 'job'" : '';
+      const last = db.get<{ last: number | null }>(`SELECT MAX(ts) last FROM traces WHERE 1=1${kind}${sc.sql}`, ...sc.args)!.last;
+      if (!last) return null; // never reported: silence never fires
+      return { value: (to - last) / 60000, n: 1 };
+    }
+    case 'log_pattern': {
+      const cond: string[] = [];
+      const args: Array<string | number> = [from, to];
+      if (p.service) { cond.push('service = ?'); args.push(p.service); }
+      if (p.levels?.length) { cond.push(`level IN (${p.levels.map(() => '?').join(',')})`); args.push(...p.levels); }
+      if (p.logger) { cond.push('logger = ?'); args.push(p.logger); }
+      if (p.pattern) { cond.push('message LIKE ?'); args.push(`%${p.pattern}%`); }
+      const r = db.get<{ n: number }>(`SELECT COUNT(*) n FROM logs WHERE ts > ? AND ts <= ?${cond.length ? ` AND ${cond.join(' AND ')}` : ''}`, ...args)!;
+      return { value: r.n, n: r.n };
+    }
+    case 'event_loop_delay':
+    case 'memory':
+    case 'cpu': {
+      const col = type === 'event_loop_delay' ? 'el_p99' : type === 'memory' ? 'rss / 1048576.0' : 'cpu';
+      const svc = p.service ? ' AND service = ?' : '';
+      const r = db.get<{ v: number | null; n: number }>(`SELECT MAX(v) v, COUNT(*) n FROM (SELECT instance, AVG(${col}) v FROM runtime WHERE ts > ? AND ts <= ?${svc} GROUP BY instance)`, from, to, ...(p.service ? [p.service] : []))!;
+      return r.v == null ? { value: 0, n: 0 } : { value: r.v, n: r.n };
+    }
+    case 'custom_metric': {
+      if (!p.metric) return null;
+      const rows = db.all<{ type: string; value: number | null; labels: string | null }>('SELECT type, value, labels FROM metrics WHERE name = ? AND ts > ? AND ts <= ?', p.metric, from, to)
+        .filter((r) => !p.labels || Object.entries(p.labels).every(([k, v]) => parse<Record<string, string>>(r.labels, {})[k] === v));
+      if (!rows.length) return { value: 0, n: 0 };
+      const vals = rows.map((r) => r.value || 0);
+      const agg = p.agg || (rows[0].type === 'counter' ? 'sum' : 'avg');
+      const total = vals.reduce((a, b) => a + b, 0);
+      const value = agg === 'sum' ? total : agg === 'max' ? Math.max(...vals) : agg === 'min' ? Math.min(...vals) : total / vals.length;
+      return { value, n: rows.length };
+    }
+    case 'new_error_group':
+      return null;
+  }
+}
+
+function describe(rule: Rule, value: number | null): string {
+  const t = RULE_TYPES[rule.type];
+  const v = value == null ? 'n/a' : `${Math.round(value * 100) / 100}${t.unit ? ` ${t.unit}` : ''}`;
+  const scope = [rule.params.service, rule.params.route].filter(Boolean).join(' ');
+  return `${t.label}${scope ? ` (${scope})` : ''} is ${v}`;
+}
+
+function inMute(rule: Rule, now = new Date()): boolean {
+  const m = rule.params.mute;
+  if (!m || m.from == null || m.to == null) return false;
+  const h = now.getUTCHours() + now.getUTCMinutes() / 60;
+  if (!(m.days || [0, 1, 2, 3, 4, 5, 6]).includes(now.getUTCDay())) return false;
+  return m.from <= m.to ? h >= m.from && h < m.to : h >= m.from || h < m.to;
+}
+
+export interface Alerts {
+  evaluate(now?: number): Promise<void>;
+  onNewErrorGroup(g: NewErrorGroup): Promise<void>;
+  test(rule: Rule): Promise<Delivery[]>;
+}
+
+export function createAlerts(db: Db, { publicUrl, log }: { publicUrl?: string | null; log?: (m: string) => void } = {}): Alerts {
+  const loadRules = (): Rule[] => db.all('SELECT * FROM alert_rules WHERE enabled = 1').map(toRule);
+
+  async function deliver(rule: Rule, state: string, value: number | null, message: string, link: string | null): Promise<Delivery[]> {
+    const deliveries: Delivery[] = [];
+    for (const ch of rule.channels) {
+      if (ch.type === 'inapp') { deliveries.push({ type: 'inapp', ok: true }); continue; }
+      if (!ch.url) continue;
+      const body = ch.type === 'slack'
+        ? { text: `${state === 'firing' ? ':rotating_light:' : ':white_check_mark:'} *${rule.name}* — ${state.toUpperCase()}\n${message}${link ? `\n<${link}|Open in Tracebeam>` : ''}` }
+        : { rule: { id: rule.id, name: rule.name, type: rule.type }, state, value, message, link, ts: Date.now() };
+      try {
+        const res = await fetch(ch.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });
+        deliveries.push({ type: ch.type, ok: res.ok, status: res.status });
+      } catch (e) {
+        deliveries.push({ type: ch.type, ok: false, error: (e as Error).message });
+      }
+    }
+    return deliveries;
+  }
+
+  function openIssue(title: string, description: string, sourceType: string, sourceRef: string, service: string | null | undefined, note: string): void {
+    const now = Date.now();
+    db.run(`INSERT INTO issues(title, status, severity, description, source_type, source_ref, service, created, updated, timeline) VALUES(?, 'open', 'high', ?, ?, ?, ?, ?, ?, ?)`,
+      title, description, sourceType, sourceRef, service ?? null, now, now, JSON.stringify([{ ts: now, text: note }]));
+  }
+
+  async function transition(rule: Rule, state: 'firing' | 'resolved', value: number, message: string): Promise<void> {
+    const now = Date.now();
+    db.run('UPDATE alert_rules SET state = ?, last_change = ?, last_value = ? WHERE id = ?', state === 'firing' ? 'firing' : 'ok', now, value, rule.id);
+    const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, state, value, message, '[]');
+    const deliveries = await deliver(rule, state, value, message, publicUrl ? `${publicUrl}/alerts?rule=${rule.id}` : null);
+    db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
+    if (state === 'firing' && rule.create_issue) openIssue(`Alert: ${rule.name}`, message, 'alert', String(rule.id), rule.params.service, `Opened by alert "${rule.name}": ${message}`);
+    log?.(`alert ${rule.name} -> ${state}: ${message}`);
+  }
+
+  async function evaluate(now = Date.now()): Promise<void> {
+    for (const rule of loadRules()) {
+      if (rule.type === 'new_error_group') continue;
+      try {
+        const p = rule.params;
+        const m = measure(db, rule.type, p, now);
+        if (!m) { db.run('UPDATE alert_rules SET last_eval = ? WHERE id = ?', now, rule.id); continue; }
+        const value = m.value;
+        const minN = Number(p.minRequests) || 0;
+        let fire = false;
+        if (p.mode === 'anomaly') {
+          // Compare against the same metric over the preceding 12 windows.
+          const windowMs = (Number(p.windowMin) || 15) * 60000;
+          const hist: number[] = [];
+          for (let i = 1; i <= 12; i++) { const h = measure(db, rule.type, p, now - i * windowMs); if (h && h.n >= Math.max(1, minN / 2)) hist.push(h.value); }
+          const mean = hist.length ? hist.reduce((a, b) => a + b, 0) / hist.length : 0;
+          const sd = hist.length > 1 ? Math.sqrt(hist.reduce((a, b) => a + (b - mean) ** 2, 0) / (hist.length - 1)) : 0;
+          const floor = Number(p.threshold) || 0; // minimum absolute value worth alerting on
+          fire = m.n >= minN && value > floor && value > mean + 3 * Math.max(sd, mean * 0.1, 0.5) && (rule.type !== 'error_rate' || (m.extra || 0) >= 5);
+        } else if (rule.type === 'silence' || rule.type === 'job_silence') {
+          fire = value >= (Number(p.windowMin) || 15);
+        } else {
+          const thr = Number(p.threshold);
+          const op = p.op || (rule.type === 'throughput' ? '<' : '>');
+          if (Number.isFinite(thr)) fire = m.n >= minN && (op === '<' ? value < thr : value > thr);
+        }
+        if (inMute(rule)) fire = false;
+        db.run('UPDATE alert_rules SET last_eval = ?, last_value = ? WHERE id = ?', now, value, rule.id);
+        if (fire && rule.state !== 'firing') await transition(rule, 'firing', value, describe(rule, value));
+        else if (!fire && rule.state === 'firing') await transition(rule, 'resolved', value, `${describe(rule, value)} — back to normal`);
+      } catch (e) {
+        log?.(`alert evaluation failed for ${rule.name}: ${(e as Error).message}`);
+      }
+    }
+  }
+
+  async function onNewErrorGroup(g: NewErrorGroup): Promise<void> {
+    for (const rule of loadRules().filter((r) => r.type === 'new_error_group')) {
+      if ((rule.params.service && rule.params.service !== g.service) || inMute(rule)) continue;
+      const msg = `New error group in ${g.service}: ${g.class}: ${String(g.message).slice(0, 200)}${g.operation ? ` (at ${g.operation})` : ''}${g.version ? ` — first seen in ${g.version}` : ''}`;
+      const now = Date.now();
+      const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, 'firing', 1, msg, '[]');
+      db.run('UPDATE alert_rules SET last_change = ?, last_eval = ? WHERE id = ?', now, now, rule.id);
+      const deliveries = await deliver(rule, 'firing', 1, msg, publicUrl ? `${publicUrl}/errors/${g.fingerprint}` : null);
+      db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
+      if (rule.create_issue) openIssue(`${g.class}: ${String(g.message).slice(0, 120)}`, msg, 'error', g.fingerprint, g.service, 'Opened by new-error-group alert');
+    }
+  }
+
+  return {
+    evaluate,
+    onNewErrorGroup,
+    test: (rule) => deliver(rule, 'test', 0, `Test notification for "${rule.name}"`, publicUrl ?? null),
+  };
+}

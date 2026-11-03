@@ -1,0 +1,366 @@
+// Generates a realistic history (default 24h) for a small e-commerce system so
+// every dashboard view has something to show. Payloads use the SDK wire types
+// and go through the same ingest path as live telemetry.
+import crypto from 'node:crypto';
+import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData } from '@tracebeam/node/protocol';
+import type { Ingest } from './ingest.js';
+import { VERSION } from './version.js';
+
+const hex = (n: number): string => crypto.randomBytes(n).toString('hex');
+let seed = 42;
+const rnd = (): number => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)];
+const logn = (median: number, spread = 0.5): number => median * Math.exp(spread * Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd()));
+const chance = (p: number): boolean => rnd() < p;
+
+const DOMAINS = ['acme.io', 'globex.com', 'initech.dev', 'umbrella.co', 'hooli.xyz', 'stark.industries', 'wayne.enterprises'];
+const USERS = Array.from({ length: 160 }, (_, i) => `user${i + 1}@${DOMAINS[i % DOMAINS.length]}`);
+
+interface AddOptions { at?: number; advance?: boolean; error?: string; count?: number }
+
+class TraceBuilder {
+  readonly spans: WireSpan[] = [];
+  readonly root: WireSpan;
+  cursor = 0;
+
+  constructor(name: string, kind: SpanKind = 'request') {
+    this.root = { id: hex(8), parentId: null, name, kind, start: 0, duration: 0, self: 0 };
+    this.spans.push(this.root);
+  }
+
+  add(parent: WireSpan, name: string, kind: SpanKind, dur: number, attrs?: Record<string, unknown>, opts: AddOptions = {}): WireSpan {
+    const s: WireSpan = { id: hex(8), parentId: parent.id, name, kind, start: +(opts.at ?? this.cursor).toFixed(3), duration: +dur.toFixed(3), self: 0, attrs, error: opts.error };
+    if (opts.count) s.count = opts.count;
+    this.spans.push(s);
+    if (opts.advance !== false) this.cursor = s.start + s.duration;
+    return s;
+  }
+
+  /** Close a span opened with duration 0 at the current cursor. */
+  close(s: WireSpan, extra = 0.2): void {
+    s.duration = +(this.cursor - s.start + extra).toFixed(3);
+    this.cursor = s.start + s.duration;
+  }
+
+  finish(total: number): number {
+    this.root.duration = +Math.max(total, this.cursor).toFixed(3);
+    const kids = new Map<string, WireSpan[]>();
+    for (const s of this.spans) if (s.parentId) { const l = kids.get(s.parentId) || []; l.push(s); kids.set(s.parentId, l); }
+    for (const s of this.spans) {
+      const k = (kids.get(s.id) || []).map((c) => [c.start, c.start + c.duration] as const).sort((a, b) => a[0] - b[0]);
+      let cov = 0; let cs = -1; let ce = -1;
+      for (const [a, b] of k) { if (a > ce) { if (ce > cs) cov += ce - cs; cs = a; ce = b; } else ce = Math.max(ce, b); }
+      if (ce > cs) cov += ce - cs;
+      s.self = +Math.max(0, s.duration - cov).toFixed(3);
+    }
+    return this.root.duration;
+  }
+}
+
+const SQL = {
+  orders: 'SELECT o.id, o.total, o.status, o.created_at FROM orders o WHERE o.user_id = ? ORDER BY o.created_at DESC LIMIT ?',
+  orderItems: 'SELECT * FROM order_items WHERE order_id = ?',
+  order: 'SELECT * FROM orders WHERE id = ?',
+  products: 'SELECT id, name, price, stock FROM products WHERE category = ? AND active = ? LIMIT ?',
+  product: 'SELECT * FROM products WHERE id = ?',
+  cart: 'SELECT * FROM cart_items WHERE user_id = ?',
+  insertOrder: 'INSERT INTO orders(user_id, total, status) VALUES(?, ?, ?) RETURNING id',
+  insertItems: 'INSERT INTO order_items(order_id, product_id, qty, price) VALUES(?, ?, ?, ?)',
+  stock: 'UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?',
+  user: 'SELECT id, email, plan FROM users WHERE id = ?',
+  coupon: 'SELECT * FROM coupons WHERE code = ? AND expires_at > NOW()',
+  invoice: 'INSERT INTO invoices(order_id, amount, currency) VALUES(?, ?, ?) RETURNING id',
+  invoices: 'SELECT * FROM invoices WHERE customer_id = ? ORDER BY created_at DESC',
+  search: 'SELECT id, name FROM products WHERE to_tsvector(name) @@ plainto_tsquery(?) LIMIT ?',
+} as const;
+type SqlKey = keyof typeof SQL;
+
+const sqlName = (key: SqlKey): string => `${SQL[key].split(' ')[0]} ${(/\b(?:FROM|INTO|UPDATE)\s+(\w+)/i.exec(SQL[key]) || [])[1] ?? ''}`.trim();
+
+function frames(file: string, fn: string, line: number, src: string[]): StackFrame[] {
+  return [
+    { fn, file: `/app/src/${file}`, rel: `src/${file}`, line, col: 17, inApp: true, context: { start: line - 3, lines: src } },
+    { fn: 'OrdersController.handle', file: '/app/src/routes/orders.ts', rel: 'src/routes/orders.ts', line: 41, col: 22, inApp: true },
+    { fn: 'Layer.handle [as handle_request]', file: '/app/node_modules/express/lib/router/layer.js', rel: 'node_modules/express/lib/router/layer.js', line: 95, col: 5, inApp: false },
+  ];
+}
+
+interface SeedError { class: string; message: string; fingerprint: string; status: number | null; frames: StackFrame[] }
+
+const ERR: Record<'coupon' | 'declined' | 'notFound' | 'timeout' | 'pdf' | 'smtp' | 'upstream', SeedError> = {
+  coupon: {
+    class: 'TypeError', message: "Cannot read properties of undefined (reading 'percentOff')", fingerprint: 'a1c0ffee00000001', status: 500,
+    frames: frames('services/checkout.service.ts', 'CheckoutService.applyCoupon', 58, [
+      '  async applyCoupon(cart: Cart, code: string) {', '    const coupon = await this.coupons.findByCode(code);', '    // v1.5.0: coupons moved to a nested "discount" object',
+      '    const pct = coupon.discount.percentOff;', '    return cart.total * (1 - pct / 100);', '  }', '']),
+  },
+  declined: { class: 'PaymentDeclinedError', message: 'Card was declined (insufficient_funds)', fingerprint: 'b2c0ffee00000002', status: 402, frames: frames('services/payments.service.ts', 'PaymentsService.charge', 33, ['  const res = await stripe.charges.create(payload);', '  if (res.status === "failed") {', '    throw new PaymentDeclinedError(res.failure_code);', '  }', '']) },
+  notFound: { class: 'NotFoundError', message: 'Order not found', fingerprint: 'c3c0ffee00000003', status: 404, frames: frames('routes/orders.ts', 'getOrder', 27, ['  const order = await orders.findById(req.params.id);', '  if (!order) {', '    throw new NotFoundError("Order not found");', '  }', '']) },
+  timeout: { class: 'Error', message: 'connect ETIMEDOUT 10.0.3.14:5432', fingerprint: 'd4c0ffee00000004', status: 503, frames: frames('db/pool.ts', 'Pool.connect', 12, ['  const client = await pool.connect();', '  // pool exhausted during traffic spikes', '  return client;', '']) },
+  pdf: { class: 'RangeError', message: 'Invalid array length while rendering invoice PDF', fingerprint: 'e5c0ffee00000005', status: null, frames: frames('jobs/invoice.job.ts', 'renderInvoicePdf', 71, ['  const rows = new Array(items.length * pageFactor);', '  for (const item of items) {', '    rows.push(renderRow(item));', '  }', '']) },
+  smtp: { class: 'SMTPError', message: '421 4.7.0 Try again later, closing connection', fingerprint: 'f6c0ffee00000006', status: null, frames: frames('jobs/email.job.ts', 'sendEmail', 19, ['  await transport.sendMail({ to, subject, html });', '']) },
+  upstream: { class: 'UpstreamError', message: 'Tax provider unavailable (HTTP 503)', fingerprint: '07c0ffee00000007', status: 502, frames: frames('services/invoice.service.ts', 'InvoiceService.create', 44, ['  const tax = await taxjar.calculate(order);', '  if (!tax.ok) throw new UpstreamError(`Tax provider unavailable (HTTP ${tax.status})`);', '']) },
+};
+
+function errorEvent(e: SeedError, trace: Pick<WireTrace, 'ts' | 'traceId' | 'kind'>, op: string, userId: string | null, version: string, handled: boolean): WireError {
+  return {
+    ts: trace.ts, class: e.class, message: e.message, stack: `${e.class}: ${e.message}\n${e.frames.map((f) => `    at ${f.fn} (${f.file}:${f.line}:${f.col})`).join('\n')}`,
+    frames: e.frames, fingerprint: e.fingerprint, status: e.status, handled, code: null, httpStatus: e.status, traceId: trace.traceId, operation: op, kind: trace.kind, userId, version,
+  };
+}
+
+function baseTrace(t: TraceBuilder, fields: Partial<WireTrace> & Pick<WireTrace, 'traceId' | 'kind' | 'name' | 'ts' | 'duration'>): WireTrace {
+  return {
+    spanId: t.root.id, parentSpanId: null, method: null, route: null, path: null, status: null, userId: null, failed: false,
+    errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: true, spans: t.spans, ...fields,
+  };
+}
+
+/** Diurnal traffic curve: busier during the day, quiet at night. */
+const traffic = (ts: number): number => {
+  const d = new Date(ts);
+  const h = d.getUTCHours() + d.getUTCMinutes() / 60;
+  return 0.35 + 0.65 * Math.max(0, Math.sin(((h - 5) / 24) * 2 * Math.PI)) ** 1.2;
+};
+
+type Batch = Required<Pick<IngestPayload, 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics'>> & IngestPayload;
+
+export interface GenerateOptions { hours?: number; rpm?: number; now?: number; onProgress?: (fraction: number) => void }
+
+export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
+  const start = now - hours * 3600e3;
+  const release = now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
+  const batches = new Map<string, Batch>();
+  const batchFor = (service: string, version: string, instance: string): Batch => {
+    const k = `${service}|${version}|${instance}`;
+    let b = batches.get(k);
+    if (!b) {
+      const frameworks = service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : ['express@5', 'pg', 'ioredis'];
+      b = { sdk: { name: '@tracebeam/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
+      batches.set(k, b);
+    }
+    return b;
+  };
+  const flush = () => { for (const p of batches.values()) ingest(p); batches.clear(); };
+  const log = (b: Batch, ts: number, level: string, message: string, traceId: string, spanId: string, logger = 'console') =>
+    b.logs.push({ ts: Math.round(ts), level, message, traceId, spanId, logger });
+
+  const shopInstances = ['shop-api-7d9f:1', 'shop-api-7d9f:2'] as const;
+  let count = 0;
+
+  function billingCall(parentSpanId: string | null, ts: number, traceId: string, op: 'POST /invoices' | 'GET /invoices', userId: string | null, fail: boolean): number {
+    const t = new TraceBuilder(op);
+    const auth = t.add(t.root, 'verifyApiKey', 'middleware', logn(0.6, 0.3));
+    const h = t.add(t.root, op === 'POST /invoices' ? 'createInvoice' : 'listInvoices', 'handler', 0, undefined, { advance: false });
+    t.cursor = auth.start + auth.duration;
+    const fn = t.add(h, op === 'POST /invoices' ? 'InvoiceService.create' : 'InvoiceService.list', 'function', 0, undefined, { advance: false });
+    t.cursor = fn.start + 0.2;
+    t.add(fn, 'SELECT invoices', 'db', logn(3, 0.4), { system: 'postgres', statement: SQL.invoices });
+    if (op === 'POST /invoices') {
+      t.add(fn, 'INSERT invoices', 'db', logn(4, 0.4), { system: 'postgres', statement: SQL.invoice });
+      t.add(fn, 'POST api.taxjar.com', 'http', logn(60, 0.5), { host: 'api.taxjar.com', url: 'https://api.taxjar.com/v2/taxes', method: 'POST', status: fail ? 503 : 200 }, { error: fail ? 'HTTP 503' : undefined });
+    }
+    fn.duration = t.cursor - fn.start + 0.3;
+    h.duration = fn.duration + 0.4;
+    const total = t.finish(h.start + h.duration + 0.5);
+    const batch = batchFor('billing', '2.1.0', 'billing-5c2a:1');
+    const [method, route] = op.split(' ');
+    const tr = baseTrace(t, { traceId, kind: 'http', name: op, ts: Math.round(ts), duration: total, parentSpanId, method, route, path: route, status: fail ? 502 : 200, userId, failed: fail });
+    if (fail) {
+      Object.assign(tr, { errorClass: ERR.upstream.class, fingerprint: ERR.upstream.fingerprint, errorMessage: ERR.upstream.message });
+      batch.errors.push(errorEvent(ERR.upstream, tr, op, userId, '2.1.0', false));
+      log(batch, ts + total, 'error', 'Tax provider failed for order: HTTP 503', traceId, fn.id, 'InvoiceService');
+    }
+    batch.traces.push(tr);
+    return total;
+  }
+
+  const ROUTES: Array<[number, string]> = [
+    [0.26, 'GET /products'], [0.16, 'GET /products/:id'], [0.14, 'GET /orders'], [0.08, 'GET /orders/:id'], [0.1, 'GET /cart'],
+    [0.06, 'POST /cart/items'], [0.07, 'POST /checkout'], [0.05, 'GET /search'], [0.04, 'GET /users/me'], [0.02, 'POST /auth/login'], [0.02, 'GET /health'],
+  ];
+  const HANDLERS: Record<string, string> = {
+    'GET /products': 'listProducts', 'GET /products/:id': 'getProduct', 'GET /orders': 'listOrders', 'GET /orders/:id': 'getOrder', 'GET /cart': 'getCart',
+    'POST /cart/items': 'addCartItem', 'POST /checkout': 'checkout', 'GET /search': 'searchProducts', 'GET /users/me': 'getMe', 'POST /auth/login': 'login', 'GET /health': 'health',
+  };
+
+  function shopRequest(ts: number): void {
+    const version = ts >= release ? '1.5.0' : '1.4.0';
+    const batch = batchFor('shop-api', version, pick(shopInstances));
+    const userId = chance(0.85) ? pick(USERS) : null;
+    let r = rnd();
+    const op = (ROUTES.find(([p]) => (r -= p) < 0) ?? ROUTES[0])[1];
+    const traceId = hex(16);
+    const t = new TraceBuilder(op);
+    const [method, route] = op.split(' ');
+    let status = 200;
+    let err: SeedError | null = null;
+    let handled = false;
+    t.add(t.root, 'jsonParser', 'middleware', logn(0.15, 0.3));
+    t.add(t.root, 'corsMiddleware', 'middleware', logn(0.05, 0.3));
+    if (!['GET /health', 'POST /auth/login', 'GET /products', 'GET /search'].includes(op)) {
+      const auth = t.add(t.root, 'requireAuth', 'middleware', 0, undefined, { advance: false });
+      t.cursor = auth.start + 0.1;
+      t.add(auth, 'redis GET', 'db', logn(0.5, 0.3), { system: 'redis', statement: 'GET' });
+      t.close(auth);
+    }
+    const h = t.add(t.root, HANDLERS[op], 'handler', 0, undefined, { advance: false });
+    t.cursor = h.start + 0.2;
+    const svc = (name: string): WireSpan => { const s = t.add(h, name, 'function', 0, undefined, { advance: false }); t.cursor = s.start + 0.1; return s; };
+    const q = (parent: WireSpan, key: SqlKey, med = 2): WireSpan => t.add(parent, sqlName(key), 'db', logn(med, 0.45), { system: 'postgres', statement: SQL[key] });
+    const busy = traffic(ts) > 0.85;
+
+    switch (op) {
+      case 'GET /products': { const s = svc('CatalogService.list'); t.add(s, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET' }); if (chance(0.3)) q(s, 'products', 6); t.close(s); break; }
+      case 'GET /products/:id': { const s = svc('CatalogService.findById'); q(s, 'product', 1.5); if (chance(0.03)) { status = 404; err = ERR.notFound; handled = true; } t.close(s); break; }
+      case 'GET /orders': {
+        const s = svc('OrdersService.list');
+        q(s, 'orders', 4);
+        // v1.5.0 introduced an N+1: items loaded per order
+        const n = version === '1.5.0' ? 18 + Math.floor(rnd() * 25) : 1;
+        if (n > 1) t.add(s, 'SELECT order_items', 'db', logn(1.1, 0.3) * n, { system: 'postgres', statement: SQL.orderItems, collapsed: n }, { count: n });
+        else q(s, 'orderItems', 3);
+        t.close(s);
+        break;
+      }
+      case 'GET /orders/:id': { const s = svc('OrdersService.findById'); q(s, 'order', 1.6); q(s, 'orderItems', 2); if (chance(0.06)) { status = 404; err = ERR.notFound; handled = true; } t.close(s); break; }
+      case 'GET /cart': { const s = svc('CartService.get'); q(s, 'cart', 2); t.close(s); break; }
+      case 'POST /cart/items': { const s = svc('CartService.addItem'); q(s, 'product', 1.5); q(s, 'cart', 2); t.close(s); status = 201; break; }
+      case 'GET /search': { const s = svc('SearchService.query'); q(s, 'search', busy ? 70 : 28); t.close(s); break; }
+      case 'GET /users/me': { const s = svc('UsersService.me'); q(s, 'user', 1.2); t.close(s); break; }
+      case 'POST /auth/login': { const s = svc('AuthService.login'); q(s, 'user', 1.4); t.add(s, 'bcrypt.compare', 'function', logn(55, 0.15)); if (chance(0.08)) status = 401; t.close(s); break; }
+      case 'POST /checkout': {
+        const s = svc('CheckoutService.placeOrder');
+        q(s, 'cart', 2);
+        const c = t.add(s, 'CheckoutService.applyCoupon', 'function', 0, undefined, { advance: false });
+        t.cursor = c.start + 0.1;
+        q(c, 'coupon', 1.5);
+        t.close(c, 0.1);
+        if (version === '1.5.0' && chance(0.11)) { c.error = ERR.coupon.message; status = 500; err = ERR.coupon; t.close(s); break; }
+        if (busy && chance(0.04)) { status = 503; err = ERR.timeout; t.add(s, 'Pool.connect', 'function', logn(2000, 0.1), undefined, { error: ERR.timeout.message }); t.close(s); break; }
+        const pay = t.add(s, 'PaymentsService.charge', 'function', 0, undefined, { advance: false });
+        t.cursor = pay.start + 0.2;
+        t.add(pay, 'POST api.stripe.com', 'http', logn(240, 0.35), { host: 'api.stripe.com', url: 'https://api.stripe.com/v1/charges', method: 'POST', status: 200 });
+        t.close(pay, 0.3);
+        if (chance(0.05)) { status = 402; err = ERR.declined; handled = true; pay.error = ERR.declined.message; t.close(s); break; }
+        q(s, 'insertOrder', 3); q(s, 'insertItems', 2.5); q(s, 'stock', 2.2);
+        const bc = t.add(s, 'POST billing.internal', 'http', 0, { host: 'billing.internal', url: 'http://billing.internal/invoices', method: 'POST', status: 200 }, { advance: false });
+        const billFail = chance(0.015);
+        bc.duration = billingCall(bc.id, ts + bc.start + 0.8, traceId, 'POST /invoices', userId, billFail) + 1.6;
+        if (billFail && bc.attrs) { bc.attrs.status = 502; bc.error = 'HTTP 502'; }
+        t.cursor = bc.start + bc.duration;
+        t.close(s);
+        status = 201;
+        log(batch, ts + t.cursor, 'info', `Order placed for ${userId || 'guest'}`, traceId, s.id, 'CheckoutService');
+        break;
+      }
+      default: break;
+    }
+    t.close(h, 0.3);
+    const total = t.finish(t.cursor + 0.3);
+    const failed = status >= 500;
+    const tr = baseTrace(t, {
+      traceId, kind: 'http', name: op, method, route, path: route.replace(':id', String(1000 + Math.floor(rnd() * 9000))),
+      status, ts: Math.round(ts), duration: total, userId, failed,
+    });
+    if (err) {
+      Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });
+      batch.errors.push(errorEvent(err, tr, op, userId, version, handled));
+      if (failed) {
+        tr.capture = { reason: 'failed', headers: { 'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5)', 'content-type': 'application/json', 'x-request-id': hex(6) }, body: '{"couponCode":"BLACKFRIDAY","paymentMethod":"pm_[REDACTED]"}' } satisfies CaptureData;
+        log(batch, ts + total, 'error', `${err.class}: ${err.message}`, traceId, h.id, 'ExceptionHandler');
+      } else log(batch, ts + total, 'warn', `${err.class}: ${err.message} (${status})`, traceId, h.id, 'ExceptionHandler');
+    } else if (total > 1500) {
+      tr.capture = { reason: 'slow', headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' } };
+      log(batch, ts + total, 'warn', `Slow request ${op} took ${total.toFixed(0)}ms`, traceId, h.id, 'http');
+    }
+    if (chance(0.15) && op !== 'GET /health') log(batch, ts + 1, 'debug', `${method} ${tr.path} user=${userId || 'anonymous'}`, traceId, t.root.id, 'http');
+    batch.traces.push(tr);
+    count++;
+  }
+
+  const JOB_FN: Record<string, string> = { 'send-email': 'EmailJob.process', 'generate-invoice': 'InvoiceJob.process', 'sync-inventory': 'InventorySync.run', 'cleanup-carts': 'CartCleanup.run' };
+
+  function job(ts: number, name: keyof typeof JOB_FN & string, queue: string): void {
+    const batch = batchFor('shop-worker', '1.2.3', 'worker-1');
+    const traceId = hex(16);
+    const t = new TraceBuilder(name, 'job');
+    let err: SeedError | null = null;
+    const s = t.add(t.root, JOB_FN[name], 'function', 0, undefined, { advance: false });
+    t.cursor = s.start + 0.2;
+    if (name === 'send-email') { t.add(s, 'POST api.sendgrid.com', 'http', logn(180, 0.4), { host: 'api.sendgrid.com', url: 'https://api.sendgrid.com/v3/mail/send', method: 'POST', status: 202 }); if (chance(0.03)) err = ERR.smtp; }
+    if (name === 'generate-invoice') { t.add(s, 'SELECT orders', 'db', logn(3, 0.4), { system: 'postgres', statement: SQL.order }); t.add(s, 'renderInvoicePdf', 'function', logn(420, 0.35)); if (chance(0.02)) err = ERR.pdf; }
+    if (name === 'sync-inventory') {
+      for (let i = 0; i < 3; i++) t.add(s, 'GET erp.partner.net', 'http', logn(300, 0.3), { host: 'erp.partner.net', url: 'https://erp.partner.net/api/stock', method: 'GET', status: 200 });
+      t.add(s, 'UPDATE products', 'db', logn(40, 0.3), { system: 'postgres', statement: SQL.stock }, { count: 120 });
+    }
+    if (name === 'cleanup-carts') t.add(s, 'DELETE cart_items', 'db', logn(80, 0.3), { system: 'postgres', statement: 'DELETE FROM cart_items WHERE updated_at < NOW() - INTERVAL ?' });
+    s.duration = t.cursor - s.start + 0.3;
+    if (err) s.error = err.message;
+    const total = t.finish(s.duration + 0.5);
+    const failed = !!err;
+    const tr = baseTrace(t, {
+      traceId, kind: 'job', name, route: name, status: failed ? 500 : 200, ts: Math.round(ts), duration: total, failed, queue,
+      queueWait: queue === 'cron' ? logn(5, 0.3) : logn(traffic(ts) > 0.8 ? 1800 : 120, 0.7), attempt: failed ? 1 : chance(0.05) ? 2 : 1,
+    });
+    if (err) {
+      Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });
+      batch.errors.push(errorEvent(err, tr, name, null, '1.2.3', false));
+      log(batch, ts + total, 'error', `Job ${name} failed: ${err.message}`, traceId, s.id, 'worker');
+    } else if (chance(0.3)) log(batch, ts + total, 'info', `Job ${name} completed in ${total.toFixed(0)}ms`, traceId, s.id, 'worker');
+    batch.traces.push(tr);
+  }
+
+  const mb = 1048576;
+  // Walk time forward minute by minute.
+  for (let m = start; m < now; m += 60000) {
+    const n = Math.max(0, Math.round(rpm * traffic(m) * (0.8 + rnd() * 0.4)));
+    for (let i = 0; i < n; i++) shopRequest(m + rnd() * 60000);
+    for (let i = 0; i < Math.round(n * 0.15); i++) billingCall(null, m + rnd() * 60000, hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false);
+    for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');
+    for (let i = 0; i < Math.round(n * 0.05); i++) job(m + rnd() * 60000, 'generate-invoice', 'invoices');
+    const minute = new Date(m).getUTCMinutes();
+    if (minute % 15 === 0) job(m + 100, 'sync-inventory', 'cron');
+    if (minute === 0) job(m + 200, 'cleanup-carts', 'cron');
+    // runtime samples every 15s
+    for (let s = 0; s < 60000; s += 15000) {
+      const ts = m + s;
+      const load = traffic(ts);
+      const hoursIn = (ts - start) / 3600e3;
+      for (const inst of shopInstances) {
+        const leak = ts >= release ? ((ts - release) / 3600e3) * 9 : 0; // slow leak after the release
+        const spike = ts % (3 * 3600e3) < 120000 ? 45 : 0;
+        batchFor('shop-api', ts >= release ? '1.5.0' : '1.4.0', inst).runtime.push({
+          ts, cpu: 8 + load * 38 + rnd() * 6 + spike / 2, rss: (150 + load * 30 + leak + rnd() * 5) * mb, heapUsed: (70 + load * 25 + leak * 0.8 + rnd() * 6) * mb,
+          heapTotal: (110 + load * 30 + leak) * mb, external: 12e6, elDelayP50: 10.2 + rnd() * 0.4, elDelayP99: 11 + load * 7 + rnd() * 3 + spike, elDelayMax: 14 + load * 20 + spike * 2,
+          elu: 6 + load * 30 + rnd() * 4, gcCount: Math.round(3 + load * 10), gcMs: 4 + load * 18 + rnd() * 3, handles: 40 + Math.round(load * 30), inflight: Math.round(load * 6),
+        });
+      }
+      batchFor('billing', '2.1.0', 'billing-5c2a:1').runtime.push({
+        ts, cpu: 4 + load * 12 + rnd() * 3, rss: (95 + load * 10 + rnd() * 3) * mb, heapUsed: (40 + load * 8) * mb, heapTotal: 70 * mb, external: 8e6,
+        elDelayP50: 10.1, elDelayP99: 10.8 + load * 3 + rnd(), elDelayMax: 12 + load * 6, elu: 3 + load * 9, gcCount: 2, gcMs: 2 + load * 4, handles: 22, inflight: Math.round(load * 2),
+      });
+      batchFor('shop-worker', '1.2.3', 'worker-1').runtime.push({
+        ts, cpu: 5 + load * 20 + rnd() * 5, rss: (120 + load * 20 + (hoursIn % 4) * 6) * mb, heapUsed: (55 + load * 15) * mb, heapTotal: 90 * mb, external: 9e6,
+        elDelayP50: 10.3, elDelayP99: 12 + load * 25 + rnd() * 5, elDelayMax: 20 + load * 60, elu: 5 + load * 28, gcCount: 4, gcMs: 6 + load * 10, handles: 30, inflight: 0,
+      });
+    }
+    // custom metrics every minute
+    const load = traffic(m);
+    const shop = batchFor('shop-api', m >= release ? '1.5.0' : '1.4.0', shopInstances[0]);
+    shop.metrics.push({ ts: m, name: 'orders_created', type: 'counter', labels: { channel: 'web' }, value: Math.round(n * 0.05 * 0.7), count: 1 });
+    shop.metrics.push({ ts: m, name: 'orders_created', type: 'counter', labels: { channel: 'mobile' }, value: Math.round(n * 0.05 * 0.3), count: 1 });
+    const cart = 60 + rnd() * 40;
+    shop.metrics.push({ ts: m, name: 'cart_value_usd', type: 'summary', labels: {}, value: cart, count: 5, sum: cart * 5 });
+    const worker = batchFor('shop-worker', '1.2.3', 'worker-1');
+    worker.metrics.push({ ts: m, name: 'queue_depth', type: 'gauge', labels: { queue: 'emails' }, value: Math.round(load * 40 + rnd() * 10), count: 1 });
+    worker.metrics.push({ ts: m, name: 'queue_depth', type: 'gauge', labels: { queue: 'invoices' }, value: Math.round(load * 12 + rnd() * 4), count: 1 });
+    if ((m - start) % (30 * 60000) === 0) {
+      flush();
+      onProgress?.((m - start) / (now - start));
+      await new Promise((r) => setImmediate(r));
+    }
+  }
+  flush();
+  return { requests: count, release };
+}

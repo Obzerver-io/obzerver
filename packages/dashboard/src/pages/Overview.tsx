@@ -54,7 +54,7 @@ export default function Overview() {
       </div>
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
         <Card title="Where time goes" sub="routes by total time" pad={false}>
-          <OpsMini rows={data.topByTime} metric={(o) => `${num(Math.round(o.totalTime / 1000))}s`} onRow={(o) => nav(link(opLink('http', o.service, o.name)))} />
+          <OpsMini rows={data.topByTime} metric={(o) => ms(o.totalTime)} onRow={(o) => nav(link(opLink('http', o.service, o.name)))} />
         </Card>
         <Card title="Slowest routes" sub="by p95" pad={false}>
           <OpsMini rows={data.slowest} metric={(o) => ms(o.p95)} onRow={(o) => nav(link(opLink('http', o.service, o.name)))} />
