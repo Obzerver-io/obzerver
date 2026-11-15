@@ -2,6 +2,25 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.3.2
+
+**The server ships as a Docker image.**
+
+### Added
+- **Production Dockerfile**: multi-stage build on `node:22-alpine`; the runtime holds only the server, dashboard and production dependencies. Runs as the non-root `node` user, stores data in the `/data` volume, has a `HEALTHCHECK` and OCI labels (version, revision), and stops cleanly on `SIGTERM`.
+- **`GET /healthz`**: `{ ok, version, uptime }`, or 503 if the database can't be read. It's outside `/api`, so it works without the dashboard password (Docker, Kubernetes probes, load balancers).
+- **`.dockerignore`**, so host `node_modules`, builds and databases never enter the build context.
+- **`docker-compose.yml`** for production: the server with every setting as an env var (`OBZERVER_PASSWORD`, `OBZERVER_SMTP_URL`, …), a named volume and `restart: unless-stopped`.
+- **`docker-compose.demo.yml`**: the full demo in one command (Obzerver + Express shop + Fastify billing + Postgres + Redis + traffic generator), using health-based start order.
+- **`examples/Dockerfile`**: one image for both example apps and the traffic generator.
+- **GitHub Actions**:
+  - `ci.yml` builds, type-checks and tests (with Redis) on every push and PR.
+  - `release.yml`, on a `v*.*.*` tag: tests, builds the image, smoke-tests it (healthy, dashboard served, not root, clean stop), then pushes `linux/amd64` + `linux/arm64` to `ghcr.io/<owner>/obzerver` as `X.Y.Z`, `X.Y` and `latest`.
+
+### Fixed
+- Empty env vars are treated as unset. Previously `OBZERVER_RETENTION_DAYS=""` (as produced by compose `${VAR:-}`) became 0-day retention. Invalid or non-positive retention falls back to 7.
+- A code comment in the Profiler page was picked up by Tailwind as a CSS class, which caused a build warning.
+
 ## v0.3.1
 
 **Versioning switches to 0.x, and the packages are ready to publish to npm.** No functional changes from v3.0.0.

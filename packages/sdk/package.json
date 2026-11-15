@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Zero-config observability SDK for Express and Fastify",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

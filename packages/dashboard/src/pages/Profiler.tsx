@@ -21,7 +21,7 @@ export default function Profiler() {
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   const insts = data.filter((i) => i.service === current).slice(0, 8);
-  // Merge instance series into one row per timestamp: { t, [inst:metric]: v }
+  // Merge instance series into one row per timestamp: { t, "<inst>:<metric>": v }
   const merge = (metric: string) => {
     const m = new Map<number, any>();
     insts.forEach((i, idx) => { for (const p of i.points) { if (!m.has(p.t)) m.set(p.t, { t: p.t }); m.get(p.t)[`i${idx}`] = p[metric]; } });

@@ -1,0 +1,13 @@
+**/node_modules
+**/dist
+packages/server/public
+**/*.tsbuildinfo
+**/*.tgz
+.git
+.obzerver
+**/*.db
+**/*.db-wal
+**/*.db-shm
+dump.rdb
+docs
+*.zip

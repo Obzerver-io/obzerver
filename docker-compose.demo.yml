@@ -1,0 +1,82 @@
+# Full demo: Obzerver + an Express shop + a Fastify billing service + Postgres + Redis
+# + a traffic generator. No Obzerver code in the apps beyond the instrument preload.
+#
+#   docker compose -f docker-compose.demo.yml up --build
+#   open http://localhost:4319
+#
+#   docker compose -f docker-compose.demo.yml down -v   # stop and delete demo data
+
+x-sdk: &sdk
+  OBZERVER_ENDPOINT: http://obzerver:4319
+  OBZERVER_KEY: obz_demo_key
+
+services:
+  obzerver:
+    build: .
+    image: obzerver:local
+    ports: ["4319:4319"]
+    volumes: [demo-data:/data]
+    environment:
+      OBZERVER_DEFAULT_KEY: obz_demo_key
+      OBZERVER_PUBLIC_URL: http://localhost:4319
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 20
+
+  billing:
+    build: { context: ., dockerfile: examples/Dockerfile }
+    image: obzerver-examples:local
+    working_dir: /app/examples/fastify-billing
+    command: ["node", "--import", "@obzerver/node/register", "server.ts"]
+    environment:
+      <<: *sdk
+      OBZERVER_SERVICE: billing
+      PORT: "3002"
+      DATABASE_URL: postgres://postgres@postgres:5432/postgres
+    depends_on:
+      obzerver: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+
+  shop:
+    build: { context: ., dockerfile: examples/Dockerfile }
+    image: obzerver-examples:local
+    working_dir: /app/examples/express-shop
+    command: ["node", "--import", "./instrument.ts", "server.ts"]
+    ports: ["3001:3001"]
+    environment:
+      <<: *sdk
+      PORT: "3001"
+      DATABASE_URL: postgres://postgres@postgres:5432/postgres
+      REDIS_URL: redis://redis:6379
+      BILLING_URL: http://billing:3002
+    depends_on:
+      obzerver: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      billing: { condition: service_started }
+
+  traffic:
+    build: { context: ., dockerfile: examples/Dockerfile }
+    image: obzerver-examples:local
+    command: ["node", "scripts/traffic.ts", "6"]
+    environment:
+      SHOP_URL: http://shop:3001
+      BILLING_URL: http://billing:3002
+    depends_on: [shop]
+    restart: on-failure
+
+volumes:
+  demo-data:

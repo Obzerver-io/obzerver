@@ -1,11 +1,33 @@
+# Obzerver server for production use.
+#
+#   docker compose up -d        → dashboard + collector on http://localhost:4319
+#
+# Point your apps' SDK at http://<this-host>:4319 (or http://obzerver:4319 from
+# containers on the same network) with the ingest key from Setup & settings.
+#
+# SQLite lives in the obzerver-data volume: run ONE replica only.
+# For a full demo with example apps, use docker-compose.demo.yml instead.
+
 services:
   obzerver:
+    image: ${OBZERVER_IMAGE:-obzerver:local}
     build: .
-    ports: ["4319:4319"]
-    volumes: ["obzerver-data:/data"]
+    restart: unless-stopped
+    ports:
+      - "${OBZERVER_PORT:-4319}:4319"
+    volumes:
+      - obzerver-data:/data
     environment:
-      # OBZERVER_PASSWORD: change-me          # protect the dashboard
-      # OBZERVER_PUBLIC_URL: https://observe.example.com
-      OBZERVER_RETENTION_DAYS: "7"
+      # Protect the dashboard and API. Strongly recommended outside localhost.
+      OBZERVER_PASSWORD: ${OBZERVER_PASSWORD:-}
+      # Public URL used in alert links and emails, e.g. https://observe.example.com
+      OBZERVER_PUBLIC_URL: ${OBZERVER_PUBLIC_URL:-}
+      OBZERVER_RETENTION_DAYS: ${OBZERVER_RETENTION_DAYS:-7}
+      # Email alerts: smtp://user:pass@host:587 or smtps://user:pass@host:465
+      OBZERVER_SMTP_URL: ${OBZERVER_SMTP_URL:-}
+      OBZERVER_MAIL_FROM: ${OBZERVER_MAIL_FROM:-}
+      # Fix the first ingest key instead of generating a random one.
+      OBZERVER_DEFAULT_KEY: ${OBZERVER_DEFAULT_KEY:-}
+
 volumes:
   obzerver-data:

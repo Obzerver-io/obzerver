@@ -27,7 +27,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
   await t.test('accepts gzipped SDK payloads', async () => {
     const now = Date.now();
     const payload: IngestPayload = {
-      sdk: { name: '@obzerver/node', version: '0.3.1' },
+      sdk: { name: '@obzerver/node', version: '0.3.2' },
       service: { id: 'api', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
       traces: [{
         traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http', name: 'GET /x', method: 'GET', route: '/x', path: '/x', status: 500, ts: now, duration: 12,
@@ -92,7 +92,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const call = (body: unknown) => send('POST', '/mcp', body, { authorization: `Bearer ${token}` });
     const init = (await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
     assert.equal(init.result.serverInfo.name, 'obzerver');
-    assert.equal(init.result.serverInfo.version, '0.3.1');
+    assert.equal(init.result.serverInfo.version, '0.3.2');
     assert.equal((await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
     const tools = (await call({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json().result.tools as Json[];
     assert.ok(tools.length >= 20 && tools.every((x) => x.annotations.readOnlyHint));
@@ -270,6 +270,30 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const locked = await createServer({ dbFile: ':memory:', password: 'pw', port: 0 });
     assert.equal((await locked.app.inject({ url: '/api/status-pages' })).statusCode, 401);
     assert.equal((await locked.app.inject({ url: '/api/public/status/none' })).statusCode, 404);
+    await locked.app.close();
+  });
+
+  await t.test('healthz works without the password and empty env vars count as unset', async () => {
+    const saved = { ...process.env };
+    Object.assign(process.env, { OBZERVER_RETENTION_DAYS: '', OBZERVER_PASSWORD: '', OBZERVER_PUBLIC_URL: '', OBZERVER_DEFAULT_KEY: '' });
+    try {
+      const s = await createServer({ dbFile: ':memory:', port: 0 });
+      assert.equal(s.config.retentionDays, 7, 'empty OBZERVER_RETENTION_DAYS falls back to 7, not 0');
+      assert.equal(s.config.password, '');
+      assert.equal(s.config.publicUrl, null);
+      await s.app.close();
+      process.env.OBZERVER_RETENTION_DAYS = 'abc';
+      const s2 = await createServer({ dbFile: ':memory:', port: 0 });
+      assert.equal(s2.config.retentionDays, 7, 'invalid retention falls back to 7');
+      await s2.app.close();
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+    const locked = await createServer({ dbFile: ':memory:', password: 'pw', port: 0 });
+    const h = await locked.app.inject({ url: '/healthz' });
+    assert.equal(h.statusCode, 200);
+    assert.deepEqual([h.json().ok, h.json().version], [true, '0.3.2']);
     await locked.app.close();
   });
 

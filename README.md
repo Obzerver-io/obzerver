@@ -110,9 +110,37 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
+The server ships as one image (collector, API, dashboard, alerts, MCP), for `linux/amd64` and `linux/arm64`, published to `ghcr.io/<owner>/obzerver` on every release tag.
+
 ```bash
-docker compose up -d   # collector + dashboard on :4319, data in a volume
+docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
+  -e OBZERVER_PASSWORD=change-me \
+  ghcr.io/<owner>/obzerver:0.3
 ```
+
+Or with compose (builds from source, settings via env or a `.env` file):
+
+```bash
+OBZERVER_PASSWORD=change-me docker compose up -d
+```
+
+Your apps keep using the npm SDK and point at the container: `OBZERVER_ENDPOINT=http://<host>:4319`, or `http://obzerver:4319` from containers on the same network.
+
+**Full demo in one command**: Obzerver, the Express shop, the Fastify billing service, Postgres, Redis and a traffic generator:
+
+```bash
+docker compose -f docker-compose.demo.yml up --build
+# open http://localhost:4319
+docker compose -f docker-compose.demo.yml down -v   # remove it again
+```
+
+What the image does:
+- Data is in `/data/obzerver.db` (SQLite). Mount a volume there, or every restart starts empty.
+- **Run exactly one container per volume.** SQLite allows a single writer, so don't scale it to replicas.
+- Runs as the non-root `node` user; `GET /healthz` backs the built-in `HEALTHCHECK` (and works as a Kubernetes probe, without the dashboard password).
+- Stops cleanly on `SIGTERM` (`docker stop`).
+- Image tags: `0.3.2` (exact), `0.3` (latest patch), `latest`.
+- Empty env vars count as unset, so compose's `${VAR:-}` and Kubernetes manifests with blank values get the defaults.
 
 ## SDK reference (`@obzerver/node`)
 
@@ -144,7 +172,7 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | Env | Default | |
 |---|---|---|
 | `PORT` | `4319` | |
-| `OBZERVER_DB` | `./.obzerver/obzerver.db` | SQLite file |
+| `OBZERVER_DB` | `./.obzerver/obzerver.db` (`/data/obzerver.db` in Docker) | SQLite file |
 | `OBZERVER_PASSWORD` | — | Protects the dashboard and API with a session cookie |
 | `OBZERVER_RETENTION_DAYS` | `7` | |
 | `OBZERVER_PUBLIC_URL` | — | Used in alert links |
@@ -202,7 +230,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.3.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.3.2`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

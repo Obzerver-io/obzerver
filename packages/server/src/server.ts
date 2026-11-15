@@ -1,3 +1,4 @@
+import { VERSION } from './version.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import zlib from 'node:zlib';
@@ -56,14 +57,16 @@ interface IssuePatch { title?: string; status?: string; severity?: string; owner
 const badRequest = (msg: string) => Object.assign(new Error(msg), { statusCode: 400 });
 
 export async function createServer(opts: ServerOptions = {}): Promise<ObzerverServer> {
-  const env = process.env;
+  // Empty env vars (common with docker compose `${VAR:-}` and Kubernetes) count as unset.
+  const env: Record<string, string | undefined> = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== ''));
+  const positive = (v: number, fallback: number): number => (Number.isFinite(v) && v > 0 ? v : fallback);
   const config: ServerConfig = {
     port: Number(opts.port ?? env.PORT ?? env.OBZERVER_PORT ?? 4319),
     host: opts.host ?? env.HOST ?? '0.0.0.0',
     dbFile: opts.dbFile ?? env.OBZERVER_DB ?? path.resolve(process.cwd(), '.obzerver/obzerver.db'),
     password: opts.password ?? env.OBZERVER_PASSWORD ?? '',
     openIngest: opts.openIngest ?? env.OBZERVER_OPEN_INGEST === 'true',
-    retentionDays: Number(opts.retentionDays ?? env.OBZERVER_RETENTION_DAYS ?? 7),
+    retentionDays: positive(Number(opts.retentionDays ?? env.OBZERVER_RETENTION_DAYS ?? 7), 7),
     publicUrl: opts.publicUrl ?? env.OBZERVER_PUBLIC_URL ?? null,
     defaultKey: opts.defaultKey ?? env.OBZERVER_DEFAULT_KEY ?? null,
     alertIntervalMs: Number(opts.alertIntervalMs ?? 30000),
@@ -94,6 +97,17 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.addHook('onRequest', async (req, reply) => {
     if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth') || req.url.startsWith('/api/public/') || !config.password) return;
     if (!validSession(req.headers.cookie)) await reply.code(401).send({ error: 'unauthorized' });
+  });
+
+  // Liveness/readiness for Docker, Kubernetes and load balancers. Never needs the dashboard password.
+  const started = Date.now();
+  app.get('/healthz', async (_req, reply) => {
+    try {
+      db.get('SELECT 1');
+      return { ok: true, version: VERSION, uptime: Math.round((Date.now() - started) / 1000) };
+    } catch (e) {
+      return reply.code(503).send({ ok: false, version: VERSION, error: (e as Error).message });
+    }
   });
 
   app.get('/api/auth', async (req) => ({ required: !!config.password, ok: !config.password || validSession(req.headers.cookie) }));

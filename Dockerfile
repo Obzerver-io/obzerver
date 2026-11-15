@@ -1,24 +1,68 @@
-# Obzerver collector + dashboard (v2)
+# Obzerver server: collector, API, alerting, MCP and dashboard in one image.
+#
+#   docker build -t obzerver .
+#   docker run -d -p 4319:4319 -v obzerver-data:/data obzerver
+#
+# Data lives in /data (SQLite). Run exactly one container per volume.
+
+# ---------------------------------------------------------------- build
 FROM node:22-alpine AS build
 WORKDIR /app
-COPY package.json package-lock.json* tsconfig.base.json ./
+
+# Install dependencies first so this layer is cached when only source changes.
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/server/package.json packages/server/
 COPY packages/dashboard/package.json packages/dashboard/
-RUN npm install --workspace @obzerver/node --workspace @obzerver/server --workspace @obzerver/dashboard --include-workspace-root --no-audit --no-fund
-COPY packages packages
-RUN npm run build -w @obzerver/node && npm run build -w @obzerver/server && npm run build -w @obzerver/dashboard \
- && npm prune --omit=dev --workspace @obzerver/server --workspace @obzerver/node
+RUN npm ci --workspace @obzerver/node --workspace @obzerver/server --workspace @obzerver/dashboard \
+      --include-workspace-root --no-audit --no-fund
 
+COPY packages/sdk packages/sdk
+COPY packages/server packages/server
+COPY packages/dashboard packages/dashboard
+RUN npm run build -w @obzerver/node \
+ && npm run build -w @obzerver/server \
+ && npm run build -w @obzerver/dashboard
+
+# Production dependencies only, for the server and the SDK it depends on.
+RUN rm -rf node_modules \
+ && npm ci --omit=dev --workspace @obzerver/server --workspace @obzerver/node --no-audit --no-fund \
+ && rm -rf node_modules/@obzerver \
+ && mkdir -p node_modules/@obzerver \
+ && cp -r packages/sdk node_modules/@obzerver/node \
+ && rm -rf node_modules/@obzerver/node/src node_modules/@obzerver/node/test node_modules/@obzerver/node/node_modules
+
+# ---------------------------------------------------------------- runtime
 FROM node:22-alpine
+
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="Obzerver" \
+      org.opencontainers.image.description="Zero-config observability for Express and Fastify: collector, dashboard, alerts, SLOs, status pages and MCP" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV NODE_ENV=production \
+    PORT=4319 \
+    HOST=0.0.0.0 \
+    OBZERVER_DB=/data/obzerver.db \
+    NODE_OPTIONS=--disable-warning=ExperimentalWarning
+
 WORKDIR /app
-ENV NODE_ENV=production OBZERVER_DB=/data/obzerver.db PORT=4319
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/packages/sdk/package.json ./packages/sdk/package.json
-COPY --from=build /app/packages/sdk/dist ./packages/sdk/dist
-COPY --from=build /app/packages/server/package.json ./packages/server/package.json
-COPY --from=build /app/packages/server/dist ./packages/server/dist
-COPY --from=build /app/packages/server/public ./packages/server/public
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/packages/server/package.json ./package.json
+COPY --from=build --chown=node:node /app/packages/server/dist ./dist
+COPY --from=build --chown=node:node /app/packages/server/public ./public
+
+RUN mkdir -p /data && chown node:node /data
+USER node
 VOLUME /data
 EXPOSE 4319
-CMD ["node", "packages/server/dist/cli.js"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/healthz" || exit 1
+
+# Node is PID 1; the server handles SIGTERM itself and closes the database cleanly.
+ENTRYPOINT ["node", "dist/cli.js"]
+CMD ["start"]
