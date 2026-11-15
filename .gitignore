@@ -5,3 +5,5 @@ dist/
 *.db-wal
 *.db-shm
 *.tsbuildinfo
+dump.rdb
+*.tgz

@@ -159,7 +159,19 @@ CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--po
 
 Create a page under **Respond → Status pages**, add components (an app, optionally narrowed to a route or job, with an optional latency limit) and publish it. The public page is served at `https://<your-obzerver>/status/<slug>` and as JSON at `/api/public/status/<slug>` (CORS-enabled, no password even if `OBZERVER_PASSWORD` is set). A component is *degraded*, *partial outage* or *major outage* based on the lower bound of a 95% confidence interval on its failure rate over the last 10 minutes, so a handful of errors on low traffic doesn't flip it to an outage.
 
-### MCP
+### Publishing to npm
+
+Both `@obzerver/node` (the SDK) and `@obzerver/server` (collector + dashboard) are publishable. The `@obzerver` scope needs an npm organization named `obzerver` (free for public packages); otherwise rename the packages first.
+
+```bash
+npm login
+npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
+npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
+```
+
+Publish the SDK first: the server depends on `@obzerver/node@^0.3.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+
+## MCP
 
 Copy the config from **Setup & settings**, or:
 

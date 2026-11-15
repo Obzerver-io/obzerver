@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.3.1
+
+**Versioning switches to 0.x, and the packages are ready to publish to npm.** No functional changes from v3.0.0.
+
+### Changed
+- All packages are now `0.3.1` (`@obzerver/node`, `@obzerver/server`, `@obzerver/dashboard`); examples and the server depend on `@obzerver/node@^0.3.1`. Note: with 0.x versions, `^0.3.1` accepts `0.3.x` only, so every 0.x minor release can carry breaking changes.
+
+### Added
+- `@obzerver/node`: its own README (setup, options, auto-captured data, requirements), a LICENSE file, `publishConfig.access: public`, and a `prepublishOnly` script that builds and tests before publishing.
+- `@obzerver/server`: LICENSE, `publishConfig.access: public`, and a `prepublishOnly` that rebuilds the dashboard into `public/`, builds and tests.
+- Root `LICENSE` (MIT) and a "Publishing to npm" section in the README.
+
+### Removed
+- A stray Redis `dump.rdb` that was committed in v3.0.0; `dump.rdb` and `*.tgz` are now git-ignored.
+
 ## v3.0.0
 
 **Background jobs are automatic, and Obzerver now covers the "respond" side: email alerts, SLOs with burn-rate alerts, and public status pages.**
