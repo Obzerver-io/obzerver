@@ -20,7 +20,7 @@ export interface HttpOptions {
   capture?: false | CaptureOptions;
 }
 
-export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console';
+export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron';
 
 export interface ObzerverOptions {
   /** Ingest key from the dashboard. Default: OBZERVER_KEY */

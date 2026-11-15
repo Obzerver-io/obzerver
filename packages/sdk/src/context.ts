@@ -65,6 +65,8 @@ export class Trace {
   userId: string | null = null;
   readonly sampled: boolean;
   finished = false;
+  /** Created by an auto-instrumentation (BullMQ, cron) rather than a manual job() wrapper. */
+  autoJob = false;
   readonly root: Span;
   // HTTP-only fields, filled by the server/framework instrumentation.
   method = '';

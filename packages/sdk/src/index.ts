@@ -37,7 +37,7 @@ export interface Obzerver {
   currentTraceId(): string | null;
   job<A extends unknown[], R>(name: string, fn: (...args: A) => R, opts?: JobOptions<A>): (...args: A) => R;
   cron<A extends unknown[], R>(name: string, fn: (...args: A) => R): (...args: A) => R;
-  /** new Worker('emails', obzerver.bullmq(processor)) */
+  /** Manual BullMQ wrapper. Not needed with BullMQ 3+, whose workers are instrumented automatically. */
   bullmq<J extends BullJobLike, R>(processor: (job: J, ...rest: any[]) => R, opts?: { name?: string; queue?: string }): (job: J, ...rest: any[]) => R;
   metrics: {
     counter(name: string, labels?: Record<string, string>): Counter;

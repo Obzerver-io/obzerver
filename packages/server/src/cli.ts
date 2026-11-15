@@ -7,7 +7,7 @@ process.emitWarning = ((w: string | Error, ...rest: unknown[]) => {
 }) as typeof process.emitWarning;
 
 const { createServer } = await import('./server.js');
-const { generate } = await import('./seed.js');
+const { generate, seedConfig } = await import('./seed.js');
 const { VERSION } = await import('./version.js');
 
 const args = process.argv.slice(2);
@@ -52,6 +52,7 @@ async function seed(): Promise<void> {
   const t = Date.now();
   const r = await generate(srv.ingest, { hours, rpm, onProgress: () => process.stdout.write('.') });
   process.stdout.write(` done: ${r.requests} requests in ${((Date.now() - t) / 1000).toFixed(1)}s\n`);
+  seedConfig(srv.db);
   await srv.alerts.evaluate();
 }
 

@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, RefreshCw, X, Search } from 'lucide-react';
+import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, RefreshCw, X, Search, Target, Radio } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { time } from '../lib/format';
 import { useEffect, useState } from 'react';
@@ -26,6 +26,8 @@ const NAV = [
   ] },
   { title: 'Respond', items: [
     { to: '/alerts', label: 'Alerts', Icon: Bell, badge: 'alerts' },
+    { to: '/slos', label: 'SLOs', Icon: Target },
+    { to: '/status-pages', label: 'Status pages', Icon: Radio },
     { to: '/issues', label: 'Issues', Icon: ClipboardList, badge: 'issues' },
   ] },
 ];

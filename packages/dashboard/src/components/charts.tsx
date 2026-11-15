@@ -48,9 +48,10 @@ export function Legend({ series }: { series: SeriesDef[] }) {
  * Time series with crosshair tooltip. Drag across the plot to zoom the global
  * time window to the selection.
  */
-export function TimeChart({ data, series, height = 180, fmt = (v: number) => String(v), yFmt, zoom = true, markers, onPointClick }: {
+export function TimeChart({ data, series, height = 180, fmt = (v: number) => String(v), yFmt, zoom = true, markers, onPointClick, refLines, yDomain }: {
   data: any[]; series: SeriesDef[]; height?: number; fmt?: (v: number, key?: string) => string; yFmt?: (v: number) => string; zoom?: boolean;
   markers?: { t: number; label: string; color?: string }[]; onPointClick?: (t: number) => void;
+  refLines?: { y: number; label: string; color?: string }[]; yDomain?: [number | 'auto' | 'dataMin', number | 'auto' | 'dataMax'];
 }) {
   const win = useWin();
   const [sel, setSel] = useState<{ a?: number; b?: number }>({});
@@ -69,13 +70,14 @@ export function TimeChart({ data, series, height = 180, fmt = (v: number) => Str
           }}>
           <CartesianGrid vertical={false} />
           <XAxis dataKey="t" type={hasBars ? 'category' : 'number'} domain={['dataMin', 'dataMax']} scale={hasBars ? 'auto' : 'time'} tickFormatter={(t) => axisTime(t, span)} tickLine={false} axisLine={{ stroke: '#2a2a35' }} minTickGap={40} />
-          <YAxis tickFormatter={yFmt || ((v) => fmt(v))} tickLine={false} axisLine={false} width={60} allowDecimals />
+          <YAxis tickFormatter={yFmt || ((v) => fmt(v))} tickLine={false} axisLine={false} width={60} allowDecimals domain={yDomain} />
           <Tooltip content={<TipBox fmt={fmt} series={series} />} cursor={{ stroke: '#55556a', strokeWidth: 1, fill: 'rgba(255,255,255,.03)' }} isAnimationActive={false} />
           {series.map((s) => {
             if (s.type === 'bar') return <Bar key={s.key} dataKey={s.key} stackId={s.stack} fill={s.color} isAnimationActive={false} maxBarSize={14} radius={s.stack ? 0 : [3, 3, 0, 0]} stroke="var(--color-panel)" strokeWidth={s.stack ? 1 : 0} />;
             if (s.type === 'line' || !s.type) return <Line key={s.key} dataKey={s.key} stroke={s.color} strokeWidth={2} strokeDasharray={s.dashed ? '4 3' : undefined} dot={false} activeDot={{ r: 4, stroke: 'var(--color-panel)', strokeWidth: 2 }} isAnimationActive={false} connectNulls />;
             return <Area key={s.key} dataKey={s.key} stackId={s.stack} stroke={s.color} strokeWidth={2} fill={s.color} fillOpacity={0.14} dot={false} activeDot={{ r: 4, stroke: 'var(--color-panel)', strokeWidth: 2 }} isAnimationActive={false} connectNulls />;
           })}
+          {refLines?.map((r) => <ReferenceLine key={`y${r.y}${r.label}`} y={r.y} stroke={r.color || '#82829a'} strokeDasharray="4 4" label={{ value: r.label, position: 'insideBottomRight', fill: r.color || '#82829a', fontSize: 10 }} />)}
           {markers?.map((m) => <ReferenceLine key={`${m.t}${m.label}`} x={m.t} stroke={m.color || '#ff6b9d'} strokeDasharray="3 3" label={{ value: m.label, position: 'insideTopLeft', fill: m.color || '#ff6b9d', fontSize: 10 }} />)}
           {sel.a && sel.b && <ReferenceArea x1={sel.a} x2={sel.b} fill="#ff3d7f" fillOpacity={0.12} stroke="#ff3d7f" strokeOpacity={0.4} />}
         </ComposedChart>

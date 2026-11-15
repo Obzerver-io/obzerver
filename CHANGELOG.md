@@ -2,6 +2,34 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v3.0.0
+
+**Background jobs are automatic, and Obzerver now covers the "respond" side: email alerts, SLOs with burn-rate alerts, and public status pages.**
+
+### Added
+- **Automatic job instrumentation** (SDK). No wrappers needed:
+  - **BullMQ**: every `Worker` run becomes a job named after the job (`queue.add('send-receipt', …)`), with queue, queue wait (`processedOn - timestamp`) and attempt number. Retries show as attempt 2, 3, ….
+  - **node-cron**: each `cron.schedule()` / `createTask()` tick is a job, named from `options.name`, the function name, or the expression.
+  - **cron** (kelektiv): each `CronJob` tick is a job, named from the job's `name` or callback.
+  - ESM `import`s of these packages are routed to the patched CommonJS copy with `module.registerHooks`.
+  - New `instrument` toggles: `bullmq`, `nodeCron`, `cron`.
+  - The manual `bullmq()` / `job()` wrappers still work. If they run inside an automatic job, no duplicate trace is created.
+- **Email alerts** (server): a new `email` channel on alert rules (`to: 'a@x.io, b@x.io'`), sent through any SMTP server (nodemailer). Configure with `OBZERVER_SMTP_URL` / `OBZERVER_MAIL_FROM` or in **Setup & settings** (password masked, test email button). Messages are HTML plus plain text, with `[FIRING]` / `[RESOLVED]` / `[TEST]` subjects.
+- **SLOs** (`/slos`): availability or latency objectives on an app, route or job over 1–90 days. Each shows SLI, error budget remaining, burn-down chart, SLI vs target, and burn rates over 5m/30m/1h/6h/1d. A state of *healthy / at risk / burning / exhausted* is computed, with a warning when the window is only partly covered by retained data.
+  - Each SLO gets two managed **burn-rate alert rules**: fast (14.4× over 1h and 5m) and slow (6× over 6h and 30m). Both windows must exceed the threshold before a rule fires. They use the SLO's notification channels and are removed with it.
+- **Public status pages** (`/status-pages` in the dashboard, `/status/<slug>` public HTML, `/api/public/status/<slug>` JSON):
+  - Components map to an app, optionally a route or job, with an optional latency limit. Status comes from the last 10 minutes of traffic using a Wilson lower bound on the failure rate.
+  - 90-day uptime bars per component.
+  - Incidents with impact (minor/major/critical), status updates (investigating → identified → monitoring → resolved) and affected components. An incident's impact overrides the component status while it is open.
+  - **Auto incidents** (optional per page): opened when a component reaches partial or major outage, escalated, and resolved when it recovers. Checked every 60 seconds.
+  - Public views never include internal service or route names, are exempt from the dashboard password, and return 404 until published.
+- **MCP**: `list_slos` and `get_status_pages` tools (24 total).
+- **Demo seed** creates four SLOs and an "Acme Shop Status" page with an open incident.
+
+### Changed
+- `examples/express-shop` uses a real BullMQ queue and `node-cron` with no Obzerver code, plus one `job()` for a plain interval.
+- Alerts list shows SLO burn rules with an **Edit SLO** link instead of edit/delete.
+
 ## v2.0.0
 
 **Project renamed from Tracebeam to Obzerver.** The rename covers packages (`@obzerver/node`, `@obzerver/server`), the CLI (`obzerver`), environment variables (`OBZERVER_*`, previously `TRACEBEAM_*`), the ingest header (`x-obzerver-key`), key prefixes (`obz_live_…`, `obz_mcp_…`) and the dashboard branding. Existing keys keep working because keys are stored values, not checked by prefix. Dashboard sessions are reset because the cookie name changed.

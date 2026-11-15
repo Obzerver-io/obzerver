@@ -101,6 +101,25 @@ CREATE TABLE IF NOT EXISTS alert_events (
 );
 CREATE INDEX IF NOT EXISTS alert_events_ts ON alert_events(ts);
 
+CREATE TABLE IF NOT EXISTS slos (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT, kind TEXT NOT NULL DEFAULT 'http',
+  service TEXT, operation TEXT, target REAL NOT NULL, latency_ms REAL, window_days INTEGER NOT NULL DEFAULT 7,
+  channels TEXT NOT NULL DEFAULT '[{"type":"inapp"}]', created INTEGER, updated INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS status_pages (
+  id INTEGER PRIMARY KEY, slug TEXT UNIQUE NOT NULL, title TEXT NOT NULL, description TEXT,
+  components TEXT NOT NULL DEFAULT '[]', auto_incidents INTEGER DEFAULT 1, published INTEGER DEFAULT 1,
+  created INTEGER, updated INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS incidents (
+  id INTEGER PRIMARY KEY, page_id INTEGER NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'investigating',
+  impact TEXT NOT NULL DEFAULT 'minor', components TEXT NOT NULL DEFAULT '[]', auto INTEGER DEFAULT 0,
+  created INTEGER, updated INTEGER, resolved_at INTEGER, updates TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS incidents_page ON incidents(page_id, created);
+
 CREATE TABLE IF NOT EXISTS issues (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'open', severity TEXT DEFAULT 'medium',
   owner TEXT, due INTEGER, description TEXT, source_type TEXT, source_ref TEXT, service TEXT,

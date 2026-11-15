@@ -12,6 +12,9 @@ import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
 import { issueRow, verifyFix, runVerification, MEASURABLE, type TimelineEntry } from './issues.js';
 import * as Q from './queries.js';
+import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
+import { toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
+import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -89,7 +92,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   };
 
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth') || !config.password) return;
+    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth') || req.url.startsWith('/api/public/') || !config.password) return;
     if (!validSession(req.headers.cookie)) await reply.code(401).send({ error: 'unauthorized' });
   });
 
@@ -270,6 +273,80 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.delete<IdParam>('/api/issues/:id', async (req) => { db.run('DELETE FROM issues WHERE id = ?', Number(req.params.id)); return { ok: true }; });
   app.get<IdParam & { Querystring: { version?: string } }>('/api/issues/:id/verify', async (req) => verifyFix(db, req.params.id, req.query.version));
 
+  // ---------------------------------------------------------------- SLOs
+  app.get('/api/slos', async () => listSlos(db));
+  app.get<IdParam>('/api/slos/:id', async (req, reply) => {
+    const r = db.get('SELECT * FROM slos WHERE id = ?', Number(req.params.id));
+    if (!r) return notFound(reply);
+    const slo = toSlo(r);
+    const rules = burnRulesFor(db, slo.id).map(ruleRow);
+    const ids = rules.map((x) => x.id as number);
+    const events = ids.length ? db.all(`SELECT e.*, r.name rule FROM alert_events e LEFT JOIN alert_rules r ON r.id = e.rule_id WHERE e.rule_id IN (${ids.map(() => '?').join(',')}) ORDER BY e.ts DESC LIMIT 50`, ...ids) : [];
+    return { ...sloStatus(db, slo, Date.now(), rules.some((x) => x.state === 'firing')), history: sloHistory(db, slo), rules, events, retentionDays: config.retentionDays };
+  });
+  app.post<{ Body: SloInput }>('/api/slos', async (req, reply) => {
+    const err = validateSlo(req.body || {});
+    return err ? reply.code(400).send({ error: err }) : { id: saveSlo(db, req.body) };
+  });
+  app.put<IdParam & { Body: SloInput }>('/api/slos/:id', async (req, reply) => {
+    if (!db.get('SELECT id FROM slos WHERE id = ?', Number(req.params.id))) return notFound(reply);
+    const err = validateSlo(req.body || {});
+    return err ? reply.code(400).send({ error: err }) : { id: saveSlo(db, req.body, Number(req.params.id)) };
+  });
+  app.delete<IdParam>('/api/slos/:id', async (req) => { deleteSlo(db, Number(req.params.id)); return { ok: true }; });
+
+  // ---------------------------------------------------------------- status pages
+  const summary = (row: Row) => {
+    const v = pageView(db, toPage(row));
+    return { ...v.page, overall: v.overall, activeIncidents: v.active.length, components: v.components.map(({ days: _d, ...c }) => c) };
+  };
+  app.get('/api/status-pages', async () => db.all('SELECT * FROM status_pages ORDER BY title').map(summary));
+  app.get<IdParam>('/api/status-pages/:id', async (req, reply) => {
+    const r = db.get('SELECT * FROM status_pages WHERE id = ?', Number(req.params.id));
+    if (!r) return notFound(reply);
+    const v = pageView(db, toPage(r));
+    const incidents = db.all('SELECT * FROM incidents WHERE page_id = ? ORDER BY created DESC LIMIT 100', r.id).map(toIncident);
+    return { ...v, incidents, publicUrl: `${config.publicUrl || ''}/status/${v.page.slug}` };
+  });
+  app.post<{ Body: PageInput }>('/api/status-pages', async (req, reply) => {
+    const err = validatePage(db, req.body || {});
+    return err ? reply.code(400).send({ error: err }) : { id: savePage(db, req.body) };
+  });
+  app.put<IdParam & { Body: PageInput }>('/api/status-pages/:id', async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!db.get('SELECT id FROM status_pages WHERE id = ?', id)) return notFound(reply);
+    const err = validatePage(db, req.body || {}, id);
+    return err ? reply.code(400).send({ error: err }) : { id: savePage(db, req.body, id) };
+  });
+  app.delete<IdParam>('/api/status-pages/:id', async (req) => { deletePage(db, Number(req.params.id)); return { ok: true }; });
+  type IncidentBody = { title?: string; impact?: Impact; status?: IncidentStatus; components?: string[]; message?: string };
+  app.post<IdParam & { Body: IncidentBody }>('/api/status-pages/:id/incidents', async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!db.get('SELECT id FROM status_pages WHERE id = ?', id)) return notFound(reply);
+    if (!req.body?.title?.trim()) return reply.code(400).send({ error: 'title is required' });
+    return { id: createIncident(db, id, { ...req.body, title: req.body.title }) };
+  });
+  app.patch<IdParam & { Body: IncidentBody }>('/api/incidents/:id', async (req, reply) => (updateIncident(db, Number(req.params.id), req.body || {}) ? { ok: true } : notFound(reply)));
+  app.delete<IdParam>('/api/incidents/:id', async (req) => { db.run('DELETE FROM incidents WHERE id = ?', Number(req.params.id)); return { ok: true }; });
+
+  // Public, unauthenticated: only published pages, only names and states.
+  const publicPage = (slug: string) => {
+    const r = db.get('SELECT * FROM status_pages WHERE slug = ? AND published = 1', slug);
+    return r ? publicView(pageView(db, toPage(r))) : null;
+  };
+  app.get<{ Params: { slug: string } }>('/api/public/status/:slug', async (req, reply) => {
+    const v = publicPage(req.params.slug);
+    if (!v) return notFound(reply);
+    reply.header('access-control-allow-origin', '*').header('cache-control', 'public, max-age=30');
+    return v;
+  });
+  app.get<{ Params: { slug: string } }>('/status/:slug', async (req, reply) => {
+    const v = publicPage(req.params.slug);
+    reply.header('cache-control', 'public, max-age=30');
+    if (!v) return reply.code(404).type('text/html').send('<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:sans-serif;padding:40px">Status page not found.</p>');
+    return reply.type('text/html; charset=utf-8').send(renderStatusHtml(v));
+  });
+
   // ---------------------------------------------------------------- settings
   app.get('/api/settings', async (req) => {
     const origin = config.publicUrl || `${req.protocol}://${req.headers.host}`;
@@ -278,6 +355,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       keys: db.all('SELECT id, name, key, created, last_used, revoked FROM keys ORDER BY id'),
       mcp: { url: `${origin}/mcp`, token: getSetting(db, 'mcp_token'), tools: MCP_TOOL_NAMES },
       retentionDays: config.retentionDays,
+      email: (() => { const m = mailConfig(db); return { configured: !!m.url, source: m.source, smtp: maskSmtpUrl(m.url), from: m.from }; })(),
       passwordProtected: !!config.password,
       openIngest: config.openIngest,
     };
@@ -287,6 +365,26 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return { id: db.run('INSERT INTO keys(name, key, created) VALUES(?, ?, ?)', String(req.body?.name || 'key'), key, Date.now()).lastId, key };
   });
   app.delete<IdParam>('/api/keys/:id', async (req) => { db.run('UPDATE keys SET revoked = 1 WHERE id = ?', Number(req.params.id)); keyCache.clear(); return { ok: true }; });
+  app.put<{ Body: { smtpUrl?: string; from?: string } }>('/api/settings/email', async (req, reply) => {
+    if (mailConfig(db).source === 'env') return reply.code(409).send({ error: 'Email is configured with OBZERVER_SMTP_URL; change it there' });
+    const url = String(req.body?.smtpUrl || '').trim();
+    if (url && !/^smtps?:\/\//.test(url)) return reply.code(400).send({ error: 'SMTP URL must start with smtp:// or smtps://' });
+    // An unchanged masked URL means "keep the stored one".
+    if (!url.includes('••••')) setSetting(db, 'smtp_url', url);
+    setSetting(db, 'mail_from', String(req.body?.from || '').trim());
+    resetMailTransports();
+    return { ok: true };
+  });
+  app.post<{ Body: { to?: string } }>('/api/settings/email/test', async (req, reply) => {
+    const to = parseRecipients(req.body?.to);
+    if (!to.length) return reply.code(400).send({ error: 'Enter at least one valid email address' });
+    try {
+      const r = await sendMail(db, { to, ...alertEmail({ ruleName: 'Test email', state: 'test', message: 'Email delivery from Obzerver works.', link: config.publicUrl, ts: Date.now() }) });
+      return { ok: true, messageId: r.messageId };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
   app.post('/api/settings/mcp-token', async () => { const token = randomKey('obz_mcp'); setSetting(db, 'mcp_token', token); return { token }; });
 
   // ---------------------------------------------------------------- dashboard
@@ -297,7 +395,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       setHeaders: (res, file) => { res.setHeader('cache-control', file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache'); },
     });
     app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/') || req.url.startsWith('/v1/') || req.url.startsWith('/assets/') || req.method !== 'GET') return reply.code(404).send({ error: 'not found' });
+      if (req.url.startsWith('/api/') || req.url.startsWith('/v1/') || req.url.startsWith('/assets/') || req.url.startsWith('/status/') || req.method !== 'GET') return reply.code(404).send({ error: 'not found' });
       reply.header('cache-control', 'no-cache');
       return reply.sendFile('index.html');
     });
@@ -320,6 +418,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, () => alerts.evaluate(), 'alerts');
       every(60000, () => runVerification(db), 'verify');
+      every(60000, () => runAutoIncidents(db, Date.now(), log), 'status');
       every(3600e3, () => retention(db, config.retentionDays), 'retention');
       return app;
     },

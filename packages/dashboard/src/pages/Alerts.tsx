@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Bell, Plus, Pencil, Trash2, Send, Play } from 'lucide-react';
 import { api, useApi } from '../lib/api';
-import { useWin } from '../lib/ctx';
+import { useWin, useLinkQS } from '../lib/ctx';
 import { ago, time, num } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Modal, Field } from '../components/ui';
 
-type Rule = { id?: number; name: string; type: string; params: any; channels: any[]; enabled: boolean; create_issue: boolean; state?: string; last_value?: number; last_eval?: number; last_change?: number; builtin?: number };
+type Channel = { type: string; url?: string; to?: string };
+type Rule = { id?: number; name: string; type: string; params: any; channels: Channel[]; enabled: boolean; create_issue: boolean; state?: string; last_value?: number; last_eval?: number; last_change?: number; builtin?: number };
 
 const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'text' | 'select' | 'levels'; options?: string[]; hint?: string }[]> = {
   error_rate: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (%) / anomaly floor', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
@@ -28,6 +29,7 @@ const SCOPED = new Set(['error_rate', 'p95_latency', 'avg_latency', 'throughput'
 
 export default function Alerts() {
   const win = useWin();
+  const link = useLinkQS();
   const [sp] = useSearchParams();
   const rules = useApi<{ types: Record<string, any>; rules: Rule[] }>('/api/alerts', [win.tick]);
   const events = useApi<any[]>(`/api/alerts/events${sp.get('rule') ? `?rule=${sp.get('rule')}` : ''}`, [win.tick]);
@@ -56,8 +58,12 @@ export default function Alerts() {
             { key: 'a', label: '', render: (r) => (
               <div className="flex justify-end gap-1">
                 <button className="btn btn-ghost h-7 px-2" title="Send test notification" onClick={async () => { const res = await api<any>(`/api/alerts/${r.id}/test`, { method: 'POST' }); alertResult(res.deliveries); }}><Send size={13} /></button>
-                <button className="btn btn-ghost h-7 px-2" title="Edit" onClick={() => setEdit(r)}><Pencil size={13} /></button>
-                <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (confirmDelete(r.name)) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); reload(); } }}><Trash2 size={13} /></button>
+                {r.type === 'slo_burn' ? (
+                  <Link className="btn btn-ghost h-7 px-2 text-[11.5px]" to={link(`/slos?id=${r.params.sloId}`)} title="Managed by its SLO">Edit SLO</Link>
+                ) : (<>
+                  <button className="btn btn-ghost h-7 px-2" title="Edit" onClick={() => setEdit(r)}><Pencil size={13} /></button>
+                  <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (confirmDelete(r.name)) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); reload(); } }}><Trash2 size={13} /></button>
+                </>)}
               </div>
             ) },
           ]} />
@@ -79,6 +85,19 @@ export default function Alerts() {
   );
 }
 
+/** Recipients field that warns when SMTP is not configured yet. */
+export function EmailField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { data } = useApi<{ email: { configured: boolean } }>('/api/settings');
+  const link = useLinkQS();
+  return (
+    <Field label="Email to" hint={data && !data.email.configured
+      ? <span>Email is not configured yet. <Link className="link" to={link('/settings')}>Set up SMTP in Settings</Link> first.</span>
+      : 'Comma-separated addresses'}>
+      <input className="input" placeholder="oncall@company.com, ops@company.com" value={value} onChange={(e) => onChange(e.target.value)} />
+    </Field>
+  );
+}
+
 function alertResult(d: any[]) {
   const msg = d.length ? d.map((x) => `${x.type}: ${x.ok ? 'delivered' : `failed ${x.error || x.status || ''}`}`).join('\n') : 'No external channels configured (in-app only).';
   window.alert(msg);
@@ -92,6 +111,11 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
   const setP = (k: string, v: any) => setR({ ...r, params: { ...r.params, [k]: v } });
   const webhook = r.channels.find((c) => c.type === 'webhook')?.url || '';
   const slack = r.channels.find((c) => c.type === 'slack')?.url || '';
+  const emailTo = r.channels.find((c) => c.type === 'email')?.to || '';
+  const setEmail = (to: string) => {
+    const rest = r.channels.filter((c) => c.type !== 'email');
+    setR({ ...r, channels: to.trim() ? [...rest, { type: 'email', to }] : rest });
+  };
   const setChannel = (type: string, url: string) => {
     const rest = r.channels.filter((c) => c.type !== type);
     setR({ ...r, channels: url ? [...rest, { type, url }] : rest });
@@ -110,7 +134,7 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
         <Field label="Name"><input className="input" value={r.name} placeholder={types[r.type]?.label} onChange={(e) => setR({ ...r, name: e.target.value })} /></Field>
         <Field label="Type">
           <select className="select" value={r.type} onChange={(e) => setR({ ...r, type: e.target.value, params: { windowMin: 10 } })}>
-            {Object.entries(types).map(([k, t]: any) => <option key={k} value={k}>{t.family} — {t.label}</option>)}
+            {Object.entries(types).filter(([k]) => k !== 'slo_burn').map(([k, t]: any) => <option key={k} value={k}>{t.family} — {t.label}</option>)}
           </select>
         </Field>
         {SCOPED.has(r.type) && (<>
@@ -139,6 +163,7 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
         <div className="col-span-2 text-[12px] font-semibold">Notify</div>
         <Field label="Slack incoming webhook URL"><input className="input" placeholder="https://hooks.slack.com/services/…" value={slack} onChange={(e) => setChannel('slack', e.target.value)} /></Field>
         <Field label="Generic webhook URL" hint="POSTs JSON { rule, state, value, message, link }"><input className="input" placeholder="https://…" value={webhook} onChange={(e) => setChannel('webhook', e.target.value)} /></Field>
+        <div className="col-span-2"><EmailField value={emailTo} onChange={(v) => setEmail(v)} /></div>
         <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={r.create_issue} onChange={(e) => setR({ ...r, create_issue: e.target.checked })} />Open an issue when it fires</label>
         <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={r.enabled} onChange={(e) => setR({ ...r, enabled: e.target.checked })} />Enabled</label>
         <div className="col-span-2 flex items-center gap-2 text-[12.5px] flex-wrap">

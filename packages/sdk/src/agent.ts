@@ -13,6 +13,8 @@ import { instrumentExpress } from './instrument/express';
 import { instrumentFastify } from './instrument/fastify';
 import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
 import { patchConsole } from './instrument/console';
+import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { RuntimeSampler, Metrics } from './runtime';
 import type { AgentHooks } from './agent-types';
 import type { CaptureData, QueueKind, WireError, WireSpan } from './protocol';
@@ -21,7 +23,12 @@ import type { IgnoreRule, ResolvedOptions, ObzerverOptions } from './options';
 export const SDK_VERSION: string = (JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')) as { version: string }).version;
 
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
-const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis'] as const;
+const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron'] as const;
+/** Packages that ship separate ESM builds: ESM imports are routed to the patched CommonJS copy. */
+// Packages whose ESM imports are routed through the resolve hook so they get patched
+// (dual packages would otherwise load an unpatched ESM copy, and CJS-only ones can
+// bypass Module._load when imported from ESM).
+const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron']);
 type ModuleName = typeof MODULE_NAMES[number];
 
 interface PackageJson { name?: string; version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
@@ -75,7 +82,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       getUserId: options.http?.getUserId ?? null,
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, ...(options.instrument || {}) },
   };
 }
 
@@ -97,6 +104,12 @@ interface EmitFields {
 }
 
 export interface JobMeta { name?: string; queue?: string; attempt?: number; queueWait?: number | null }
+
+type ResolveHook = (
+  specifier: string,
+  context: { conditions?: string[]; parentURL?: string },
+  nextResolve: (specifier: string, context: { conditions?: string[]; parentURL?: string }) => unknown,
+) => unknown;
 export interface JobOptions<A extends unknown[]> { queue?: string; meta?: (...args: A) => JobMeta | undefined }
 
 export class Agent implements AgentHooks {
@@ -154,6 +167,9 @@ export class Agent implements AgentHooks {
       else if (name === 'pg' && ins.pg && patchPg(exportsObj)) this.frameworks.add('pg');
       else if (name === 'mysql2' && ins.mysql2 && patchMysql2(exportsObj)) this.frameworks.add('mysql2');
       else if (name === 'ioredis' && ins.ioredis && patchIoredis(exportsObj)) this.frameworks.add('ioredis');
+      else if (name === 'bullmq' && ins.bullmq && patchBullmq(exportsObj, this)) this.frameworks.add('bullmq');
+      else if (name === 'node-cron' && ins.nodeCron && patchNodeCron(exportsObj, this)) this.frameworks.add('node-cron');
+      else if (name === 'cron' && ins.cron && patchCron(exportsObj, this)) this.frameworks.add('cron');
       this.patched.add(exportsObj);
     } catch (e) { this.debug(`failed to instrument ${name}`, e); }
     return exportsObj;
@@ -170,6 +186,7 @@ export class Agent implements AgentHooks {
         if (require.cache[resolved] || declared.has(n)) this.applyPatch(n, require(resolved));
       } catch { /* not installed */ }
     }
+    this.routeEsmImports();
     // Anything required later (nested node_modules, lazy requires).
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const Module = require('node:module') as { _load: ((request: string, ...rest: unknown[]) => unknown) & { __obzerver?: boolean } };
@@ -191,6 +208,40 @@ export class Agent implements AgentHooks {
         if (f) instrumentFastify(this, f);
       });
     }
+  }
+
+  /**
+   * bullmq and node-cron ship separate ESM builds, so an ESM `import` would load an
+   * unpatched copy. With module.registerHooks (Node 22.15+) those imports resolve to
+   * the CommonJS build instead, which is the copy the SDK has patched.
+   */
+  private routeEsmImports(): void {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('node:module') as { registerHooks?: (hooks: { resolve: ResolveHook }) => unknown; createRequire: (p: string) => NodeJS.Require };
+    if (typeof mod.registerHooks !== 'function') return;
+    const wanted = [...DUAL_PACKAGES].filter((n) => this.isEnabled(n as ModuleName));
+    if (!wanted.length) return;
+    try {
+      mod.registerHooks({
+        resolve: (specifier, context, nextResolve) => {
+          if (wanted.includes(specifier) && context.conditions?.includes('import')) {
+            try {
+              const from = context.parentURL?.startsWith('file:') ? fileURLToPath(context.parentURL) : path.join(this.cwd, 'index.js');
+              const resolved = mod.createRequire(from).resolve(specifier);
+              // Patch now if this copy was not loaded yet (e.g. a nested node_modules).
+              this.applyPatch(specifier as ModuleName, require(resolved));
+              return { url: pathToFileURL(resolved).href, format: 'commonjs', shortCircuit: true };
+            } catch { /* fall through to the default resolution */ }
+          }
+          return nextResolve(specifier, context);
+        },
+      });
+    } catch (e) { this.debug('registerHooks failed', e); }
+  }
+
+  private isEnabled(name: ModuleName): boolean {
+    const ins = this.options.instrument;
+    return name === 'node-cron' ? ins.nodeCron : (ins as Record<string, boolean>)[name] ?? false;
   }
 
   // ---------------------------------------------------------------- http
@@ -367,31 +418,40 @@ export class Agent implements AgentHooks {
   }
 
   // ---------------------------------------------------------------- jobs
+  /** Run one invocation of fn as its own job trace (used by job() and the BullMQ/cron instrumentations). */
+  runJob<R>(name: string, fn: () => R, meta: JobMeta, auto = false): R {
+    if (!this.transport) return fn();
+    // A manual job()/bullmq() wrapper running directly inside an auto-instrumented job: reuse that trace.
+    const cur = als.getStore();
+    if (!auto && cur && cur.trace.kind === 'job' && cur.trace.autoJob && cur.span === cur.trace.root && !cur.trace.finished) return fn();
+    const trace = new Trace({ kind: 'job', name: meta.name || name, sampled: Math.random() < this.options.tracesSampleRate });
+    trace.autoJob = auto;
+    const finish = (err?: unknown): void => {
+      if (trace.finished) return;
+      trace.finished = true;
+      for (const end of trace.openSpans) end();
+      if (err) trace.root.fail(err);
+      trace.root.finish();
+      const errorEvents = err ? [this.makeErrorEvent(err, trace, { unhandled: true, route: trace.name })] : [];
+      this.emitTrace(trace, {
+        route: trace.name, status: err ? 500 : 200, failed: !!err, errorEvents, failMessage: err ? String((err as Error).message ?? err) : null,
+        queue: meta.queue || 'default', queueWait: meta.queueWait ?? null, attempt: meta.attempt ?? 1, slow: false,
+      });
+    };
+    return als.run({ trace, span: trace.root }, () => {
+      let out: R;
+      try { out = fn(); } catch (e) { finish(e); throw e; }
+      if (isThenable(out)) return Promise.resolve(out).then((v) => { finish(); return v; }, (e: unknown) => { finish(e); throw e; }) as R;
+      finish();
+      return out;
+    });
+  }
+
   job<A extends unknown[], R>(name: string, fn: (...args: A) => R, opts: JobOptions<A> = {}): (...args: A) => R {
     const agent = this;
     return function obzerverJob(this: unknown, ...args: A): R {
-      if (!agent.transport) return fn.apply(this, args);
       const meta = opts.meta?.(...args) || {};
-      const trace = new Trace({ kind: 'job', name: meta.name || name, sampled: Math.random() < agent.options.tracesSampleRate });
-      const finish = (err?: unknown): void => {
-        if (trace.finished) return;
-        trace.finished = true;
-        for (const end of trace.openSpans) end();
-        if (err) trace.root.fail(err);
-        trace.root.finish();
-        const errorEvents = err ? [agent.makeErrorEvent(err, trace, { unhandled: true, route: trace.name })] : [];
-        agent.emitTrace(trace, {
-          route: trace.name, status: err ? 500 : 200, failed: !!err, errorEvents, failMessage: err ? String((err as Error).message ?? err) : null,
-          queue: meta.queue || opts.queue || 'default', queueWait: meta.queueWait ?? null, attempt: meta.attempt ?? 1, slow: false,
-        });
-      };
-      return als.run({ trace, span: trace.root }, () => {
-        let out: R;
-        try { out = fn.apply(this, args); } catch (e) { finish(e); throw e; }
-        if (isThenable(out)) return Promise.resolve(out).then((v) => { finish(); return v; }, (e: unknown) => { finish(e); throw e; }) as R;
-        finish();
-        return out;
-      });
+      return agent.runJob(name, () => fn.apply(this, args), { ...meta, queue: meta.queue || opts.queue });
     };
   }
 

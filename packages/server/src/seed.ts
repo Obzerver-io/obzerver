@@ -5,6 +5,9 @@ import crypto from 'node:crypto';
 import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData } from '@obzerver/node/protocol';
 import type { Ingest } from './ingest.js';
 import { VERSION } from './version.js';
+import type { Db } from './db.js';
+import { saveSlo } from './slos.js';
+import { savePage, createIncident, updateIncident } from './status.js';
 
 const hex = (n: number): string => crypto.randomBytes(n).toString('hex');
 let seed = 42;
@@ -363,4 +366,29 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
   }
   flush();
   return { requests: count, release };
+}
+
+/** Example SLOs and a status page for the demo history (only when none exist yet). */
+export function seedConfig(db: Db): void {
+  if (!db.get('SELECT 1 FROM slos LIMIT 1')) {
+    saveSlo(db, { name: 'Checkout availability', description: 'Customers can place orders.', service: 'shop-api', operation: 'POST /checkout', target: 99.5, windowDays: 7 });
+    saveSlo(db, { name: 'Product pages fast', service: 'shop-api', operation: 'GET /products', target: 99, latencyMs: 50, windowDays: 7 });
+    saveSlo(db, { name: 'Billing API', service: 'billing', target: 99.9, windowDays: 7 });
+    saveSlo(db, { name: 'Emails delivered', kind: 'job', service: 'shop-worker', operation: 'send-email', target: 95, windowDays: 7 });
+  }
+  if (!db.get('SELECT 1 FROM status_pages LIMIT 1')) {
+    const id = savePage(db, {
+      title: 'Acme Shop Status', slug: 'acme', description: 'Live status of the Acme storefront, checkout and billing.',
+      components: [
+        { name: 'Storefront', service: 'shop-api', operation: 'GET /products' },
+        { name: 'Search', service: 'shop-api', operation: 'GET /search', latencyMs: 60 },
+        { name: 'Checkout', service: 'shop-api', operation: 'POST /checkout' },
+        { name: 'Billing API', service: 'billing' },
+      ],
+    });
+    const page = db.get<{ components: string }>('SELECT components FROM status_pages WHERE id = ?', id)!;
+    const checkout = (JSON.parse(page.components) as Array<{ id: string; name: string }>).find((c) => c.name === 'Checkout')!.id;
+    const inc = createIncident(db, id, { title: 'Some checkouts fail when a coupon is applied', impact: 'major', components: [checkout], message: 'We are seeing errors for orders that use a coupon code.' });
+    updateIncident(db, inc, { status: 'identified', message: 'A change in release 1.5.0 broke coupon handling. A fix is being prepared.' });
+  }
 }

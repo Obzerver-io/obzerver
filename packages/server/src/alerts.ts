@@ -1,10 +1,12 @@
 import { percentile } from './queries.js';
 import type { Db, Row } from './db.js';
 import type { NewErrorGroup } from './ingest.js';
+import { alertEmail, parseRecipients, sendMail } from './mailer.js';
+import { BURN_ALERTS, burnRate, toSlo, type BurnSpeed } from './slos.js';
 
 export type RuleType =
   | 'error_rate' | 'p95_latency' | 'avg_latency' | 'throughput' | 'job_failure_rate' | 'job_queue_wait'
-  | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric';
+  | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric' | 'slo_burn';
 
 export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family: string }> = {
   error_rate: { label: 'Request error rate (5xx %)', unit: '%', family: 'Request' },
@@ -21,6 +23,7 @@ export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family:
   memory: { label: 'Memory (RSS)', unit: 'MB', family: 'Runtime' },
   cpu: { label: 'CPU', unit: '%', family: 'Runtime' },
   custom_metric: { label: 'Custom metric', unit: '', family: 'Custom' },
+  slo_burn: { label: 'SLO burn rate', unit: '×', family: 'SLO' },
 };
 
 export const isRuleType = (t: unknown): t is RuleType => typeof t === 'string' && t in RULE_TYPES;
@@ -40,9 +43,12 @@ export interface RuleParams {
   agg?: 'sum' | 'avg' | 'max' | 'min';
   labels?: Record<string, string>;
   mute?: { from?: number; to?: number; days?: number[] };
+  /** slo_burn rules (managed by the SLO) */
+  sloId?: number;
+  speed?: BurnSpeed;
 }
 
-export interface Channel { type: 'inapp' | 'slack' | 'webhook'; url?: string }
+export interface Channel { type: 'inapp' | 'slack' | 'webhook' | 'email'; url?: string; /** email: comma-separated recipients */ to?: string }
 
 export interface Rule {
   id: number;
@@ -140,6 +146,17 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
       const value = agg === 'sum' ? total : agg === 'max' ? Math.max(...vals) : agg === 'min' ? Math.min(...vals) : total / vals.length;
       return { value, n: rows.length };
     }
+    case 'slo_burn': {
+      const row = p.sloId ? db.get('SELECT * FROM slos WHERE id = ?', p.sloId) : undefined;
+      if (!row) return null;
+      const slo = toSlo(row);
+      const cfg = BURN_ALERTS[p.speed === 'slow' ? 'slow' : 'fast'];
+      // Both windows must burn: the long one proves it matters, the short one that it is still happening.
+      const long = burnRate(db, slo, cfg.long, to);
+      const short = burnRate(db, slo, cfg.short, to);
+      if (long.rate == null || short.rate == null) return { value: 0, n: 0 };
+      return { value: Math.min(long.rate, short.rate), n: long.total };
+    }
     case 'new_error_group':
       return null;
   }
@@ -147,6 +164,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
 
 function describe(rule: Rule, value: number | null): string {
   const t = RULE_TYPES[rule.type];
+  if (rule.type === 'slo_burn') return `${rule.name}: error budget burning at ${value == null ? 'n/a' : `${Math.round(value * 10) / 10}×`} the sustainable rate`;
   const v = value == null ? 'n/a' : `${Math.round(value * 100) / 100}${t.unit ? ` ${t.unit}` : ''}`;
   const scope = [rule.params.service, rule.params.route].filter(Boolean).join(' ');
   return `${t.label}${scope ? ` (${scope})` : ''} is ${v}`;
@@ -173,6 +191,16 @@ export function createAlerts(db: Db, { publicUrl, log }: { publicUrl?: string | 
     const deliveries: Delivery[] = [];
     for (const ch of rule.channels) {
       if (ch.type === 'inapp') { deliveries.push({ type: 'inapp', ok: true }); continue; }
+      if (ch.type === 'email') {
+        try {
+          const to = parseRecipients(ch.to);
+          await sendMail(db, { to, ...alertEmail({ ruleName: rule.name, state, message, link, ts: Date.now() }) });
+          deliveries.push({ type: 'email', ok: true });
+        } catch (e) {
+          deliveries.push({ type: 'email', ok: false, error: (e as Error).message });
+        }
+        continue;
+      }
       if (!ch.url) continue;
       const body = ch.type === 'slack'
         ? { text: `${state === 'firing' ? ':rotating_light:' : ':white_check_mark:'} *${rule.name}* — ${state.toUpperCase()}\n${message}${link ? `\n<${link}|Open in Obzerver>` : ''}` }

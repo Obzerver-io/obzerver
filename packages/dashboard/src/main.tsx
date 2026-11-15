@@ -26,6 +26,8 @@ import Alerts from './pages/Alerts';
 import Issues from './pages/Issues';
 import IssueDetail from './pages/IssueDetail';
 import SettingsPage from './pages/Settings';
+import Slos from './pages/Slos';
+import StatusPages from './pages/StatusPages';
 
 function TraceRedirect() {
   const { traceId } = useParams();
@@ -89,6 +91,8 @@ function App() {
             <Route path="metrics" element={<Metrics />} />
             <Route path="releases" element={<Releases />} />
             <Route path="alerts" element={<Alerts />} />
+            <Route path="slos" element={<Slos />} />
+            <Route path="status-pages" element={<StatusPages />} />
             <Route path="issues" element={<Issues />} />
             <Route path="issues/:id" element={<IssueDetail />} />
             <Route path="settings" element={<SettingsPage />} />

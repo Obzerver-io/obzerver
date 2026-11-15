@@ -16,6 +16,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | ![Distributed execution](docs/screenshots/execution-distributed.png) | ![Error with source](docs/screenshots/execution-error.png) |
 | ![Operation](docs/screenshots/operation.png) | ![Releases](docs/screenshots/releases.png) |
 | ![Service map](docs/screenshots/service-map.png) | ![Profiler](docs/screenshots/profiler.png) |
+| ![SLO with error budget burn-down](docs/screenshots/slo.png) | ![Public status page](docs/screenshots/status-page.png) |
 
 ## What you get
 
@@ -25,7 +26,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working), grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
 | **Logs** | `console`, pino (`obzerver.pino()`) and `obzerver.log()`, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
-| **Jobs** | `obzerver.job()`, `obzerver.cron()`, `obzerver.bullmq()`: runs, failures, queue wait, attempts. |
+| **Jobs** | **Automatic** for BullMQ workers, `node-cron` and `cron` (no code changes): every run is a job with its own trace, failures, queue wait and attempt number. Anything else: wrap it once with `obzerver.job()`. |
 | **Functions** | Own time per handler, middleware and class method (`obzerver.instrument(OrdersService)`), plus share of total own time. |
 | **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. |
 | **Users** | Per-user failure rate, activity replay grouped into sessions, common paths, roll-up by customer (email domain). |
@@ -33,10 +34,12 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Custom metrics** | Counters, gauges and summaries with labels. |
 | **Releases** | Each `serviceVersion` compared with the previous one. Verdict is **Regression / Changed / Clean / Not enough data**, with evidence (new error groups, routes that went quiet, latency) and **what changed in the code** (queries/methods/hosts that are new, gone, more frequent or slower). |
 | **Service map** | Applications, queues, databases and external hosts drawn from real traffic. Line weight shows volume; edges turn red above 1% and 5% errors. |
-| **Alerts** | Request error rate, p95/avg latency, throughput, job failure rate and queue wait, telemetry/job silence, log patterns, new error groups, event loop, memory, CPU and custom metrics. Each rule uses a fixed threshold **or anomaly detection**. Notifications go to in-app, Slack or a webhook, with mute schedules, an option to auto-open issues, and a history with per-channel delivery. Starter rules are created on first run. |
+| **Alerts** | Request error rate, p95/avg latency, throughput, job failure rate and queue wait, telemetry/job silence, log patterns, new error groups, event loop, memory, CPU and custom metrics. Each rule uses a fixed threshold **or anomaly detection**. Notifications go to in-app, Slack, a webhook or **email (SMTP)**, with mute schedules, an option to auto-open issues, and a history with per-channel delivery. Starter rules are created on first run. |
+| **SLOs** | Availability or latency objectives per app, route or job over a 1–90 day window: SLI, **error budget remaining**, budget burn-down, and **multiwindow burn-rate alerts** (fast 14.4× over 1h & 5m, slow 6× over 6h & 30m) created for you. |
+| **Status pages** | **Public status pages** at `/status/<slug>` (HTML) and `/api/public/status/<slug>` (JSON), with components mapped to apps/routes, live status, 90-day uptime bars and **incidents** with updates. Incidents can be posted by hand or **opened and resolved automatically** from failure rates. Internal service and route names are never exposed. |
 | **Issues** | Create an issue from an error, an execution or an alert. Each has an incident record and a **"Did a release fix this?"** check. Resolved issues go to *Verifying*, then close or reopen on their own. |
 | **Agent hand-off** | **Copy agent prompt** on failed or slow executions gives a markdown brief with the error, source lines, top spans by self time and logs. |
-| **MCP server** | Read-only, 22 tools (`get_overview`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
+| **MCP server** | Read-only, 24 tools (`get_overview`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
 
 ## Quick start
 
@@ -129,12 +132,12 @@ docker compose up -d   # collector + dashboard on :4319, data in a volume
 | `http.ignore` | `['/favicon.ico']` | Strings, regexes, `{ method, path }` or predicates |
 | `http.getUserId` | `req.user.id`/`sub` | Users view |
 | `http.capture` | headers on failure | `{ headers: [...], body: true \| { maxBytes }, slowerThanMs: 2000 }` |
-| `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `console` |
+| `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `console` |
 | `enabled` | `true` | `false` makes the SDK a no-op |
 
 API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
 
-How it works: the SDK gives every incoming request on any `http`/`https` server its own `AsyncLocalStorage` context, so plain `http.createServer` apps are traced too. Express is instrumented through its public `Router`/`Route` prototypes, preserving handler arity so error handlers still work. Fastify is instrumented via `onRoute`/`onRequest`/`onError` hooks. Database drivers are patched at the prototype level. Telemetry the SDK can't send because of a crash is spooled to disk and sent on next start.
+How it works: the SDK gives every incoming request on any `http`/`https` server its own `AsyncLocalStorage` context, so plain `http.createServer` apps are traced too. Express is instrumented through its public `Router`/`Route` prototypes, preserving handler arity so error handlers still work. Fastify is instrumented via `onRoute`/`onRequest`/`onError` hooks. Database drivers and job libraries (BullMQ `Worker`, `node-cron`, `cron`'s `CronJob`) are patched at the prototype level; ESM `import`s of them are routed to the patched copy with `module.registerHooks`, so `import { Worker } from 'bullmq'` is covered too. Telemetry the SDK can't send because of a crash is spooled to disk and sent on next start.
 
 ## Server reference (`@obzerver/server`)
 
@@ -147,8 +150,14 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `OBZERVER_PUBLIC_URL` | — | Used in alert links |
 | `OBZERVER_OPEN_INGEST` | `false` | Accept telemetry without a key |
 | `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run |
+| `OBZERVER_SMTP_URL` | — | `smtp://user:pass@host:587` or `smtps://…:465` for email alerts. Can also be set in **Setup & settings**; the env var wins. |
+| `OBZERVER_MAIL_FROM` | `Obzerver <alerts@…>` | Sender address for alert emails |
 
 CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys`, `obzerver version`.
+
+### Status pages
+
+Create a page under **Respond → Status pages**, add components (an app, optionally narrowed to a route or job, with an optional latency limit) and publish it. The public page is served at `https://<your-obzerver>/status/<slug>` and as JSON at `/api/public/status/<slug>` (CORS-enabled, no password even if `OBZERVER_PASSWORD` is set). A component is *degraded*, *partial outage* or *major outage* based on the lower bound of a 95% confidence interval on its failure rate over the last 10 minutes, so a handful of errors on low traffic doesn't flip it to an outage.
 
 ### MCP
 
@@ -181,7 +190,7 @@ npm run typecheck   # SDK, server, dashboard, and examples/scripts/tests
 npm test            # builds SDK + server, then runs the TypeScript test suites against dist/
 ```
 
-The tests run the compiled SDK against real Express 5 and Fastify 5 servers and a stub collector. They cover route templates, span kinds and nesting, self time, distributed parent/child links, errors with source context, redaction, jobs, logs and metrics. On the server side they cover ingest auth and gzip, every read endpoint on seeded data, release verdicts, alert transitions, issue verification, MCP, password protection and webhook delivery.
+The tests run the compiled SDK against real Express 5 and Fastify 5 servers and a stub collector. They cover route templates, span kinds and nesting, self time, distributed parent/child links, errors with source context, redaction, jobs, logs and metrics. On the server side they cover ingest auth and gzip, every read endpoint on seeded data, release verdicts, alert transitions, issue verification, MCP, password protection, webhook and email delivery (fake SMTP server), SLO budgets and burn alerts, status pages, incidents and auto incidents. Job tests run real `node-cron` and `cron`, and BullMQ against Redis when `REDIS_URL` (default `redis://127.0.0.1:6380`) is reachable.
 
 ## Versioning
 
@@ -191,6 +200,6 @@ Every release is tagged in git (`git tag` lists `v1`, `v2`, …), and all packag
 
 - Attribution is by **function and middleware name** and by classes you pass to `obzerver.instrument()`. Express and Fastify have no DI container to discover classes automatically.
 - Single tenant: one installation is one project. Multiple ingest keys are supported, but teams, SSO and billing are not.
-- Not included: email notifications (use the webhook or Slack channels), public status pages, SLO burn-rate objects, and production "rules".
+- Not included: production "rules", custom domains for status pages, and email subscriptions to status pages.
 - SQLite is fine for a few million events a day on one box. For more, put the collector behind a queue or shard by service.
 - Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `obzerver.wrap()` or `obzerver.span()`.

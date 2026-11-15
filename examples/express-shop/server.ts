@@ -3,7 +3,9 @@
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import pg from 'pg';
 import { Redis } from 'ioredis';
-import { instrument, job, cron, span, metrics } from '@obzerver/node';
+import { Queue, Worker } from 'bullmq';
+import cron from 'node-cron';
+import { instrument, job, span, metrics } from '@obzerver/node';
 
 interface User { id: string }
 type AuthedRequest = Request & { user?: User };
@@ -14,6 +16,9 @@ interface Product { id: number; name: string; price: string; stock: number }
 const db = new pg.Pool({ connectionString: process.env.DATABASE_URL || 'postgres://postgres@localhost:5433/postgres', max: 10 });
 const redis = new Redis(process.env.REDIS_URL || 'redis://localhost:6380', { maxRetriesPerRequest: 1 });
 const BILLING_URL = process.env.BILLING_URL || 'http://localhost:3002';
+const redisUrl = new URL(process.env.REDIS_URL || 'redis://localhost:6380');
+const bullConnection = { host: redisUrl.hostname, port: Number(redisUrl.port || 6379) };
+const emailQueue = new Queue<{ orderId: number }>('emails', { connection: bullConnection });
 const cartValue = metrics.summary('cart_value_usd');
 
 class HttpError extends Error {
@@ -158,6 +163,7 @@ app.get('/orders/:id', auth, async function getOrder(req, res) {
 app.post('/checkout', auth, async function checkoutHandler(req: Request<Record<string, string>, unknown, CheckoutBody>, res) {
   const result = await checkout.placeOrder(userOf(req), req.body);
   metrics.counter('orders_created', { channel: req.get('x-channel') || 'web' }).inc();
+  await emailQueue.add('send-receipt', { orderId: result.orderId }, { attempts: 3, backoff: { type: 'fixed', delay: 500 } });
   cartValue.observe(result.total);
   console.log(`order ${result.orderId} placed by ${userOf(req)} total=${result.total.toFixed(2)}`);
   res.status(201).json(result);
@@ -181,17 +187,23 @@ app.use(function errorHandler(err: Error & { status?: number }, req: Request, re
 });
 
 // ---------------------------------------------------------------- jobs
-const sendEmail = job('send-email', async (orderId: number, _enqueuedAt: number) => {
-  await db.query('SELECT id, user_id, total FROM orders WHERE id = $1', [orderId]);
+// BullMQ and node-cron are instrumented automatically: no wrappers below.
+new Worker<{ orderId: number }>('emails', async function sendReceipt(j) {
+  await db.query('SELECT id, user_id, total FROM orders WHERE id = $1', [j.data.orderId]);
   await new Promise((r) => setTimeout(r, 30 + Math.random() * 120));
-  if (Math.random() < 0.04) throw new Error('421 4.7.0 Try again later, closing connection');
-}, { queue: 'emails', meta: (_orderId, enqueuedAt) => ({ queueWait: Date.now() - enqueuedAt, attempt: 1 }) });
+  if (Math.random() < 0.08) throw new Error('421 4.7.0 Try again later, closing connection');
+}, { connection: bullConnection, concurrency: 4 });
 
-const syncInventory = cron('sync-inventory', async () => {
+cron.schedule('*/30 * * * * *', async function syncInventory() {
   const { rows } = await db.query<{ id: number }>('SELECT id FROM products WHERE stock < 20');
   for (const r of rows.slice(0, 5)) await db.query('UPDATE products SET stock = stock + 50 WHERE id = $1', [r.id]);
   metrics.gauge('low_stock_products').set(rows.length);
-});
+}, { name: 'sync-inventory' });
+
+// Any other background function: wrap it with job() once.
+const warmCache = job('warm-product-cache', async () => {
+  for (const category of ['all', 'shoes', 'shirts', 'hats']) await catalog.list(category);
+}, { queue: 'interval' });
 
 async function migrate(): Promise<void> {
   await db.query(`
@@ -211,9 +223,4 @@ async function migrate(): Promise<void> {
 await migrate();
 const port = Number(process.env.PORT || 3001);
 app.listen(port, () => console.log(`express-shop listening on :${port}`));
-// An in-process "queue" so the example needs nothing beyond Postgres and Redis.
-setInterval(async () => {
-  const { rows } = await db.query<{ id: number }>('SELECT id FROM orders ORDER BY id DESC LIMIT 1');
-  if (rows[0]) sendEmail(rows[0].id, Date.now() - Math.random() * 400).catch(() => {});
-}, 3000).unref();
-setInterval(() => { syncInventory().catch(() => {}); }, 30000).unref();
+setInterval(() => { warmCache().catch(() => {}); }, 15000).unref();

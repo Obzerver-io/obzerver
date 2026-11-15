@@ -3,6 +3,8 @@ import * as Q from './queries.js';
 import { verifyFix } from './issues.js';
 import type { Db } from './db.js';
 import { VERSION } from './version.js';
+import { listSlos } from './slos.js';
+import { pageView, toPage } from './status.js';
 
 const PROTOCOL = '2025-06-18';
 
@@ -139,6 +141,19 @@ const TOOLS: Tool[] = [
     name: 'verify_fix', description: 'Did a release fix this issue? Returns fixed / not_fixed / too_early / not_enough_data.',
     inputSchema: schema({ issueId: { type: 'number' }, version: { type: 'string' } }, ['issueId']),
     run: (db, a) => verifyFix(db, a.issueId, a.version),
+  },
+  {
+    name: 'list_slos', description: 'Service level objectives with achieved SLI, error budget remaining, burn rates (5m/30m/1h/6h/1d) and state: healthy, at_risk, burning, exhausted, no_data.',
+    inputSchema: schema({}),
+    run: (db) => listSlos(db),
+  },
+  {
+    name: 'get_status_pages', description: 'Status pages with each component\'s live status (from the last 10 minutes of traffic), 90-day uptime, and active incidents.',
+    inputSchema: schema({}),
+    run: (db) => db.all('SELECT * FROM status_pages ORDER BY title').map((r) => {
+      const v = pageView(db, toPage(r));
+      return { slug: v.page.slug, title: v.page.title, overall: v.overall, components: v.components.map(({ days: _d, ...c }) => c), activeIncidents: v.active };
+    }),
   },
   {
     name: 'get_service_map', description: 'Services, queues, databases and external hosts with call volumes and error rates.',

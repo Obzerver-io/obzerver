@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { createServer } from '../dist/server.js';
 import { generate } from '../dist/seed.js';
+import { runAutoIncidents } from '../dist/status.js';
+import net from 'node:net';
 
 type Json = Record<string, any>;
 
@@ -25,7 +27,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
   await t.test('accepts gzipped SDK payloads', async () => {
     const now = Date.now();
     const payload: IngestPayload = {
-      sdk: { name: '@obzerver/node', version: '2.0.0' },
+      sdk: { name: '@obzerver/node', version: '3.0.0' },
       service: { id: 'api', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
       traces: [{
         traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http', name: 'GET /x', method: 'GET', route: '/x', path: '/x', status: 500, ts: now, duration: 12,
@@ -90,7 +92,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const call = (body: unknown) => send('POST', '/mcp', body, { authorization: `Bearer ${token}` });
     const init = (await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
     assert.equal(init.result.serverInfo.name, 'obzerver');
-    assert.equal(init.result.serverInfo.version, '2.0.0');
+    assert.equal(init.result.serverInfo.version, '3.0.0');
     assert.equal((await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
     const tools = (await call({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json().result.tools as Json[];
     assert.ok(tools.length >= 20 && tools.every((x) => x.annotations.readOnlyHint));
@@ -121,6 +123,154 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     assert.ok((res.deliveries as Json[]).some((d) => d.type === 'webhook' && d.ok));
     assert.equal(got[0].rule.name, 'hooked');
     hook.close();
+  });
+
+  await t.test('email alerts through SMTP', async () => {
+    const mails: string[] = [];
+    const smtp = net.createServer((sock) => {
+      let data = false;
+      let buf = '';
+      sock.write('220 fake ESMTP\r\n');
+      sock.on('data', (chunk: Buffer) => {
+        buf += chunk.toString();
+        if (data) {
+          const end = buf.indexOf('\r\n.\r\n');
+          if (end < 0) return;
+          mails.push(buf.slice(0, end));
+          buf = buf.slice(end + 5);
+          data = false;
+          sock.write('250 queued\r\n');
+        }
+        let i;
+        while (!data && (i = buf.indexOf('\r\n')) >= 0) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 2);
+          const cmd = line.slice(0, 4).toUpperCase();
+          if (cmd === 'EHLO' || cmd === 'HELO') sock.write('250 fake\r\n');
+          else if (cmd === 'DATA') { data = true; sock.write('354 go\r\n'); }
+          else if (cmd === 'QUIT') { sock.end('221 bye\r\n'); }
+          else sock.write('250 ok\r\n');
+        }
+      });
+    });
+    await new Promise<void>((r) => smtp.listen(0, r));
+    const port = (smtp.address() as AddressInfo).port;
+    assert.equal((await get('/api/settings')).json().email.configured, false);
+    assert.equal((await send('PUT', '/api/settings/email', { smtpUrl: 'http://nope' })).status, 400);
+    assert.equal((await send('PUT', '/api/settings/email', { smtpUrl: `smtp://bot:secret@127.0.0.1:${port}`, from: 'Alerts <alerts@acme.io>' })).status, 200);
+    const email = (await get('/api/settings')).json().email;
+    assert.equal(email.configured, true);
+    assert.ok(!String(email.smtp).includes('secret'), 'password is masked');
+    assert.equal((await send('POST', '/api/settings/email/test', { to: 'not-an-email' })).status, 400);
+    assert.equal((await send('POST', '/api/settings/email/test', { to: 'ops@acme.io' })).status, 200);
+    const { id } = (await send('POST', '/api/alerts', { name: 'mailed', type: 'cpu', params: { threshold: 1e9 }, channels: [{ type: 'inapp' }, { type: 'email', to: 'ops@acme.io, oncall@acme.io' }] })).json();
+    const res = (await send('POST', `/api/alerts/${id}/test`)).json();
+    assert.ok((res.deliveries as Json[]).some((d) => d.type === 'email' && d.ok), JSON.stringify(res.deliveries));
+    assert.equal(mails.length, 2);
+    assert.match(mails[1], /oncall@acme\.io/);
+    assert.match(mails[1], /Subject: \[TEST\] mailed/);
+    smtp.close();
+  });
+
+  await t.test('SLOs: budget, history and burn-rate alerts', async () => {
+    assert.equal((await send('POST', '/api/slos', { name: 'x', target: 100 })).status, 400);
+    const { id } = (await send('POST', '/api/slos', { name: 'Checkout availability', service: 'shop-api', operation: 'POST /checkout', target: 99.9, windowDays: 1 })).json();
+    const list = (await get('/api/slos')).json() as unknown as Json[];
+    const s = list.find((x) => x.slo.id === id)!;
+    assert.ok(s.total > 0 && s.bad > 0, 'counts events in the window');
+    assert.ok(s.sli < 99.9 && s.budgetRemaining < 0, 'the seeded coupon bug spends the 99.9% budget');
+    assert.equal(s.state, 'exhausted');
+    const detail = (await get(`/api/slos/${id}`)).json();
+    assert.equal(detail.rules.length, 2, 'fast and slow burn rules created');
+    assert.ok(detail.history.points.length >= 24 && detail.history.points.some((p: Json) => p.total > 0));
+    // Burn alerts: a fresh burst of failures (inside both the 1h and 5m windows) must fire the fast burn rule.
+    const t0 = Date.now() - 2 * 60000;
+    srv.ingest({
+      service: { id: 'slo-api', version: '1', instance: 's:1' },
+      traces: Array.from({ length: 40 }, (_, i) => ({
+        traceId: `${i}`.padStart(32, 'c'), spanId: 'd'.repeat(16), parentSpanId: null, kind: 'http' as const, name: 'GET /pay', method: 'GET', route: '/pay', path: '/pay',
+        status: i % 4 ? 200 : 500, ts: t0 + i * 1000, duration: 5, userId: null, failed: i % 4 === 0, errorClass: null, fingerprint: null, errorMessage: null,
+        queue: null, queueWait: null, attempt: null, sampled: false,
+      })),
+    });
+    const burn = (await send('POST', '/api/slos', { name: 'Pay', service: 'slo-api', target: 99.9, windowDays: 30 })).json();
+    await send('POST', '/api/alerts/evaluate');
+    const after = (await get(`/api/slos/${burn.id}`)).json();
+    assert.ok((after.rules as Json[]).some((r) => r.state === 'firing' && r.params.speed === 'fast'), 'fast burn-rate alert fires');
+    assert.ok((after.events as Json[]).length > 0);
+    await send('DELETE', `/api/slos/${burn.id}`);
+    await send('DELETE', `/api/slos/${id}`);
+    const rules = (await get('/api/alerts')).json().rules as Json[];
+    assert.ok(!rules.some((r) => r.type === 'slo_burn' && r.params.sloId === id), 'burn rules removed with the SLO');
+  });
+
+  await t.test('status pages: live status, public view, incidents, auto incidents', async () => {
+    assert.equal((await send('POST', '/api/status-pages', { title: '' })).status, 400);
+    const { id } = (await send('POST', '/api/status-pages', {
+      title: 'Acme Status', description: 'Live status of Acme services',
+      components: [{ name: 'Checkout', service: 'shop-api', operation: 'POST /checkout' }, { name: 'Billing', service: 'billing' }, { name: 'Edge', service: 'edge-api' }],
+    })).json();
+    const page = (await get(`/api/status-pages/${id}`)).json();
+    assert.equal(page.page.slug, 'acme-status');
+    assert.equal(page.components.length, 3);
+    assert.equal(page.components[0].days.length, 90);
+    assert.equal((await send('POST', '/api/status-pages', { title: 'Acme Status' })).status, 400, 'slug must be unique');
+
+    const pub = await get('/api/public/status/acme-status');
+    assert.equal(pub.status, 200);
+    assert.ok(!pub.body.includes('shop-api') && !pub.body.includes('/checkout'), 'public view hides services and routes');
+    const html = await app.inject({ url: '/status/acme-status' });
+    assert.equal(html.statusCode, 200);
+    assert.match(html.body, /Acme Status/);
+    assert.match(String(html.headers['content-type']), /text\/html/);
+
+    const compId = page.components[1].id as string;
+    const inc = (await send('POST', `/api/status-pages/${id}/incidents`, { title: 'Invoices delayed', impact: 'major', components: [compId], message: 'Looking into it' })).json();
+    let pv = (await get('/api/public/status/acme-status')).json();
+    assert.equal(pv.components[1].status, 'partial_outage', 'a declared incident raises the component status');
+    assert.equal(pv.incidents[0].title, 'Invoices delayed');
+    await send('PATCH', `/api/incidents/${inc.id}`, { status: 'resolved', message: 'Fixed' });
+    pv = (await get('/api/public/status/acme-status')).json();
+    assert.equal(pv.incidents[0].status, 'resolved');
+    assert.equal(pv.incidents[0].updates[0].text, 'Fixed');
+
+    // Auto incident: a burst of failures on edge-api opens one, healthy traffic resolves it.
+    const now = Date.now();
+    const burst = (ts: number, failing: boolean): IngestPayload => ({
+      service: { id: 'edge-api', version: '1', instance: 'e:1' },
+      traces: Array.from({ length: 20 }, (_, i) => ({
+        traceId: `${i}`.padStart(32, failing ? 'f' : 'a'), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http' as const, name: 'GET /', method: 'GET', route: '/', path: '/',
+        status: failing && i % 2 ? 503 : 200, ts: ts + i, duration: 5, userId: null, failed: failing && i % 2 === 1, errorClass: null, fingerprint: null, errorMessage: null,
+        queue: null, queueWait: null, attempt: null, sampled: false,
+      })),
+    });
+    srv.ingest(burst(now - 60000, true));
+    runAutoIncidents(srv.db, now);
+    let incidents = (await get(`/api/status-pages/${id}`)).json().incidents as Json[];
+    const auto = incidents.find((i) => i.auto)!;
+    assert.ok(auto && auto.status !== 'resolved' && auto.impact === 'critical', 'auto incident opened for a 50% failure rate');
+    runAutoIncidents(srv.db, now);
+    assert.equal(((await get(`/api/status-pages/${id}`)).json().incidents as Json[]).filter((i) => i.auto).length, 1, 'no duplicate auto incidents');
+    srv.ingest(burst(now + 15 * 60000, false));
+    runAutoIncidents(srv.db, now + 16 * 60000);
+    incidents = (await get(`/api/status-pages/${id}`)).json().incidents as Json[];
+    assert.equal(incidents.find((i) => i.auto)!.status, 'resolved', 'auto incident resolves when traffic is healthy');
+    // A manual incident already covering the component suppresses a new automatic one.
+    const edge = (page.page.components as Json[]).find((c) => c.name === 'Edge')!;
+    await send('POST', `/api/status-pages/${id}/incidents`, { title: 'Edge maintenance', impact: 'minor', components: [edge.id], message: 'Looking into it' });
+    srv.ingest(burst(now + 30 * 60000, true));
+    runAutoIncidents(srv.db, now + 31 * 60000);
+    incidents = (await get(`/api/status-pages/${id}`)).json().incidents as Json[];
+    assert.equal(incidents.filter((i) => i.auto && i.status !== 'resolved').length, 0, 'no auto incident on top of a manual one');
+
+    await send('PUT', `/api/status-pages/${id}`, { title: 'Acme Status', published: false, components: page.page.components });
+    assert.equal((await get('/api/public/status/acme-status')).status, 404, 'unpublished pages are not public');
+  });
+
+  await t.test('public status endpoints bypass the dashboard password', async () => {
+    const locked = await createServer({ dbFile: ':memory:', password: 'pw', port: 0 });
+    assert.equal((await locked.app.inject({ url: '/api/status-pages' })).statusCode, 401);
+    assert.equal((await locked.app.inject({ url: '/api/public/status/none' })).statusCode, 404);
+    await locked.app.close();
   });
 
   await app.close();
