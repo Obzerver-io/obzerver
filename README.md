@@ -159,19 +159,7 @@ CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--po
 
 Create a page under **Respond → Status pages**, add components (an app, optionally narrowed to a route or job, with an optional latency limit) and publish it. The public page is served at `https://<your-obzerver>/status/<slug>` and as JSON at `/api/public/status/<slug>` (CORS-enabled, no password even if `OBZERVER_PASSWORD` is set). A component is *degraded*, *partial outage* or *major outage* based on the lower bound of a 95% confidence interval on its failure rate over the last 10 minutes, so a handful of errors on low traffic doesn't flip it to an outage.
 
-### Publishing to npm
-
-Both `@obzerver/node` (the SDK) and `@obzerver/server` (collector + dashboard) are publishable. The `@obzerver` scope needs an npm organization named `obzerver` (free for public packages); otherwise rename the packages first.
-
-```bash
-npm login
-npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
-npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
-```
-
-Publish the SDK first: the server depends on `@obzerver/node@^0.3.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
-
-## MCP
+### MCP
 
 Copy the config from **Setup & settings**, or:
 
@@ -204,9 +192,21 @@ npm test            # builds SDK + server, then runs the TypeScript test suites 
 
 The tests run the compiled SDK against real Express 5 and Fastify 5 servers and a stub collector. They cover route templates, span kinds and nesting, self time, distributed parent/child links, errors with source context, redaction, jobs, logs and metrics. On the server side they cover ingest auth and gzip, every read endpoint on seeded data, release verdicts, alert transitions, issue verification, MCP, password protection, webhook and email delivery (fake SMTP server), SLO budgets and burn alerts, status pages, incidents and auto incidents. Job tests run real `node-cron` and `cron`, and BullMQ against Redis when `REDIS_URL` (default `redis://127.0.0.1:6380`) is reachable.
 
+## Publishing to npm
+
+Both `@obzerver/node` (the SDK) and `@obzerver/server` (collector + dashboard) are publishable. The `@obzerver` scope needs an npm organization named `obzerver` (free for public packages); otherwise rename the packages first.
+
+```bash
+npm login
+npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
+npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
+```
+
+Publish the SDK first: the server depends on `@obzerver/node@^0.3.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+
 ## Versioning
 
-Every release is tagged in git (`git tag` lists `v1`, `v2`, …), and all packages share one version number. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Every release is tagged in git, and all packages share one version number. Versions follow 0.x semver from `v0.3.1` on (the earlier `v1`–`v3` tags are kept for history). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Differences from NestJS Observe, and current limits
 
