@@ -1,6 +1,6 @@
 import { startSpan, isThenable, type Span } from '../context';
 
-const kPatched = Symbol.for('tracebeam.db.patched');
+const kPatched = Symbol.for('obzerver.db.patched');
 
 type AnyFn = ((...a: any[]) => any) & { [kPatched]?: boolean };
 type Emitterish = { once(ev: string, fn: (...a: any[]) => void): unknown };

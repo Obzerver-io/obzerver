@@ -1,8 +1,8 @@
 import { als, Span, isThenable } from '../context';
 import { kTrace, type AgentHooks, type TracedRequest } from '../agent-types';
 
-const kDone = Symbol.for('tracebeam.fastify.done');
-const kWrapped = Symbol.for('tracebeam.fastify.wrapped');
+const kDone = Symbol.for('obzerver.fastify.done');
+const kWrapped = Symbol.for('obzerver.fastify.wrapped');
 
 type Handler = ((this: unknown, request: FastifyRequestLike, reply: unknown) => unknown) & { [kWrapped]?: boolean };
 
@@ -90,15 +90,15 @@ export function instrumentFastify(agent: AgentHooks, fastify: unknown): void {
 
 export type FastifyPlugin = ((instance: unknown, opts: unknown, done: Done) => void) & Record<symbol, unknown>;
 
-/** Fastify plugin form: `app.register(tracebeam.fastify)` (not encapsulated). */
+/** Fastify plugin form: `app.register(obzerver.fastify)` (not encapsulated). */
 export function fastifyPlugin(agentGetter: () => AgentHooks | null): FastifyPlugin {
-  const plugin = function tracebeamFastify(instance: unknown, _opts: unknown, done: Done): void {
+  const plugin = function obzerverFastify(instance: unknown, _opts: unknown, done: Done): void {
     const agent = agentGetter();
     if (agent) instrumentFastify(agent, instance);
     done();
   } as FastifyPlugin;
   plugin[Symbol.for('skip-override')] = true;
-  plugin[Symbol.for('fastify.display-name')] = 'tracebeam';
-  plugin[Symbol.for('plugin-meta')] = { name: 'tracebeam', fastify: '>=4' };
+  plugin[Symbol.for('fastify.display-name')] = 'obzerver';
+  plugin[Symbol.for('plugin-meta')] = { name: 'obzerver', fastify: '>=4' };
   return plugin;
 }

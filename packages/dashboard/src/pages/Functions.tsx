@@ -27,7 +27,7 @@ export default function Functions() {
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
             <DataTable rows={rows} initialSort="self" rowKey={(r: any) => r.service + r.name + r.kind}
-              empty={<Empty title="No function spans yet">Handlers and middleware are timed automatically. Add class methods with <span className="mono">tracebeam.instrument(OrdersService)</span>.</Empty>}
+              empty={<Empty title="No function spans yet">Handlers and middleware are timed automatically. Add class methods with <span className="mono">obzerver.instrument(OrdersService)</span>.</Empty>}
               cols={[
                 { key: 'n', label: 'Name', sort: (r: any) => r.name, render: (r: any) => { const st = KIND_STYLE[r.kind] || KIND_STYLE.function; return <span className="inline-flex items-center gap-2"><st.Icon size={12} style={{ color: st.color }} /><span className="mono text-[12px]">{r.name}</span></span>; } },
                 { key: 'k', label: 'Kind', sort: (r: any) => r.kind, render: (r: any) => <span className="text-mute">{KIND_STYLE[r.kind]?.label}</span> },

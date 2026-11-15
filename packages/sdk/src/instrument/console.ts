@@ -1,7 +1,7 @@
 import * as util from 'node:util';
 import type { AgentHooks } from '../agent-types';
 
-const kPatched = Symbol.for('tracebeam.console.patched');
+const kPatched = Symbol.for('obzerver.console.patched');
 const LEVELS = { debug: 'debug', log: 'info', info: 'info', warn: 'warn', error: 'error', trace: 'debug' } as const;
 type ConsoleMethod = keyof typeof LEVELS;
 

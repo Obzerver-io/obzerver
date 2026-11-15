@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import type { IngestPayload, WireTrace, WireError, WireLog, WireMetric } from '../dist/protocol.js';
-import type { Tracebeam } from '../dist/index.js';
+import type { Obzerver } from '../dist/index.js';
 
 const require = createRequire(import.meta.url);
 
@@ -25,7 +25,7 @@ before(async () => {
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       const body = JSON.parse(zlib.gunzipSync(Buffer.concat(chunks)).toString()) as IngestPayload;
-      received.batches.push({ key: req.headers['x-tracebeam-key'] as string | undefined, body });
+      received.batches.push({ key: req.headers['x-obzerver-key'] as string | undefined, body });
       received.traces.push(...(body.traces || []));
       received.errors.push(...(body.errors || []));
       received.logs.push(...(body.logs || []));
@@ -39,8 +39,8 @@ before(async () => {
 after(() => { collector.close(); });
 
 test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (t) => {
-  const { default: sdk } = require('../dist/index.js') as { default: Tracebeam };
-  const tracebeam = sdk.init({
+  const { default: sdk } = require('../dist/index.js') as { default: Obzerver };
+  const obzerver = sdk.init({
     appKey: 'test-key', endpoint: collectorUrl, serviceId: 'test-svc', serviceVersion: '9.9.9',
     flushInterval: 60000, runtimeMetricsInterval: 60000,
     http: { capture: { headers: ['authorization'], body: true, slowerThanMs: 10000 } },
@@ -52,7 +52,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   class OrdersService {
     async find(id: string) { await sleep(5); if (id === '0') throw new TypeError('boom in service'); return { id }; }
   }
-  tracebeam.instrument(OrdersService);
+  obzerver.instrument(OrdersService);
   const orders = new OrdersService();
 
   // ---- Fastify (callee)
@@ -89,14 +89,14 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   assert.equal((await fetch(`http://127.0.0.1:${fport}/explode`)).status, 500);
   await fetch(`http://127.0.0.1:${pport}/items/12345/detail`);
 
-  const job = tracebeam.job('nightly-report', async (n: number) => { await sleep(3); if (n > 1) throw new Error('report failed'); }, { queue: 'reports' });
+  const job = obzerver.job('nightly-report', async (n: number) => { await sleep(3); if (n > 1) throw new Error('report failed'); }, { queue: 'reports' });
   await job(1);
   await assert.rejects(job(2), /report failed/);
-  tracebeam.metrics.counter('signups', { plan: 'pro' }).inc(3);
-  tracebeam.agent!.metrics!.flush();
+  obzerver.metrics.counter('signups', { plan: 'pro' }).inc(3);
+  obzerver.agent!.metrics!.flush();
 
   await sleep(100);
-  await tracebeam.flush();
+  await obzerver.flush();
 
   const byName = (n: string) => received.traces.filter((x) => x.name === n);
   const okTrace = () => byName('GET /orders/:id').find((x) => x.status === 200)!;

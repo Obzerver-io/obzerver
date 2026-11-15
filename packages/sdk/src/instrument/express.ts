@@ -1,8 +1,8 @@
 import { als, Span, isThenable } from '../context';
 import { kTrace, type AgentHooks, type TracedRequest } from '../agent-types';
 
-const kWrapped = Symbol.for('tracebeam.express.wrapped');
-const kDone = Symbol.for('tracebeam.express.done');
+const kWrapped = Symbol.for('obzerver.express.wrapped');
+const kDone = Symbol.for('obzerver.express.done');
 const SKIP_NAMES = new Set(['query', 'expressInit']);
 const METHODS = ['get', 'post', 'put', 'delete', 'patch', 'options', 'head', 'all'] as const;
 

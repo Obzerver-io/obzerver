@@ -1,4 +1,4 @@
-import type { IngestPayload } from '@tracebeam/node/protocol';
+import type { IngestPayload } from '@obzerver/node/protocol';
 import type { Db } from './db.js';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);

@@ -158,8 +158,8 @@ export const randomKey = (prefix: string): string => `${prefix}_${crypto.randomB
 
 /** First run: create a default ingest key, MCP token, session secret and starter alerts. */
 export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null } = {}): void {
-  if (!db.get('SELECT 1 FROM keys LIMIT 1')) db.run('INSERT INTO keys(name, key, created) VALUES(?, ?, ?)', 'default', defaultKey || randomKey('tb_live'), Date.now());
-  if (!getSetting(db, 'mcp_token')) setSetting(db, 'mcp_token', randomKey('tb_mcp'));
+  if (!db.get('SELECT 1 FROM keys LIMIT 1')) db.run('INSERT INTO keys(name, key, created) VALUES(?, ?, ?)', 'default', defaultKey || randomKey('obz_live'), Date.now());
+  if (!getSetting(db, 'mcp_token')) setSetting(db, 'mcp_token', randomKey('obz_mcp'));
   if (!getSetting(db, 'session_secret')) setSetting(db, 'session_secret', crypto.randomBytes(32).toString('hex'));
   if (!getSetting(db, 'starter_alerts')) {
     const now = Date.now();

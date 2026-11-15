@@ -22,18 +22,18 @@ export interface HttpOptions {
 
 export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console';
 
-export interface TracebeamOptions {
-  /** Ingest key from the dashboard. Default: TRACEBEAM_KEY */
+export interface ObzerverOptions {
+  /** Ingest key from the dashboard. Default: OBZERVER_KEY */
   appKey?: string;
-  /** Collector URL. Default: TRACEBEAM_ENDPOINT or http://localhost:4319 */
+  /** Collector URL. Default: OBZERVER_ENDPOINT or http://localhost:4319 */
   endpoint?: string;
-  /** Identifies the application. Default: TRACEBEAM_SERVICE or package.json name */
+  /** Identifies the application. Default: OBZERVER_SERVICE or package.json name */
   serviceId?: string;
-  /** Release identifier; enables the Releases view. Default: TRACEBEAM_VERSION, GIT_SHA or package.json version */
+  /** Release identifier; enables the Releases view. Default: OBZERVER_VERSION, GIT_SHA or package.json version */
   serviceVersion?: string | null;
   environment?: string;
   instanceId?: string;
-  /** false records and sends nothing. Default: TRACEBEAM_ENABLED !== 'false' */
+  /** false records and sends nothing. Default: OBZERVER_ENABLED !== 'false' */
   enabled?: boolean;
   debug?: boolean;
   /** Fraction of executions that keep their full waterfall (failed and slow ones always do). Default 1 */

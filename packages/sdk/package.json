@@ -1,5 +1,5 @@
 {
-  "name": "@tracebeam/node",
+  "name": "@obzerver/node",
   "version": "2.0.0",
   "description": "Zero-config observability SDK for Express and Fastify",
   "main": "dist/index.js",

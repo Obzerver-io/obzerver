@@ -164,8 +164,8 @@ export function mcpHandler(db: Db): (msg: unknown) => Promise<JsonRpcResponse | 
         return reply({
           protocolVersion: params.protocolVersion || PROTOCOL,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'tracebeam', version: VERSION },
-          instructions: 'Read-only access to Tracebeam telemetry for Express/Fastify services. Typical path: get_overview → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. Nothing can be modified over MCP.',
+          serverInfo: { name: 'obzerver', version: VERSION },
+          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. Nothing can be modified over MCP.',
         });
       case 'ping':
         return reply({});

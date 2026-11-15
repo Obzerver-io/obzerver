@@ -13,7 +13,7 @@ export async function api<T = any>(path: string, init?: RequestInit & { json?: u
     credentials: 'same-origin',
   });
   if (res.status === 401 && !path.startsWith('/api/auth')) {
-    window.dispatchEvent(new Event('tb:unauthorized'));
+    window.dispatchEvent(new Event('obz:unauthorized'));
   }
   if (!res.ok) {
     let msg = res.statusText;

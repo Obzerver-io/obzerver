@@ -21,18 +21,18 @@ function flag(name: string): string | true | undefined {
 const flagStr = (name: string): string | undefined => { const v = flag(name); return typeof v === 'string' ? v : undefined; };
 
 if (cmd === 'help' || flag('help')) {
-  console.log(`tracebeam ${VERSION} — zero-config observability for Express & Fastify
+  console.log(`obzerver ${VERSION} — zero-config observability for Express & Fastify
 
 Usage:
-  tracebeam [start] [--port 4319] [--db ./.tracebeam/tracebeam.db] [--seed]
-  tracebeam seed [--hours 24] [--rpm 40]     fill the database with a realistic demo history
-  tracebeam keys                             print ingest keys and the MCP token
-  tracebeam version
+  obzerver [start] [--port 4319] [--db ./.obzerver/obzerver.db] [--seed]
+  obzerver seed [--hours 24] [--rpm 40]     fill the database with a realistic demo history
+  obzerver keys                             print ingest keys and the MCP token
+  obzerver version
 
 Environment:
-  PORT, TRACEBEAM_DB, TRACEBEAM_PASSWORD (protect the dashboard), TRACEBEAM_RETENTION_DAYS (7),
-  TRACEBEAM_PUBLIC_URL (links in alerts), TRACEBEAM_OPEN_INGEST=true (accept telemetry without a key),
-  TRACEBEAM_DEFAULT_KEY (fixed key on first run)`);
+  PORT, OBZERVER_DB, OBZERVER_PASSWORD (protect the dashboard), OBZERVER_RETENTION_DAYS (7),
+  OBZERVER_PUBLIC_URL (links in alerts), OBZERVER_OPEN_INGEST=true (accept telemetry without a key),
+  OBZERVER_DEFAULT_KEY (fixed key on first run)`);
   process.exit(0);
 }
 
@@ -48,7 +48,7 @@ const mcpToken = srv.db.get<{ v: string }>("SELECT v FROM settings WHERE k = 'mc
 async function seed(): Promise<void> {
   const hours = Number(flagStr('hours') ?? 24);
   const rpm = Number(flagStr('rpm') ?? 40);
-  process.stdout.write(`[tracebeam] generating ${hours}h of demo telemetry…`);
+  process.stdout.write(`[obzerver] generating ${hours}h of demo telemetry…`);
   const t = Date.now();
   const r = await generate(srv.ingest, { hours, rpm, onProgress: () => process.stdout.write('.') });
   process.stdout.write(` done: ${r.requests} requests in ${((Date.now() - t) / 1000).toFixed(1)}s\n`);
@@ -73,19 +73,19 @@ await srv.listen();
 if (flag('seed')) await seed();
 const url = srv.config.publicUrl || `http://localhost:${srv.config.port}`;
 console.log(`
-  ▁▂▅█▅▂▁ tracebeam ${VERSION} is running
+  ▁▂▅█▅▂▁ obzerver ${VERSION} is running
 
   Dashboard   ${url}
   Ingest      ${url}/v1/ingest
   MCP         ${url}/mcp
   Database    ${srv.config.dbFile}
-  ${srv.config.password ? 'Dashboard is password protected.' : 'Dashboard is open (set TRACEBEAM_PASSWORD to protect it).'}
+  ${srv.config.password ? 'Dashboard is password protected.' : 'Dashboard is open (set OBZERVER_PASSWORD to protect it).'}
 
   Connect an Express or Fastify app:
 
-    npm i @tracebeam/node
-    TRACEBEAM_KEY=${keys[0]?.key ?? '<key>'} TRACEBEAM_ENDPOINT=${url} \\
-      node --import @tracebeam/node/register server.ts
+    npm i @obzerver/node
+    OBZERVER_KEY=${keys[0]?.key ?? '<key>'} OBZERVER_ENDPOINT=${url} \\
+      node --import @obzerver/node/register server.ts
 `);
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { void srv.app.close().then(() => process.exit(0)); });

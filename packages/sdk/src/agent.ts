@@ -16,7 +16,7 @@ import { patchConsole } from './instrument/console';
 import { RuntimeSampler, Metrics } from './runtime';
 import type { AgentHooks } from './agent-types';
 import type { CaptureData, QueueKind, WireError, WireSpan } from './protocol';
-import type { IgnoreRule, ResolvedOptions, TracebeamOptions } from './options';
+import type { IgnoreRule, ResolvedOptions, ObzerverOptions } from './options';
 
 export const SDK_VERSION: string = (JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')) as { version: string }).version;
 
@@ -50,24 +50,24 @@ export function normalizePath(p: string): string {
   }).join('/') || '/';
 }
 
-function resolveOptions(options: TracebeamOptions, cwd: string): ResolvedOptions {
+function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions {
   const env = process.env;
   const pkg = readPackage(cwd);
   const capture = options.http?.capture;
   return {
-    enabled: options.enabled ?? env.TRACEBEAM_ENABLED !== 'false',
-    appKey: options.appKey || env.TRACEBEAM_KEY || env.TRACEBEAM_APP_KEY || '',
-    endpoint: options.endpoint || env.TRACEBEAM_ENDPOINT || 'http://localhost:4319',
-    serviceId: options.serviceId || env.TRACEBEAM_SERVICE || pkg.name || path.basename(cwd),
-    serviceVersion: options.serviceVersion || env.TRACEBEAM_VERSION || env.GIT_SHA || env.SOURCE_VERSION || pkg.version || null,
-    environment: options.environment || env.TRACEBEAM_ENV || env.NODE_ENV || 'development',
+    enabled: options.enabled ?? env.OBZERVER_ENABLED !== 'false',
+    appKey: options.appKey || env.OBZERVER_KEY || env.OBZERVER_APP_KEY || '',
+    endpoint: options.endpoint || env.OBZERVER_ENDPOINT || 'http://localhost:4319',
+    serviceId: options.serviceId || env.OBZERVER_SERVICE || pkg.name || path.basename(cwd),
+    serviceVersion: options.serviceVersion || env.OBZERVER_VERSION || env.GIT_SHA || env.SOURCE_VERSION || pkg.version || null,
+    environment: options.environment || env.OBZERVER_ENV || env.NODE_ENV || 'development',
     instanceId: options.instanceId || `${os.hostname()}:${process.pid}`,
-    debug: options.debug ?? env.TRACEBEAM_DEBUG === 'true',
-    tracesSampleRate: options.tracesSampleRate ?? (env.TRACEBEAM_SAMPLE_RATE ? Number(env.TRACEBEAM_SAMPLE_RATE) : 1),
+    debug: options.debug ?? env.OBZERVER_DEBUG === 'true',
+    tracesSampleRate: options.tracesSampleRate ?? (env.OBZERVER_SAMPLE_RATE ? Number(env.OBZERVER_SAMPLE_RATE) : 1),
     flushInterval: options.flushInterval ?? 5000,
     maxTracesPerBatch: options.maxTracesPerBatch ?? 1000,
     runtimeMetricsInterval: options.runtimeMetricsInterval ?? 15000,
-    forwardLogs: options.forwardLogs ?? env.TRACEBEAM_FORWARD_LOGS !== 'false',
+    forwardLogs: options.forwardLogs ?? env.OBZERVER_FORWARD_LOGS !== 'false',
     spanCollapse: options.spanCollapse === false ? false : { threshold: 20, keepSlowest: 3, ...(options.spanCollapse || {}) },
     sourceContext: options.sourceContext ?? { linesOfContext: 5, maxFrames: 5 },
     http: {
@@ -111,13 +111,13 @@ export class Agent implements AgentHooks {
   inLog = false;
   private readonly patched = new Set<unknown>();
 
-  constructor(options: TracebeamOptions = {}) {
+  constructor(options: ObzerverOptions = {}) {
     this.cwd = options.cwd || process.cwd();
     this.options = resolveOptions(options, this.cwd);
     this.redactor = createRedactor(options.redaction);
   }
 
-  log(...args: unknown[]): void { process.stderr.write(`[tracebeam] ${args.join(' ')}\n`); }
+  log(...args: unknown[]): void { process.stderr.write(`[obzerver] ${args.join(' ')}\n`); }
   debug(...args: unknown[]): void { if (this.options.debug) this.log(...args.map((a) => (a instanceof Error ? a.stack : String(a)))); }
 
   start(): this {
@@ -126,7 +126,7 @@ export class Agent implements AgentHooks {
     this.transport = new Transport(o, (m) => this.log(m));
     const frameworks = this.frameworks;
     this.transport.meta = {
-      sdk: { name: '@tracebeam/node', version: SDK_VERSION },
+      sdk: { name: '@obzerver/node', version: SDK_VERSION },
       service: {
         id: o.serviceId, version: o.serviceVersion, instance: o.instanceId, environment: o.environment, node: process.version, host: os.hostname(), pid: process.pid,
         get frameworks() { return [...frameworks]; },
@@ -141,7 +141,7 @@ export class Agent implements AgentHooks {
     this.metrics = new Metrics(this, 10000);
     this.installProcessHooks();
     this.debug(`started service=${o.serviceId} version=${o.serviceVersion} endpoint=${o.endpoint}`);
-    if (!o.appKey) this.log('no TRACEBEAM_KEY set; sending without a key (accepted only by an open collector).');
+    if (!o.appKey) this.log('no OBZERVER_KEY set; sending without a key (accepted only by an open collector).');
     return this;
   }
 
@@ -172,16 +172,16 @@ export class Agent implements AgentHooks {
     }
     // Anything required later (nested node_modules, lazy requires).
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const Module = require('node:module') as { _load: ((request: string, ...rest: unknown[]) => unknown) & { __tracebeam?: boolean } };
+    const Module = require('node:module') as { _load: ((request: string, ...rest: unknown[]) => unknown) & { __obzerver?: boolean } };
     const origLoad = Module._load;
-    if (!origLoad.__tracebeam) {
+    if (!origLoad.__obzerver) {
       const agent = this;
       const load = function (this: unknown, request: string, ...rest: unknown[]) {
         const out = origLoad.call(this, request, ...rest);
         if ((MODULE_NAMES as readonly string[]).includes(request)) agent.applyPatch(request as ModuleName, out);
         return out;
       } as typeof origLoad;
-      load.__tracebeam = true;
+      load.__obzerver = true;
       Module._load = load;
     }
     // Fastify announces every instance it creates on a diagnostics channel (v4+).
@@ -197,7 +197,7 @@ export class Agent implements AgentHooks {
   startHttp(req: IncomingMessage, res: ServerResponse): Trace | null {
     const method = (req.method || 'GET').toUpperCase();
     const rawPath = String(req.url || '/').split('?')[0];
-    if (req.headers['x-tracebeam-internal']) return null;
+    if (req.headers['x-obzerver-internal']) return null;
     for (const rule of this.options.http.ignore) if (matchIgnore(rule, method, rawPath, req)) return null;
     const remote = parseTraceparent(req.headers.traceparent);
     const sampled = remote ? remote.sampled : Math.random() < this.options.tracesSampleRate;
@@ -369,7 +369,7 @@ export class Agent implements AgentHooks {
   // ---------------------------------------------------------------- jobs
   job<A extends unknown[], R>(name: string, fn: (...args: A) => R, opts: JobOptions<A> = {}): (...args: A) => R {
     const agent = this;
-    return function tracebeamJob(this: unknown, ...args: A): R {
+    return function obzerverJob(this: unknown, ...args: A): R {
       if (!agent.transport) return fn.apply(this, args);
       const meta = opts.meta?.(...args) || {};
       const trace = new Trace({ kind: 'job', name: meta.name || name, sampled: Math.random() < agent.options.tracesSampleRate });
@@ -440,7 +440,7 @@ export class Agent implements AgentHooks {
     process.once('beforeExit', () => { void this.shutdown(); });
   }
 
-  private spoolFile(): string { return path.join(os.tmpdir(), `tracebeam-spool-${this.options.serviceId.replace(/[^\w.-]/g, '_')}.json`); }
+  private spoolFile(): string { return path.join(os.tmpdir(), `obzerver-spool-${this.options.serviceId.replace(/[^\w.-]/g, '_')}.json`); }
 
   private writeSpool(): void {
     try { if (this.transport) fs.writeFileSync(this.spoolFile(), JSON.stringify(this.transport.q)); } catch { /* ignore */ }

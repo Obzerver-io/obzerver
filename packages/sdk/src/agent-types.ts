@@ -20,6 +20,6 @@ export interface AgentHooks {
 }
 
 /** Symbol stored on the raw IncomingMessage pointing at its Trace (null = ignored). */
-export const kTrace: unique symbol = Symbol.for('tracebeam.trace') as never;
+export const kTrace: unique symbol = Symbol.for('obzerver.trace') as never;
 
 export type TracedRequest = IncomingMessage & { [kTrace]?: Trace | null };

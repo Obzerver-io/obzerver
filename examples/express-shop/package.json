@@ -3,10 +3,10 @@
   "private": true,
   "version": "1.5.0",
   "type": "module",
-  "description": "Example Express 5 service in TypeScript, instrumented with @tracebeam/node via an instrument.ts preload",
+  "description": "Example Express 5 service in TypeScript, instrumented with @obzerver/node via an instrument.ts preload",
   "scripts": { "start": "node --import ./instrument.ts server.ts" },
   "dependencies": {
-    "@tracebeam/node": "^2.0.0",
+    "@obzerver/node": "^2.0.0",
     "express": "^5.1.0",
     "ioredis": "^5.4.0",
     "pg": "^8.13.0"

@@ -59,7 +59,7 @@ export function Layout() {
         <div className="h-[52px] flex items-center gap-2.5 px-4 border-b border-line">
           <Logo />
           <div className="leading-tight">
-            <div className="font-semibold tracking-tight text-[14px]">Tracebeam</div>
+            <div className="font-semibold tracking-tight text-[14px]">Obzerver</div>
             <div className="text-[10.5px] text-mute">Express · Fastify{win.meta?.version ? ` · v${win.meta.version}` : ''}</div>
           </div>
         </div>

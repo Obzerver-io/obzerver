@@ -1,9 +1,9 @@
 // Example Fastify 5 billing service. No tracing code at all:
-// run with `node --import @tracebeam/node/register server.ts` (see package.json).
+// run with `node --import @obzerver/node/register server.ts` (see package.json).
 // The only optional touch is forwarding Fastify's pino logs.
 import Fastify from 'fastify';
 import pg from 'pg';
-import { span, pino } from '@tracebeam/node';
+import { span, pino } from '@obzerver/node';
 
 declare module 'fastify' {
   interface FastifyRequest { user?: { id: string } }

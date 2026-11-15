@@ -4,10 +4,10 @@ import { instrumentExpress } from './instrument/express';
 import { fastifyPlugin, type FastifyPlugin } from './instrument/fastify';
 import { pinoOptions, type PinoOptions } from './instrument/console';
 import type { Counter, Gauge, Summary } from './runtime';
-import type { TracebeamOptions } from './options';
+import type { ObzerverOptions } from './options';
 import type { SpanKind } from './protocol';
 
-export type { TracebeamOptions, IgnoreRule, CaptureOptions, HttpOptions, InstrumentationName } from './options';
+export type { ObzerverOptions, IgnoreRule, CaptureOptions, HttpOptions, InstrumentationName } from './options';
 export type { JobOptions, JobMeta } from './agent';
 export type { Counter, Gauge, Summary } from './runtime';
 export type { PinoOptions } from './instrument/console';
@@ -20,9 +20,9 @@ export interface SpanHandle {
   fail(error: unknown): SpanHandle;
 }
 
-export interface Tracebeam {
+export interface Obzerver {
   /** Start the SDK. Call before express/fastify/pg/ioredis are loaded. Idempotent. */
-  init(options?: TracebeamOptions): Tracebeam;
+  init(options?: ObzerverOptions): Obzerver;
   readonly agent: Agent | null;
   /** Run fn inside a named span (promise-aware). */
   span<T>(name: string, fn: () => T, attrs?: Record<string, unknown>): T;
@@ -37,7 +37,7 @@ export interface Tracebeam {
   currentTraceId(): string | null;
   job<A extends unknown[], R>(name: string, fn: (...args: A) => R, opts?: JobOptions<A>): (...args: A) => R;
   cron<A extends unknown[], R>(name: string, fn: (...args: A) => R): (...args: A) => R;
-  /** new Worker('emails', tracebeam.bullmq(processor)) */
+  /** new Worker('emails', obzerver.bullmq(processor)) */
   bullmq<J extends BullJobLike, R>(processor: (job: J, ...rest: any[]) => R, opts?: { name?: string; queue?: string }): (job: J, ...rest: any[]) => R;
   metrics: {
     counter(name: string, labels?: Record<string, string>): Counter;
@@ -46,7 +46,7 @@ export interface Tracebeam {
   };
   /** Explicit Express instrumentation (normally automatic). */
   express<T>(expressModule: T): T;
-  /** Fastify plugin (not encapsulated): await app.register(tracebeam.fastify) */
+  /** Fastify plugin (not encapsulated): await app.register(obzerver.fastify) */
   fastify: FastifyPlugin;
   /** Spread into pino() or Fastify's logger options. */
   pino(): PinoOptions;
@@ -61,7 +61,7 @@ const getAgent = (): Agent | null => agent;
 const noopSpan: SpanHandle = { end() {}, setAttr: () => noopSpan, addTags: () => noopSpan, fail: () => noopSpan };
 const noop = { inc() {}, set() {}, observe() {} };
 
-type Method = ((...a: unknown[]) => unknown) & { __tracebeam?: boolean };
+type Method = ((...a: unknown[]) => unknown) & { __obzerver?: boolean };
 
 function wrapMethods(target: object, prefix: string): void {
   const seen = new Set<string>();
@@ -70,24 +70,24 @@ function wrapMethods(target: object, prefix: string): void {
     for (const key of Object.getOwnPropertyNames(proto)) {
       if (key === 'constructor' || seen.has(key)) continue;
       const desc = Object.getOwnPropertyDescriptor(proto, key);
-      if (!desc || typeof desc.value !== 'function' || (desc.value as Method).__tracebeam) continue;
+      if (!desc || typeof desc.value !== 'function' || (desc.value as Method).__obzerver) continue;
       seen.add(key);
       const fn = desc.value as Method;
       const name = `${prefix}.${key}`;
       const w = function (this: unknown, ...args: unknown[]) { return ctx.runSpan(name, 'function', fn, { class: prefix, method: key }, this, args); } as Method;
       Object.defineProperty(w, 'name', { value: key });
       Object.defineProperty(w, 'length', { value: fn.length });
-      w.__tracebeam = true;
+      w.__obzerver = true;
       Object.defineProperty(proto, key, { ...desc, value: w });
     }
     proto = Object.getPrototypeOf(proto) as object | null;
   }
 }
 
-const tracebeam: Tracebeam = {
+const obzerver: Obzerver = {
   init(options = {}) {
     if (!agent) agent = new Agent(options).start();
-    return tracebeam;
+    return obzerver;
   },
   get agent() { return agent; },
   span(name, fn, attrs) { return ctx.runSpan(name, 'custom', fn, attrs); },
@@ -123,9 +123,9 @@ const tracebeam: Tracebeam = {
   log(level, message, attrs) { agent?.recordLog(level, message, 'app', attrs); },
   currentTraceId() { return agent ? agent.currentTraceId() : null; },
   job(name, fn, opts) { return agent ? agent.job(name, fn, opts) : fn; },
-  cron(name, fn) { return tracebeam.job(name, fn, { queue: 'cron' }); },
+  cron(name, fn) { return obzerver.job(name, fn, { queue: 'cron' }); },
   bullmq(processor, opts = {}) {
-    return tracebeam.job(opts.name || processor.name || 'job', processor, {
+    return obzerver.job(opts.name || processor.name || 'job', processor, {
       meta: (job) => ({
         name: job?.name,
         queue: job?.queueName || opts.queue,
@@ -145,8 +145,8 @@ const tracebeam: Tracebeam = {
   flush() { return agent ? agent.shutdown() : Promise.resolve(); },
 };
 
-// CommonJS consumers get the API object itself (`require('@tracebeam/node').init()`),
+// CommonJS consumers get the API object itself (`require('@obzerver/node').init()`),
 // ESM consumers can use the default export or named functions.
-export default tracebeam;
-export const { init, span, startSpan, wrap, instrument, tag, setUser, captureError, log, currentTraceId, job, cron, bullmq, metrics, fastify, pino, flush } = tracebeam;
+export default obzerver;
+export const { init, span, startSpan, wrap, instrument, tag, setUser, captureError, log, currentTraceId, job, cron, bullmq, metrics, fastify, pino, flush } = obzerver;
 export { Agent };

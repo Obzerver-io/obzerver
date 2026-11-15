@@ -14,7 +14,7 @@ export interface Redactor {
 const DEFAULT_KEYS = [
   'authorization', 'cookie', 'set-cookie', 'password', 'passwd', 'pwd', 'secret', 'token',
   'access_token', 'refresh_token', 'id_token', 'api_key', 'apikey', 'x-api-key', 'client_secret',
-  'private_key', 'credit_card', 'card_number', 'cvv', 'ssn', 'x-tracebeam-key',
+  'private_key', 'credit_card', 'card_number', 'cvv', 'ssn', 'x-obzerver-key',
 ];
 
 const DEFAULT_PATTERNS: RegExp[] = [

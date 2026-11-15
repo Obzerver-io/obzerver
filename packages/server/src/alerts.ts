@@ -175,7 +175,7 @@ export function createAlerts(db: Db, { publicUrl, log }: { publicUrl?: string | 
       if (ch.type === 'inapp') { deliveries.push({ type: 'inapp', ok: true }); continue; }
       if (!ch.url) continue;
       const body = ch.type === 'slack'
-        ? { text: `${state === 'firing' ? ':rotating_light:' : ':white_check_mark:'} *${rule.name}* — ${state.toUpperCase()}\n${message}${link ? `\n<${link}|Open in Tracebeam>` : ''}` }
+        ? { text: `${state === 'firing' ? ':rotating_light:' : ':white_check_mark:'} *${rule.name}* — ${state.toUpperCase()}\n${message}${link ? `\n<${link}|Open in Obzerver>` : ''}` }
         : { rule: { id: rule.id, name: rule.name, type: rule.type }, state, value, message, link, ts: Date.now() };
       try {
         const res = await fetch(ch.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000) });

@@ -3,7 +3,7 @@
 import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import pg from 'pg';
 import { Redis } from 'ioredis';
-import { instrument, job, cron, span, metrics } from '@tracebeam/node';
+import { instrument, job, cron, span, metrics } from '@obzerver/node';
 
 interface User { id: string }
 type AuthedRequest = Request & { user?: User };

@@ -1,11 +1,11 @@
-# Tracebeam
+# Obzerver
 
 **Zero-config observability for Express and Fastify.** Install the SDK, point it at a collector, and every request, job, error, log line, query and runtime sample streams into a dashboard. You don't wire spans by hand, run a separate collector, design a schema or build dashboards.
 
-Tracebeam is modelled on the product shape of [NestJS Observe](https://www.observe.nestjs.com/), adapted to plain Express 4/5 and Fastify 4/5 apps and fully self-hosted. It is an independent project, not affiliated with NestJS.
+Obzerver is modelled on the product shape of [NestJS Observe](https://www.observe.nestjs.com/), adapted to plain Express 4/5 and Fastify 4/5 apps and fully self-hosted. It is an independent project, not affiliated with NestJS.
 
 ```
-your Express / Fastify app ──@tracebeam/node──▶  tracebeam server  ──▶  dashboard · alerts · MCP
+your Express / Fastify app ──@obzerver/node──▶  obzerver server  ──▶  dashboard · alerts · MCP
      (auto-instrumented)       gzip batches         (Node + SQLite)        (React, served by the server)
 ```
 
@@ -24,9 +24,9 @@ your Express / Fastify app ──@tracebeam/node──▶  tracebeam server  ─
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working), grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
-| **Logs** | `console`, pino (`tracebeam.pino()`) and `tracebeam.log()`, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
-| **Jobs** | `tracebeam.job()`, `tracebeam.cron()`, `tracebeam.bullmq()`: runs, failures, queue wait, attempts. |
-| **Functions** | Own time per handler, middleware and class method (`tracebeam.instrument(OrdersService)`), plus share of total own time. |
+| **Logs** | `console`, pino (`obzerver.pino()`) and `obzerver.log()`, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
+| **Jobs** | `obzerver.job()`, `obzerver.cron()`, `obzerver.bullmq()`: runs, failures, queue wait, attempts. |
+| **Functions** | Own time per handler, middleware and class method (`obzerver.instrument(OrdersService)`), plus share of total own time. |
 | **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. |
 | **Users** | Per-user failure rate, activity replay grouped into sessions, common paths, roll-up by customer (email domain). |
 | **Profiler** | CPU, RSS, heap, event-loop delay p99 and utilization, and GC per instance. Click a memory or event-loop spike to rank the operations running at that moment by deviation from their baseline. |
@@ -58,38 +58,38 @@ npm run seed           # or: npm start -- --seed
 
 ```ts
 // instrument.ts: preloaded so the SDK starts before express/pg/ioredis are imported
-import { init } from '@tracebeam/node';
+import { init } from '@obzerver/node';
 import type { Request } from 'express';
 
 init({
-  serviceId: 'shop-api',                     // or TRACEBEAM_SERVICE
+  serviceId: 'shop-api',                     // or OBZERVER_SERVICE
   serviceVersion: process.env.GIT_SHA,       // enables Releases
   http: { getUserId: (req: Request & { user?: { id: string } }) => req.user?.id },
 });
 ```
 
 ```bash
-TRACEBEAM_KEY=tb_live_… TRACEBEAM_ENDPOINT=http://localhost:4319 node --import ./instrument.ts server.ts
+OBZERVER_KEY=obz_live_… OBZERVER_ENDPOINT=http://localhost:4319 node --import ./instrument.ts server.ts
 ```
 
-Your `server.ts` stays unchanged. Use `import { instrument, metrics, job, span } from '@tracebeam/node'` where you want class-level spans, metrics or jobs.
+Your `server.ts` stays unchanged. Use `import { instrument, metrics, job, span } from '@obzerver/node'` where you want class-level spans, metrics or jobs.
 
 ### Connect a Fastify app
 
 ```ts
 import Fastify from 'fastify';
-import { pino } from '@tracebeam/node';
+import { pino } from '@obzerver/node';
 
-const app = Fastify({ logger: { ...pino() } }); // optional: forward Fastify's logs to Tracebeam
+const app = Fastify({ logger: { ...pino() } }); // optional: forward Fastify's logs to Obzerver
 // Instances are detected automatically through diagnostics_channel.
-// Explicit form if you prefer: await app.register(fastify) with `import { fastify } from '@tracebeam/node'`
+// Explicit form if you prefer: await app.register(fastify) with `import { fastify } from '@obzerver/node'`
 ```
 
 ### Zero code
 
 ```bash
-TRACEBEAM_KEY=… TRACEBEAM_ENDPOINT=… TRACEBEAM_SERVICE=api node --import @tracebeam/node/register server.ts
-node -r @tracebeam/node/register dist/server.js      # compiled / CommonJS apps
+OBZERVER_KEY=… OBZERVER_ENDPOINT=… OBZERVER_SERVICE=api node --import @obzerver/node/register server.ts
+node -r @obzerver/node/register dist/server.js      # compiled / CommonJS apps
 ```
 
 ### Full demo (two services, Postgres, Redis, traffic)
@@ -111,14 +111,14 @@ Checkout calls billing, so you get distributed traces.
 docker compose up -d   # collector + dashboard on :4319, data in a volume
 ```
 
-## SDK reference (`@tracebeam/node`)
+## SDK reference (`@obzerver/node`)
 
 | Option | Default | |
 |---|---|---|
-| `appKey` | `TRACEBEAM_KEY` | Ingest key from **Setup & settings** |
-| `endpoint` | `TRACEBEAM_ENDPOINT` or `http://localhost:4319` | Collector URL |
-| `serviceId` | `TRACEBEAM_SERVICE` or package name | |
-| `serviceVersion` | `TRACEBEAM_VERSION`, `GIT_SHA`, package version | Tags every request with its release |
+| `appKey` | `OBZERVER_KEY` | Ingest key from **Setup & settings** |
+| `endpoint` | `OBZERVER_ENDPOINT` or `http://localhost:4319` | Collector URL |
+| `serviceId` | `OBZERVER_SERVICE` or package name | |
+| `serviceVersion` | `OBZERVER_VERSION`, `GIT_SHA`, package version | Tags every request with its release |
 | `tracesSampleRate` | `1` | Share of executions that keep full spans. Failed and slow executions always keep them. Counts are always exact. |
 | `flushInterval` | `5000` | ms between batches (gzip) |
 | `runtimeMetricsInterval` | `15000` | ms between runtime samples |
@@ -132,30 +132,30 @@ docker compose up -d   # collector + dashboard on :4319, data in a volume
 | `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `console` |
 | `enabled` | `true` | `false` makes the SDK a no-op |
 
-API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@tracebeam/node/protocol`.
+API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
 
 How it works: the SDK gives every incoming request on any `http`/`https` server its own `AsyncLocalStorage` context, so plain `http.createServer` apps are traced too. Express is instrumented through its public `Router`/`Route` prototypes, preserving handler arity so error handlers still work. Fastify is instrumented via `onRoute`/`onRequest`/`onError` hooks. Database drivers are patched at the prototype level. Telemetry the SDK can't send because of a crash is spooled to disk and sent on next start.
 
-## Server reference (`@tracebeam/server`)
+## Server reference (`@obzerver/server`)
 
 | Env | Default | |
 |---|---|---|
 | `PORT` | `4319` | |
-| `TRACEBEAM_DB` | `./.tracebeam/tracebeam.db` | SQLite file |
-| `TRACEBEAM_PASSWORD` | — | Protects the dashboard and API with a session cookie |
-| `TRACEBEAM_RETENTION_DAYS` | `7` | |
-| `TRACEBEAM_PUBLIC_URL` | — | Used in alert links |
-| `TRACEBEAM_OPEN_INGEST` | `false` | Accept telemetry without a key |
-| `TRACEBEAM_DEFAULT_KEY` | random | Fixed ingest key on first run |
+| `OBZERVER_DB` | `./.obzerver/obzerver.db` | SQLite file |
+| `OBZERVER_PASSWORD` | — | Protects the dashboard and API with a session cookie |
+| `OBZERVER_RETENTION_DAYS` | `7` | |
+| `OBZERVER_PUBLIC_URL` | — | Used in alert links |
+| `OBZERVER_OPEN_INGEST` | `false` | Accept telemetry without a key |
+| `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run |
 
-CLI (`packages/server/dist/cli.js`, the `tracebeam` bin): `tracebeam [start] [--port] [--db] [--seed]`, `tracebeam seed [--hours 24] [--rpm 40]`, `tracebeam keys`, `tracebeam version`.
+CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys`, `obzerver version`.
 
 ### MCP
 
 Copy the config from **Setup & settings**, or:
 
 ```bash
-claude mcp add --transport http tracebeam http://localhost:4319/mcp --header "Authorization: Bearer <mcp token>"
+claude mcp add --transport http obzerver http://localhost:4319/mcp --header "Authorization: Bearer <mcp token>"
 ```
 
 The token can only read. Rotating it from the dashboard revokes the old one.
@@ -165,8 +165,8 @@ The token can only read. Rotating it from the dashboard revokes the old one.
 All source is TypeScript (`strict`).
 
 ```
-packages/sdk         @tracebeam/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
-packages/server      @tracebeam/server: Fastify collector, query API, alerts, issues, MCP, demo seeder (ESM, dist/)
+packages/sdk         @obzerver/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
+packages/server      @obzerver/server: Fastify collector, query API, alerts, issues, MCP, demo seeder (ESM, dist/)
 packages/dashboard   React + Vite + Tailwind + Recharts UI, built into packages/server/public
 examples/            express-shop (Express 5) and fastify-billing (Fastify 5), run directly as .ts
 scripts/             demo.ts launcher and traffic.ts generator
@@ -189,8 +189,8 @@ Every release is tagged in git (`git tag` lists `v1`, `v2`, …), and all packag
 
 ## Differences from NestJS Observe, and current limits
 
-- Attribution is by **function and middleware name** and by classes you pass to `tracebeam.instrument()`. Express and Fastify have no DI container to discover classes automatically.
+- Attribution is by **function and middleware name** and by classes you pass to `obzerver.instrument()`. Express and Fastify have no DI container to discover classes automatically.
 - Single tenant: one installation is one project. Multiple ingest keys are supported, but teams, SSO and billing are not.
 - Not included: email notifications (use the webhook or Slack channels), public status pages, SLO burn-rate objects, and production "rules".
 - SQLite is fine for a few million events a day on one box. For more, put the collector behind a queue or shard by service.
-- Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `tracebeam.wrap()` or `tracebeam.span()`.
+- Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `obzerver.wrap()` or `obzerver.span()`.

@@ -1,4 +1,4 @@
-// Wire format between @tracebeam/node and @tracebeam/server (POST /v1/ingest, gzip JSON).
+// Wire format between @obzerver/node and @obzerver/server (POST /v1/ingest, gzip JSON).
 
 export interface StackFrame {
   fn: string;

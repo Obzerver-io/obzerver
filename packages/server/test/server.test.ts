@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { IngestPayload } from '@tracebeam/node/protocol';
+import type { IngestPayload } from '@obzerver/node/protocol';
 import { createServer } from '../dist/server.js';
 import { generate } from '../dist/seed.js';
 
@@ -25,7 +25,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
   await t.test('accepts gzipped SDK payloads', async () => {
     const now = Date.now();
     const payload: IngestPayload = {
-      sdk: { name: '@tracebeam/node', version: '2.0.0' },
+      sdk: { name: '@obzerver/node', version: '2.0.0' },
       service: { id: 'api', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
       traces: [{
         traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http', name: 'GET /x', method: 'GET', route: '/x', path: '/x', status: 500, ts: now, duration: 12,
@@ -38,7 +38,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
       errors: [{ ts: now, class: 'Error', message: 'bad', stack: '', frames: [], fingerprint: 'fp1', status: 500, handled: false, code: null, traceId: 'a'.repeat(32), operation: 'GET /x' }],
       logs: [{ ts: now, level: 'error', message: 'bad thing', logger: null, traceId: 'a'.repeat(32), spanId: null }],
     };
-    const r = await send('POST', '/v1/ingest', zlib.gzipSync(JSON.stringify(payload)), { 'x-tracebeam-key': 'k_test', 'content-type': 'application/json', 'content-encoding': 'gzip' });
+    const r = await send('POST', '/v1/ingest', zlib.gzipSync(JSON.stringify(payload)), { 'x-obzerver-key': 'k_test', 'content-type': 'application/json', 'content-encoding': 'gzip' });
     assert.equal(r.status, 200, r.body);
     assert.deepEqual(r.json().accepted, { traces: 1, spans: 1, errors: 1, logs: 1, runtime: 0, metrics: 0 });
     await new Promise((res) => setImmediate(res));
@@ -89,7 +89,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     assert.equal((await send('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize' })).status, 401);
     const call = (body: unknown) => send('POST', '/mcp', body, { authorization: `Bearer ${token}` });
     const init = (await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
-    assert.equal(init.result.serverInfo.name, 'tracebeam');
+    assert.equal(init.result.serverInfo.name, 'obzerver');
     assert.equal(init.result.serverInfo.version, '2.0.0');
     assert.equal((await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
     const tools = (await call({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json().result.tools as Json[];

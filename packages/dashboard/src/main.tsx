@@ -45,7 +45,7 @@ function Login({ onDone }: { onDone: () => void }) {
         e.preventDefault();
         try { await api('/api/auth/login', { method: 'POST', json: { password: pw } }); onDone(); } catch { setErr('Wrong password'); }
       }}>
-        <div className="flex items-center gap-2.5"><Logo size={28} /><div className="font-semibold text-[16px]">Tracebeam</div></div>
+        <div className="flex items-center gap-2.5"><Logo size={28} /><div className="font-semibold text-[16px]">Obzerver</div></div>
         <input type="password" autoFocus className="input" placeholder="Dashboard password" value={pw} onChange={(e) => setPw(e.target.value)} />
         {err && <div className="text-[#ff8a8a] text-[12px]">{err}</div>}
         <button className="btn btn-primary justify-center">Sign in</button>
@@ -60,8 +60,8 @@ function App() {
   useEffect(() => {
     check();
     const h = () => setAuth('login');
-    window.addEventListener('tb:unauthorized', h);
-    return () => window.removeEventListener('tb:unauthorized', h);
+    window.addEventListener('obz:unauthorized', h);
+    return () => window.removeEventListener('obz:unauthorized', h);
   }, []);
   if (auth === 'loading') return <Spinner />;
   if (auth === 'login') return <Login onDone={() => setAuth('ok')} />;

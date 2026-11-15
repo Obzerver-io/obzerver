@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { IngestPayload } from '@tracebeam/node/protocol';
+import type { IngestPayload } from '@obzerver/node/protocol';
 import { Db, bootstrap, getSetting, setSetting, randomKey, retention, type Row } from './db.js';
 import { createIngest, type Ingest } from './ingest.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
@@ -34,7 +34,7 @@ export interface ServerConfig {
   publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; logger: boolean; publicDir: string;
 }
 
-export interface TracebeamServer {
+export interface ObzerverServer {
   app: FastifyInstance;
   db: Db;
   config: ServerConfig;
@@ -52,17 +52,17 @@ interface IssuePatch { title?: string; status?: string; severity?: string; owner
 
 const badRequest = (msg: string) => Object.assign(new Error(msg), { statusCode: 400 });
 
-export async function createServer(opts: ServerOptions = {}): Promise<TracebeamServer> {
+export async function createServer(opts: ServerOptions = {}): Promise<ObzerverServer> {
   const env = process.env;
   const config: ServerConfig = {
-    port: Number(opts.port ?? env.PORT ?? env.TRACEBEAM_PORT ?? 4319),
+    port: Number(opts.port ?? env.PORT ?? env.OBZERVER_PORT ?? 4319),
     host: opts.host ?? env.HOST ?? '0.0.0.0',
-    dbFile: opts.dbFile ?? env.TRACEBEAM_DB ?? path.resolve(process.cwd(), '.tracebeam/tracebeam.db'),
-    password: opts.password ?? env.TRACEBEAM_PASSWORD ?? '',
-    openIngest: opts.openIngest ?? env.TRACEBEAM_OPEN_INGEST === 'true',
-    retentionDays: Number(opts.retentionDays ?? env.TRACEBEAM_RETENTION_DAYS ?? 7),
-    publicUrl: opts.publicUrl ?? env.TRACEBEAM_PUBLIC_URL ?? null,
-    defaultKey: opts.defaultKey ?? env.TRACEBEAM_DEFAULT_KEY ?? null,
+    dbFile: opts.dbFile ?? env.OBZERVER_DB ?? path.resolve(process.cwd(), '.obzerver/obzerver.db'),
+    password: opts.password ?? env.OBZERVER_PASSWORD ?? '',
+    openIngest: opts.openIngest ?? env.OBZERVER_OPEN_INGEST === 'true',
+    retentionDays: Number(opts.retentionDays ?? env.OBZERVER_RETENTION_DAYS ?? 7),
+    publicUrl: opts.publicUrl ?? env.OBZERVER_PUBLIC_URL ?? null,
+    defaultKey: opts.defaultKey ?? env.OBZERVER_DEFAULT_KEY ?? null,
     alertIntervalMs: Number(opts.alertIntervalMs ?? 30000),
     logger: opts.logger ?? false,
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
@@ -70,7 +70,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TracebeamS
 
   const db = new Db(config.dbFile);
   bootstrap(db, { defaultKey: config.defaultKey });
-  const log = (m: string) => process.stdout.write(`[tracebeam] ${m}\n`);
+  const log = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
   const alerts = createAlerts(db, { publicUrl: config.publicUrl, log });
   const ingest = createIngest(db, { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); } });
   const mcp = mcpHandler(db);
@@ -81,7 +81,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TracebeamS
   // ---------------------------------------------------------------- auth
   const sign = (exp: number | string): string => `${exp}.${crypto.createHmac('sha256', secret).update(String(exp)).digest('hex')}`;
   const validSession = (cookie: string | undefined): boolean => {
-    const m = cookie ? /(?:^|;\s*)tb_session=([^;]+)/.exec(cookie) : null;
+    const m = cookie ? /(?:^|;\s*)obz_session=([^;]+)/.exec(cookie) : null;
     if (!m) return false;
     const [exp] = m[1].split('.');
     const expected = sign(exp);
@@ -98,12 +98,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<TracebeamS
     const a = Buffer.from(String(req.body?.password || ''));
     const b = Buffer.from(config.password);
     if (!config.password || (a.length === b.length && crypto.timingSafeEqual(a, b))) {
-      reply.header('set-cookie', `tb_session=${sign(Date.now() + 30 * 86400e3)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 86400}`);
+      reply.header('set-cookie', `obz_session=${sign(Date.now() + 30 * 86400e3)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 86400}`);
       return { ok: true };
     }
     return reply.code(401).send({ ok: false });
   });
-  app.post('/api/auth/logout', async (_req, reply) => { reply.header('set-cookie', 'tb_session=; Path=/; Max-Age=0'); return { ok: true }; });
+  app.post('/api/auth/logout', async (_req, reply) => { reply.header('set-cookie', 'obz_session=; Path=/; Max-Age=0'); return { ok: true }; });
 
   // ---------------------------------------------------------------- ingest
   const keyCache = new Map<string, { ok: boolean; until: number }>();
@@ -125,7 +125,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TracebeamS
       return payload.pipe(zlib.createGunzip());
     });
     scope.post<{ Body: IngestPayload }>('/v1/ingest', async (req, reply) => {
-      const header = req.headers['x-tracebeam-key'];
+      const header = req.headers['x-obzerver-key'];
       const key = (Array.isArray(header) ? header[0] : header) || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
       if (!checkKey(key)) return reply.code(401).send({ error: 'invalid app key' });
       if (!req.body || typeof req.body !== 'object') return reply.code(400).send({ error: 'expected JSON body' });
@@ -283,11 +283,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<TracebeamS
     };
   });
   app.post<{ Body: { name?: string } }>('/api/keys', async (req) => {
-    const key = randomKey('tb_live');
+    const key = randomKey('obz_live');
     return { id: db.run('INSERT INTO keys(name, key, created) VALUES(?, ?, ?)', String(req.body?.name || 'key'), key, Date.now()).lastId, key };
   });
   app.delete<IdParam>('/api/keys/:id', async (req) => { db.run('UPDATE keys SET revoked = 1 WHERE id = ?', Number(req.params.id)); keyCache.clear(); return { ok: true }; });
-  app.post('/api/settings/mcp-token', async () => { const token = randomKey('tb_mcp'); setSetting(db, 'mcp_token', token); return { token }; });
+  app.post('/api/settings/mcp-token', async () => { const token = randomKey('obz_mcp'); setSetting(db, 'mcp_token', token); return { token }; });
 
   // ---------------------------------------------------------------- dashboard
   if (fs.existsSync(path.join(config.publicDir, 'index.html'))) {
@@ -302,7 +302,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<TracebeamS
       return reply.sendFile('index.html');
     });
   } else {
-    app.get('/', async () => ({ name: 'tracebeam', note: 'Dashboard not built. Run `npm run build` at the repo root.' }));
+    app.get('/', async () => ({ name: 'obzerver', note: 'Dashboard not built. Run `npm run build` at the repo root.' }));
   }
 
   // ---------------------------------------------------------------- background

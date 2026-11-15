@@ -9,22 +9,22 @@ export function SetupSnippets() {
   const [fw, setFw] = useState<'express' | 'fastify' | 'zero'>('express');
   const key = data?.keys?.find((k: any) => !k.revoked)?.key || '<your-key>';
   const endpoint = data?.endpoint || 'http://localhost:4319';
-  const env = `TRACEBEAM_KEY=${key}\nTRACEBEAM_ENDPOINT=${endpoint}\nTRACEBEAM_SERVICE=my-api`;
+  const env = `OBZERVER_KEY=${key}\nOBZERVER_ENDPOINT=${endpoint}\nOBZERVER_SERVICE=my-api`;
   const snippets = {
     zero: `# no code changes: preload the SDK
-npm i @tracebeam/node
+npm i @obzerver/node
 
 ${env.split('\n').join(' \\\n')} \\
-  node --import @tracebeam/node/register server.ts
+  node --import @obzerver/node/register server.ts
 
 # compiled or CommonJS apps
-node -r @tracebeam/node/register dist/server.js`,
+node -r @obzerver/node/register dist/server.js`,
     express: `// instrument.ts: loaded first with  node --import ./instrument.ts server.ts
-import { init } from '@tracebeam/node';
+import { init } from '@obzerver/node';
 import type { Request } from 'express';
 
 init({
-  serviceId: 'shop-api',                 // or TRACEBEAM_SERVICE
+  serviceId: 'shop-api',                 // or OBZERVER_SERVICE
   serviceVersion: process.env.GIT_SHA,   // enables Releases
   http: { getUserId: (req: Request & { user?: { id: string } }) => req.user?.id },
 });
@@ -37,12 +37,12 @@ app.get('/orders/:id', async (req, res) => {
 });
 app.listen(3000);`,
     fastify: `// instrument.ts: loaded first with  node --import ./instrument.ts server.ts
-import { init } from '@tracebeam/node';
+import { init } from '@obzerver/node';
 init({ serviceId: 'billing' });
 
 // server.ts
 import Fastify from 'fastify';
-import { pino } from '@tracebeam/node';
+import { pino } from '@obzerver/node';
 
 const app = Fastify({ logger: { ...pino() } }); // optional: forward Fastify's logs
 // Instances are picked up automatically via diagnostics_channel.
@@ -73,8 +73,8 @@ export default function SettingsPage() {
   const [newKey, setNewKey] = useState('');
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
-  const mcpJson = JSON.stringify({ mcpServers: { tracebeam: { type: 'http', url: data.mcp.url, headers: { Authorization: `Bearer ${data.mcp.token}` } } } }, null, 2);
-  const claudeCmd = `claude mcp add --transport http tracebeam ${data.mcp.url} --header "Authorization: Bearer ${data.mcp.token}"`;
+  const mcpJson = JSON.stringify({ mcpServers: { obzerver: { type: 'http', url: data.mcp.url, headers: { Authorization: `Bearer ${data.mcp.token}` } } } }, null, 2);
+  const claudeCmd = `claude mcp add --transport http obzerver ${data.mcp.url} --header "Authorization: Bearer ${data.mcp.token}"`;
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<SettingsIcon size={18} className="text-brand" />} title="Setup & settings" sub={`Collector at ${data.endpoint} · data kept for ${data.retentionDays} days${data.passwordProtected ? ' · dashboard password protected' : ''}`} />

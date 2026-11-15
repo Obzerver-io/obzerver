@@ -17,7 +17,7 @@ export default function Users() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<UsersIcon size={18} className="text-brand" />} title="Users"
-        sub={<>Who is affected. Users come from <span className="mono">req.user.id</span>, the <span className="mono">http.getUserId</span> option or <span className="mono">tracebeam.setUser()</span>.</>} />
+        sub={<>Who is affected. Users come from <span className="mono">req.user.id</span>, the <span className="mono">http.getUserId</span> option or <span className="mono">obzerver.setUser()</span>.</>} />
       <Card pad={false} title={
         <div className="flex items-center gap-2">
           <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><input className="input pl-8 w-[260px] h-7" placeholder="Filter" value={q} onChange={(e) => setQ(e.target.value)} /></div>

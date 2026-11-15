@@ -25,7 +25,7 @@ export default function Releases() {
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Rocket size={18} className="text-brand" />} title="Releases"
         sub={<>Each <span className="mono">serviceVersion</span> compared with the one before it: 5xx rate, latency, new error groups, and what changed in the code path.</>} />
-      {data.length === 0 ? <Card><Empty title="No releases yet">Set serviceVersion (or TRACEBEAM_VERSION / GIT_SHA) so every request is tagged with the release that served it.</Empty></Card> : (
+      {data.length === 0 ? <Card><Empty title="No releases yet">Set serviceVersion (or OBZERVER_VERSION / GIT_SHA) so every request is tagged with the release that served it.</Empty></Card> : (
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(380px,40%)_1fr] gap-3 items-start">
           <Card pad={false}>
             <DataTable rows={data} rowKey={(r: any) => r.service + r.version} onRow={(r: any) => setOpen({ service: r.service, version: r.version })}

@@ -29,8 +29,8 @@ export default function Metrics() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Gauge size={18} className="text-brand" />} title="Custom metrics"
-        sub={<>Counters, gauges and summaries your code reports: <span className="mono">tracebeam.metrics.counter('orders_created', {'{'} channel {'}'}).inc()</span></>} />
-      {names.length === 0 ? <Card><Empty title="No custom metrics yet">Report business numbers with tracebeam.metrics.counter / gauge / summary. They are aggregated in-process and flushed every 10s.</Empty></Card> : (
+        sub={<>Counters, gauges and summaries your code reports: <span className="mono">obzerver.metrics.counter('orders_created', {'{'} channel {'}'}).inc()</span></>} />
+      {names.length === 0 ? <Card><Empty title="No custom metrics yet">Report business numbers with obzerver.metrics.counter / gauge / summary. They are aggregated in-process and flushed every 10s.</Empty></Card> : (
         <div className="grid grid-cols-[240px_1fr] gap-3">
           <Card pad={false} title="Metrics">
             <div className="py-1.5">

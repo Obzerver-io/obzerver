@@ -4,7 +4,7 @@ import type { ClientRequest, IncomingMessage, ServerResponse } from 'node:http';
 import { als, runSpan, startSpan, traceparentFor } from '../context';
 import { kTrace, type AgentHooks, type TracedRequest } from '../agent-types';
 
-const kPatched = Symbol.for('tracebeam.patched');
+const kPatched = Symbol.for('obzerver.patched');
 type Patchable = Function & { [kPatched]?: boolean };
 
 /**
@@ -49,7 +49,7 @@ function wrapRequestFn(agent: AgentHooks, mod: { request: RequestFn }): void {
     if (!store || store.trace.finished) return call();
     for (const a of args) {
       const h = a && typeof a === 'object' ? (a as { headers?: Record<string, unknown> }).headers : undefined;
-      if (h && (h['x-tracebeam-internal'] || h['X-Tracebeam-Internal'])) return call();
+      if (h && (h['x-obzerver-internal'] || h['X-Obzerver-Internal'])) return call();
     }
     const span = startSpan('http', 'http');
     let req: ClientRequest;

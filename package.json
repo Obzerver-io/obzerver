@@ -1,5 +1,5 @@
 {
-  "name": "tracebeam",
+  "name": "obzerver",
   "private": true,
   "version": "2.0.0",
   "type": "module",
@@ -12,14 +12,14 @@
     "examples/fastify-billing"
   ],
   "scripts": {
-    "build": "npm run build -w @tracebeam/node && npm run build -w @tracebeam/server && npm run build -w @tracebeam/dashboard",
+    "build": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && npm run build -w @obzerver/dashboard",
     "typecheck": "tsc -p packages/sdk --noEmit && tsc -p packages/server --noEmit && tsc -p packages/dashboard --noEmit && tsc -p tsconfig.json",
-    "test": "npm run build -w @tracebeam/node && npm run build -w @tracebeam/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/server/test/server.test.ts",
+    "test": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/server/test/server.test.ts",
     "start": "node packages/server/dist/cli.js",
     "seed": "node packages/server/dist/cli.js seed",
     "demo": "node scripts/demo.ts",
     "traffic": "node scripts/traffic.ts",
-    "dev:dashboard": "npm run dev -w @tracebeam/dashboard"
+    "dev:dashboard": "npm run dev -w @obzerver/dashboard"
   },
   "engines": {
     "node": ">=22.18"

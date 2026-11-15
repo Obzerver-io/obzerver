@@ -41,7 +41,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
             <DataTable rows={rows} initialSort="calls" onRow={(o) => nav(link(opLink(kind, o.service, o.name)))} rowKey={(o) => o.service + o.name}
-              empty={<Empty title={isJob ? 'No jobs in this window' : 'No requests in this window'}>{isJob ? 'Wrap processors with tracebeam.bullmq(), tracebeam.job() or tracebeam.cron().' : 'Send some traffic to an instrumented app.'}</Empty>}
+              empty={<Empty title={isJob ? 'No jobs in this window' : 'No requests in this window'}>{isJob ? 'Wrap processors with obzerver.bullmq(), obzerver.job() or obzerver.cron().' : 'Send some traffic to an instrumented app.'}</Empty>}
               cols={[
                 { key: 'name', label: isJob ? 'Job' : 'Route', sort: (o) => o.name, render: (o) => <div className="min-w-0"><OpName name={o.name} /></div> },
                 { key: 'service', label: 'Application', sort: (o) => o.service, render: (o) => <span className="text-ink2">{o.service}</span> },

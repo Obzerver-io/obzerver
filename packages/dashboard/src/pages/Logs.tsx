@@ -67,7 +67,7 @@ export default function Logs() {
       } right={<button className={`btn h-7 ${tail ? 'btn-primary' : ''}`} onClick={() => setTail(!tail)}><Radio size={13} />{tail ? 'Tailing…' : 'Live tail'}</button>}>
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : all.length === 0 ? (
-            <Empty title="No logs in this window">Logs are forwarded from console, pino and tracebeam.log() (forwardLogs is on by default).</Empty>
+            <Empty title="No logs in this window">Logs are forwarded from console, pino and obzerver.log() (forwardLogs is on by default).</Empty>
           ) : <div className="max-h-[calc(100vh-380px)] min-h-[300px] overflow-auto">{all.map((l) => <LogLine key={l.id} l={l} showService />)}</div>}
         </div>
       </Card>

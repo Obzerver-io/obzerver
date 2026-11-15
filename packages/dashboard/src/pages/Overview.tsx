@@ -119,7 +119,7 @@ function Onboarding() {
         <p className="text-ink2 mt-1">Add the SDK to an Express or Fastify app and send it some traffic. Requests, errors, logs and traces show up here within seconds. No spans to wire by hand.</p>
       </div>
       <SetupSnippets />
-      <div className="text-mute text-[12.5px]">Just exploring? Run <span className="mono text-ink2">npx tracebeam seed</span> to load 24 hours of demo telemetry.</div>
+      <div className="text-mute text-[12.5px]">Just exploring? Run <span className="mono text-ink2">npx obzerver seed</span> to load 24 hours of demo telemetry.</div>
     </div>
   );
 }

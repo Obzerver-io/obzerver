@@ -2,7 +2,7 @@
 // every dashboard view has something to show. Payloads use the SDK wire types
 // and go through the same ingest path as live telemetry.
 import crypto from 'node:crypto';
-import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData } from '@tracebeam/node/protocol';
+import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData } from '@obzerver/node/protocol';
 import type { Ingest } from './ingest.js';
 import { VERSION } from './version.js';
 
@@ -136,7 +136,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     let b = batches.get(k);
     if (!b) {
       const frameworks = service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : ['express@5', 'pg', 'ioredis'];
-      b = { sdk: { name: '@tracebeam/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
+      b = { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
       batches.set(k, b);
     }
     return b;

@@ -1,6 +1,6 @@
 // Read-side queries shared by the dashboard API and the MCP server.
 import type { Db, Row } from './db.js';
-import type { StackFrame } from '@tracebeam/node/protocol';
+import type { StackFrame } from '@obzerver/node/protocol';
 import { VERSION } from './version.js';
 
 // ------------------------------------------------------------------ types
@@ -851,7 +851,7 @@ export function agentPrompt(db: Db, id: number | string): string | null {
   const lines: string[] = [
     `# Investigate: ${e.name} (${e.service}${e.version ? `@${e.version}` : ''})`,
     '',
-    'You are debugging a production issue reported by Tracebeam. Find the root cause and propose a minimal diff with tests.',
+    'You are debugging a production issue reported by Obzerver. Find the root cause and propose a minimal diff with tests.',
     '',
     '## Context',
     `- Operation: \`${e.name}\` (${e.kind})`,

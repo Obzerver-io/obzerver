@@ -99,8 +99,8 @@ export class Transport {
           'content-type': 'application/json',
           'content-encoding': 'gzip',
           'content-length': body.length,
-          'x-tracebeam-key': this.appKey || '',
-          'x-tracebeam-internal': '1',
+          'x-obzerver-key': this.appKey || '',
+          'x-obzerver-internal': '1',
         },
         timeout: 10000,
       }, (res) => {
@@ -109,7 +109,7 @@ export class Transport {
         res.on('end', () => {
           const code = res.statusCode ?? 0;
           if (code >= 200 && code < 300) resolve();
-          else if (code === 401) { this.log('collector rejected the app key (401). Check TRACEBEAM_KEY.'); resolve(); }
+          else if (code === 401) { this.log('collector rejected the app key (401). Check OBZERVER_KEY.'); resolve(); }
           else reject(new Error(`HTTP ${code} ${text.slice(0, 200)}`));
         });
       });
