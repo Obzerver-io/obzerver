@@ -21,6 +21,7 @@ Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo s
 
 ### Fixed
 - A status-page test failed at some times of day: seeded demo traffic could legitimately open an automatic incident on another component. The assertions now look at the component under test only.
+- The demo's release `1.5.0` showed **Changed** instead of **Regression** at some hours of the day: in quiet hours the seeded coupon bug (11% of checkouts) was too small for the 5xx significance test. It now fails 20% of checkouts and reads as a regression at every hour. The verdict logic itself is unchanged.
 
 ## v0.4.0
 

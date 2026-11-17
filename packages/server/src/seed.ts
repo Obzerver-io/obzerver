@@ -239,7 +239,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         t.cursor = c.start + 0.1;
         q(c, 'coupon', 1.5);
         t.close(c, 0.1);
-        if (version === '1.5.0' && chance(0.11)) { c.error = ERR.coupon.message; status = 500; err = ERR.coupon; t.close(s); break; }
+        if (version === '1.5.0' && chance(0.2)) { c.error = ERR.coupon.message; status = 500; err = ERR.coupon; t.close(s); break; }
         if (busy && chance(0.04)) { status = 503; err = ERR.timeout; t.add(s, 'Pool.connect', 'function', logn(2000, 0.1), undefined, { error: ERR.timeout.message }); t.close(s); break; }
         const pay = t.add(s, 'PaymentsService.charge', 'function', 0, undefined, { advance: false });
         t.cursor = pay.start + 0.2;
