@@ -80,6 +80,7 @@ Fastify users can also register the `fastify` plugin export instead of relying o
 | `serviceVersion` | `OBZERVER_VERSION`, `GIT_SHA` | `version` from your package.json (enables the Releases view) |
 | `environment` | `OBZERVER_ENV`, `NODE_ENV` | `development` |
 | `tracesSampleRate` | `OBZERVER_SAMPLE_RATE` | `1` |
+| `tracePreflights` | `OBZERVER_TRACE_PREFLIGHTS` | `false`: OPTIONS requests (CORS preflights) are not recorded. Set to `true` to record them |
 | `enabled` | `OBZERVER_ENABLED` | `true` |
 | `instrument` | — | all on: `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `console` |
 

@@ -2,6 +2,18 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.3.3
+
+### Changed
+- **OPTIONS requests (CORS preflights) are no longer traced by default.** Browsers send one before many cross-origin calls, so they used to double the request count of an API behind CORS and pull average latency down. They are skipped for Express, Fastify and plain `http` alike, with no trace, no spans and nothing sent.
+  To record them again:
+
+  ```ts
+  init({ tracePreflights: true }) // Set to true to record OPTIONS preflight calls
+  ```
+
+  or set `OBZERVER_TRACE_PREFLIGHTS=true` for the zero-code `--import @obzerver/node/register` setup.
+
 ## v0.3.2
 
 **The server ships as a Docker image.**

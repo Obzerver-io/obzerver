@@ -151,6 +151,7 @@ What the image does:
 | `serviceId` | `OBZERVER_SERVICE` or package name | |
 | `serviceVersion` | `OBZERVER_VERSION`, `GIT_SHA`, package version | Tags every request with its release |
 | `tracesSampleRate` | `1` | Share of executions that keep full spans. Failed and slow executions always keep them. Counts are always exact. |
+| `tracePreflights` | `false` | Record OPTIONS requests (CORS preflights). Off by default so they don't flood Requests or skew latency. Env: `OBZERVER_TRACE_PREFLIGHTS=true` |
 | `flushInterval` | `5000` | ms between batches (gzip) |
 | `runtimeMetricsInterval` | `15000` | ms between runtime samples |
 | `forwardLogs` | `true` | Forward console output |
@@ -230,7 +231,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.3.2`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.3.3`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

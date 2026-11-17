@@ -59,6 +59,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   const fapp = Fastify();
   fapp.get<{ Params: { id: string } }>('/invoices/:id', async function getInvoice(req) { await sleep(2); return { id: req.params.id }; });
   fapp.get('/explode', async function explode() { throw new Error('fastify kaboom'); });
+  fapp.options('/invoices/:id', async function invoicePreflight(_req, reply) { reply.code(204).header('access-control-allow-origin', '*').send(); });
   await fapp.listen({ port: 0 });
   const fport = portOf(fapp.server);
 
@@ -73,6 +74,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     const inv = await (await fetch(`http://127.0.0.1:${fport}/invoices/${o.id}`)).json();
     res.json({ o, inv });
   });
+  app.options('/orders/:id', function orderPreflight(_req, res) { res.set('access-control-allow-origin', '*').sendStatus(204); });
   app.get('/missing', (_req, _res, next) => { next(Object.assign(new Error('nope'), { status: 404 })); });
   app.use(function onError(err: Error & { status?: number }, _req: import('express').Request, res: import('express').Response, _next: import('express').NextFunction) {
     res.status(err.status || 500).json({ error: err.message });
@@ -89,6 +91,18 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   assert.equal((await fetch(`http://127.0.0.1:${fport}/explode`)).status, 500);
   await fetch(`http://127.0.0.1:${pport}/items/12345/detail`);
 
+  // CORS preflights: skipped by default, recorded once tracePreflights is on.
+  const preflight = { method: 'OPTIONS', headers: { origin: 'https://app.example', 'access-control-request-method': 'POST' } };
+  assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/7`, preflight)).status, 204);
+  assert.equal((await fetch(`http://127.0.0.1:${fport}/invoices/7`, preflight)).status, 204);
+  await fetch(`http://127.0.0.1:${pport}/anything`, preflight);
+  await sleep(50); await obzerver.flush();
+  const preflightsWhenOff = received.traces.filter((x) => x.method === 'OPTIONS').length;
+  (obzerver.agent!.options as { tracePreflights: boolean }).tracePreflights = true;
+  assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/8`, preflight)).status, 204);
+  assert.equal((await fetch(`http://127.0.0.1:${fport}/invoices/8`, preflight)).status, 204);
+  (obzerver.agent!.options as { tracePreflights: boolean }).tracePreflights = false;
+
   const job = obzerver.job('nightly-report', async (n: number) => { await sleep(3); if (n > 1) throw new Error('report failed'); }, { queue: 'reports' });
   await job(1);
   await assert.rejects(job(2), /report failed/);
@@ -100,6 +114,12 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
 
   const byName = (n: string) => received.traces.filter((x) => x.name === n);
   const okTrace = () => byName('GET /orders/:id').find((x) => x.status === 200)!;
+
+  await t.test('OPTIONS preflights are skipped unless tracePreflights is on', () => {
+    assert.equal(preflightsWhenOff, 0, 'no OPTIONS traces by default (express, fastify, plain http)');
+    const on = received.traces.filter((x) => x.method === 'OPTIONS').map((x) => x.name).sort();
+    assert.deepEqual(on, ['OPTIONS /invoices/:id', 'OPTIONS /orders/:id'], 'recorded with route templates when enabled');
+  });
 
   await t.test('express route template, spans and user', () => {
     const ok = okTrace();
@@ -171,7 +191,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(b.key, 'test-key');
     assert.equal(b.body.service.id, 'test-svc');
     assert.equal(b.body.service.version, '9.9.9');
-    assert.equal(b.body.sdk!.version, '0.3.2');
+    assert.equal(b.body.sdk!.version, '0.3.3');
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('express@5')));
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('fastify@5')));
   });

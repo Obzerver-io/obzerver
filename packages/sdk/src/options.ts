@@ -38,6 +38,11 @@ export interface ObzerverOptions {
   debug?: boolean;
   /** Fraction of executions that keep their full waterfall (failed and slow ones always do). Default 1 */
   tracesSampleRate?: number;
+  /**
+   * Set to true to record OPTIONS requests (CORS preflights). They are skipped by default so
+   * they don't flood Requests and skew latency. Default: OBZERVER_TRACE_PREFLIGHTS === 'true'
+   */
+  tracePreflights?: boolean;
   /** ms between sends. Default 5000 */
   flushInterval?: number;
   maxTracesPerBatch?: number;
@@ -67,6 +72,7 @@ export interface ResolvedOptions {
   instanceId: string;
   debug: boolean;
   tracesSampleRate: number;
+  tracePreflights: boolean;
   flushInterval: number;
   maxTracesPerBatch: number;
   runtimeMetricsInterval: number;

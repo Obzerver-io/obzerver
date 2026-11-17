@@ -71,6 +71,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
     instanceId: options.instanceId || `${os.hostname()}:${process.pid}`,
     debug: options.debug ?? env.OBZERVER_DEBUG === 'true',
     tracesSampleRate: options.tracesSampleRate ?? (env.OBZERVER_SAMPLE_RATE ? Number(env.OBZERVER_SAMPLE_RATE) : 1),
+    tracePreflights: options.tracePreflights ?? env.OBZERVER_TRACE_PREFLIGHTS === 'true',
     flushInterval: options.flushInterval ?? 5000,
     maxTracesPerBatch: options.maxTracesPerBatch ?? 1000,
     runtimeMetricsInterval: options.runtimeMetricsInterval ?? 15000,
@@ -249,6 +250,7 @@ export class Agent implements AgentHooks {
     const method = (req.method || 'GET').toUpperCase();
     const rawPath = String(req.url || '/').split('?')[0];
     if (req.headers['x-obzerver-internal']) return null;
+    if (method === 'OPTIONS' && !this.options.tracePreflights) return null;
     for (const rule of this.options.http.ignore) if (matchIgnore(rule, method, rawPath, req)) return null;
     const remote = parseTraceparent(req.headers.traceparent);
     const sampled = remote ? remote.sampled : Math.random() < this.options.tracesSampleRate;
