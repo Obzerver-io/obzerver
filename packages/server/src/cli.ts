@@ -26,7 +26,8 @@ if (cmd === 'help' || flag('help')) {
 Usage:
   obzerver [start] [--port 4319] [--db ./.obzerver/obzerver.db] [--seed]
   obzerver seed [--hours 24] [--rpm 40]     fill the database with a realistic demo history
-  obzerver keys                             print ingest keys and the MCP token
+  obzerver keys [--project <slug>]          print ingest keys and the MCP token (all projects by default)
+  obzerver projects                         list projects
   obzerver version
 
 Environment:
@@ -57,9 +58,24 @@ async function seed(): Promise<void> {
 }
 
 if (cmd === 'keys') {
-  console.log('Ingest keys:');
-  for (const k of keys) console.log(`  ${k.key}`);
-  console.log(`MCP token: ${mcpToken}`);
+  const only = flagStr('project');
+  const list = srv.projects.list().filter((p) => !only || p.slug === only);
+  if (!list.length) { console.error(`Unknown project "${only}". Run \`obzerver projects\` to list them.`); process.exit(1); }
+  for (const p of list) {
+    const pdb = srv.projects.db(p.slug);
+    console.log(`${p.name} (${p.slug})`);
+    for (const k of pdb.all<{ key: string }>('SELECT key FROM keys WHERE revoked = 0 ORDER BY id')) console.log(`  ingest key  ${k.key}`);
+    console.log(`  MCP token   ${pdb.get<{ v: string }>("SELECT v FROM settings WHERE k = 'mcp_token'")?.v ?? '—'}`);
+  }
+  await srv.app.close();
+  process.exit(0);
+}
+
+if (cmd === 'projects') {
+  for (const p of srv.projects.list()) {
+    const n = srv.projects.db(p.slug).get<{ n: number }>('SELECT COUNT(*) n FROM services')!.n;
+    console.log(`${p.slug.padEnd(24)} ${p.name}${p.isDefault ? ' (default)' : ''} · ${n} app${n === 1 ? '' : 's'}`);
+  }
   await srv.app.close();
   process.exit(0);
 }

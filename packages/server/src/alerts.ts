@@ -1,3 +1,4 @@
+import { withProject } from './projects.js';
 import { percentile } from './queries.js';
 import type { Db, Row } from './db.js';
 import type { NewErrorGroup } from './ingest.js';
@@ -184,7 +185,11 @@ export interface Alerts {
   test(rule: Rule): Promise<Delivery[]>;
 }
 
-export function createAlerts(db: Db, { publicUrl, log, onIssueOpened }: { publicUrl?: string | null; log?: (m: string) => void; onIssueOpened?: (issueId: number) => void } = {}): Alerts {
+export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb }: {
+  publicUrl?: string | null; log?: (m: string) => void; onIssueOpened?: (issueId: number) => void;
+  /** Where SMTP settings live (server-wide); defaults to `db`. */
+  mailDb?: Db;
+} = {}): Alerts {
   const loadRules = (): Rule[] => db.all('SELECT * FROM alert_rules WHERE enabled = 1').map(toRule);
 
   async function deliver(rule: Rule, state: string, value: number | null, message: string, link: string | null): Promise<Delivery[]> {
@@ -194,7 +199,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened }: { public
       if (ch.type === 'email') {
         try {
           const to = parseRecipients(ch.to);
-          await sendMail(db, { to, ...alertEmail({ ruleName: rule.name, state, message, link, ts: Date.now() }) });
+          await sendMail(mailDb ?? db, { to, ...alertEmail({ ruleName: rule.name, state, message, link, ts: Date.now() }) });
           deliveries.push({ type: 'email', ok: true });
         } catch (e) {
           deliveries.push({ type: 'email', ok: false, error: (e as Error).message });
@@ -226,7 +231,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened }: { public
     const now = Date.now();
     db.run('UPDATE alert_rules SET state = ?, last_change = ?, last_value = ? WHERE id = ?', state === 'firing' ? 'firing' : 'ok', now, value, rule.id);
     const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, state, value, message, '[]');
-    const deliveries = await deliver(rule, state, value, message, publicUrl ? `${publicUrl}/alerts?rule=${rule.id}` : null);
+    const deliveries = await deliver(rule, state, value, message, publicUrl ? withProject(`${publicUrl}/alerts?rule=${rule.id}`) : null);
     db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
     if (state === 'firing' && rule.create_issue) openIssue(`Alert: ${rule.name}`, message, 'alert', String(rule.id), rule.params.service, `Opened by alert "${rule.name}": ${message}`);
     log?.(`alert ${rule.name} -> ${state}: ${message}`);
@@ -275,7 +280,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened }: { public
       const now = Date.now();
       const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, 'firing', 1, msg, '[]');
       db.run('UPDATE alert_rules SET last_change = ?, last_eval = ? WHERE id = ?', now, now, rule.id);
-      const deliveries = await deliver(rule, 'firing', 1, msg, publicUrl ? `${publicUrl}/errors/${g.fingerprint}` : null);
+      const deliveries = await deliver(rule, 'firing', 1, msg, publicUrl ? withProject(`${publicUrl}/errors/${g.fingerprint}`) : null);
       db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
       if (rule.create_issue) openIssue(`${g.class}: ${String(g.message).slice(0, 120)}`, msg, 'error', g.fingerprint, g.service, 'Opened by new-error-group alert');
     }

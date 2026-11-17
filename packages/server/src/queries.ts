@@ -692,10 +692,11 @@ function spanProfile(db: Db, service: string, version: string) {
 const stripRoutes = ({ routes: _routes, ...rest }: VersionStats & { routes: Map<string, number> }): VersionStats => rest;
 
 /** Verdicts are expensive; cache them per database for a minute. */
-const verdictCaches = new WeakMap<Db, Map<string, ReleaseVerdict | null>>();
+// Keyed by the underlying SQLite handle: `db` may be a per-project scoped view of several databases.
+const verdictCaches = new WeakMap<object, Map<string, ReleaseVerdict | null>>();
 export function releaseVerdict(db: Db, service: string, version: string): ReleaseVerdict | null {
-  let verdictCache = verdictCaches.get(db);
-  if (!verdictCache) { verdictCache = new Map(); verdictCaches.set(db, verdictCache); }
+  let verdictCache = verdictCaches.get(db.raw);
+  if (!verdictCache) { verdictCache = new Map(); verdictCaches.set(db.raw, verdictCache); }
   const key = `${service}|${version}|${Math.floor(Date.now() / 60000)}`;
   if (verdictCache.has(key)) return verdictCache.get(key) ?? null;
   if (verdictCache.size > 200) verdictCache.clear();

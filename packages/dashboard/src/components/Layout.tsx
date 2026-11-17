@@ -1,3 +1,4 @@
+import { ProjectSwitcher } from './ProjectSwitcher';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, X, Search, Target, Radio } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
@@ -65,6 +66,7 @@ export function Layout() {
             <div className="text-[10.5px] text-mute">Express · Fastify{win.meta?.version ? ` · v${win.meta.version}` : ''}</div>
           </div>
         </div>
+        <ProjectSwitcher />
         <nav className="flex-1 overflow-y-auto px-2 py-3 flex flex-col gap-4">
           {NAV.map((g, i) => (
             <div key={i}>

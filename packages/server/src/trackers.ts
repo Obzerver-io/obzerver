@@ -9,6 +9,7 @@
 // Status comes in by polling (works behind a firewall) and, when configured, by signed webhooks.
 import crypto from 'node:crypto';
 import { getSetting, setSetting, type Db, type Row } from './db.js';
+import { withProject, currentProjectSlug } from './projects.js';
 import { addTimeline, issueRow, resolveIssue, type Issue, type IssueStatus, type VerificationChange } from './issues.js';
 
 export type Provider = 'github' | 'linear' | 'clickup' | 'trello';
@@ -124,8 +125,8 @@ export function publicTrackerSettings(db: Db) {
     } : null,
     autoCreate: s.autoCreate,
     webhooks: {
-      github: { path: '/api/integrations/github/webhook', secret: s.githubWebhookSecret },
-      linear: { path: '/api/integrations/linear/webhook', secretSet: !!s.linearWebhookSecret },
+      github: { path: `/api/integrations/${currentProjectSlug()}/github/webhook`, secret: s.githubWebhookSecret },
+      linear: { path: `/api/integrations/${currentProjectSlug()}/linear/webhook`, secretSet: !!s.linearWebhookSecret },
     },
   };
 }
@@ -459,7 +460,7 @@ export function ticketBody(db: Db, issue: Issue, provider: Provider, publicUrl: 
     out.push('', `- **Operation:** \`${issue.sourceRef}\``);
   }
 
-  const link = publicUrl ? `${publicUrl.replace(/\/$/, '')}/issues/${issue.id}` : null;
+  const link = publicUrl ? withProject(`${publicUrl.replace(/\/$/, '')}/issues/${issue.id}`) : null;
   out.push('', '---');
   out.push(link ? `[Open in Obzerver](${link}) · issue #${issue.id}` : `Obzerver issue #${issue.id}`);
   out.push('When this ticket is closed, Obzerver checks the fix against live traffic and comments here with the result.');

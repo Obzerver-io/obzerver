@@ -22,6 +22,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 
 | Area | What's captured / shown |
 |---|---|
+| **Projects** | Separate products, clients or teams in one server. Each project has its own apps, ingest keys, alerts, SLOs, issues, status pages, integrations and MCP token, stored in its own database file. Switch from the sidebar. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working), grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
@@ -216,6 +217,18 @@ Connect them under **Integrations** (sidebar) → **GitHub Issues**, **Linear**,
 
 Status comes back by polling every 2 minutes, so a server with no public URL still works. For instant updates with GitHub or Linear, add a webhook: the URL and GitHub secret are shown in the settings card; for Linear, paste the signing secret Linear generates. Webhooks are checked by signature and never need the dashboard password. Jira is not supported yet.
 
+### Projects
+
+One Obzerver server can hold several **projects**: products, clients or teams that must not see each other's data. Create them from the project switcher at the top of the sidebar (or **Projects**). An existing installation becomes the **Default** project with everything in it, and nothing changes for it.
+
+- **The ingest key decides the project.** A new project gets its own key. Point an app at the same server with that key and its data lands only there. The SDK needs no change, and two projects may have an app with the same name.
+- **Per project:** apps and all their data, ingest keys, alerts and notification channels, SLOs, issues, status pages, issue trackers (GitHub, Linear, ClickUp, Trello) and their webhooks (`/api/integrations/<project>/github/webhook`), and the **MCP token**. A coding agent sees only the project its token belongs to.
+- **Server-wide:** the dashboard password, SMTP settings and retention.
+- **Storage:** the default project is the main database file. Every other project is `projects/<slug>.db` next to it, so deleting a project deletes its file.
+- Status page addresses (`/status/<slug>`) are unique across projects.
+- In the dashboard the project is part of the URL (`?project=acme-shop`), so links and bookmarks keep it. The API takes it from the `x-obzerver-project` header or `?project=`.
+- CLI: `obzerver projects` lists them, and `obzerver keys --project <slug>` prints a project's ingest keys and MCP token.
+
 ### Status pages
 
 Create a page under **Respond → Status pages**, add components (an app, optionally narrowed to a route or job, with an optional latency limit) and publish it. The public page is served at `https://<your-obzerver>/status/<slug>` and as JSON at `/api/public/status/<slug>` (CORS-enabled, no password even if `OBZERVER_PASSWORD` is set). A component is *degraded*, *partial outage* or *major outage* based on the lower bound of a 95% confidence interval on its failure rate over the last 10 minutes, so a handful of errors on low traffic doesn't flip it to an outage.
@@ -228,7 +241,7 @@ Copy the config from **Integrations → MCP server**, or:
 claude mcp add --transport http obzerver http://localhost:4319/mcp --header "Authorization: Bearer <mcp token>"
 ```
 
-The token can only read. Rotating it from the dashboard revokes the old one.
+The token can only read, and only its own project: each project has its own token. Rotating it from the dashboard revokes the old one.
 
 ## Project layout
 
@@ -236,7 +249,7 @@ All source is TypeScript (`strict`).
 
 ```
 packages/sdk         @obzerver/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
-packages/server      @obzerver/server: Fastify collector, query API, alerts, issues, MCP, demo seeder (ESM, dist/)
+packages/server      @obzerver/server: Fastify collector, query API, projects, alerts, issues, trackers, MCP, demo seeder (ESM, dist/)
 packages/dashboard   React + Vite + Tailwind + Recharts UI, built into packages/server/public
 examples/            express-shop (Express 5) and fastify-billing (Fastify 5), run directly as .ts
 scripts/             demo.ts launcher and traffic.ts generator
@@ -263,7 +276,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.5.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.6.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

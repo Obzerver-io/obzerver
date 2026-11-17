@@ -2,6 +2,35 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.6.0
+
+**Projects.** One server, several products, clients or teams, kept fully apart.
+
+### Added
+- **Projects**:
+  - Each project has its own apps and data, ingest keys, alerts, SLOs, issues, status pages, issue trackers (with their webhooks) and MCP token.
+  - Server-wide: the dashboard password, SMTP and retention.
+  - **One SQLite file per project**: the main file is the *Default* project, the others are `projects/<slug>.db`. Isolation holds by construction, and deleting a project deletes its file.
+  - **The ingest key decides the project**, so the SDK is unchanged. Two projects can have an app with the same name.
+  - **MCP tokens are per project**: an agent only sees the project its token belongs to.
+  - Webhook URLs carry the project (`/api/integrations/<project>/github/webhook`). The old URLs keep working for the default project.
+  - Status page addresses are unique across all projects and served from the right one.
+  - Background work (alerts, fix verification, ticket sync, auto incidents, retention) runs per project.
+- **Dashboard**:
+  - A project switcher at the top of the sidebar.
+  - A **Projects** page: create (shows the new ingest key and start command), rename, delete with typed confirmation.
+  - The project lives in the URL (`?project=`) and every link keeps it. Switching project remounts the app, so nothing from the previous project is left on screen.
+  - Setup & settings names the project its keys belong to.
+- **API**: `GET/POST /api/projects`, `PATCH/DELETE /api/projects/:slug`. Other API calls choose the project with the `x-obzerver-project` header or `?project=` (default: `default`).
+- **CLI**: `obzerver projects`; `obzerver keys` lists every project, `--project <slug>` narrows it.
+
+### Changed
+- An existing database becomes the default project as is: same data, same ingest keys, same MCP token, same webhook URLs.
+- Links in alert notifications and tickets include `?project=` for non-default projects.
+
+### Fixed
+- Dashboard links could carry a query parameter twice (for example two `service=`) when the target link set it too. The link's own value now wins.
+
 ## v0.5.0
 
 **ClickUp and Trello join GitHub and Linear.** Each works the same way: create a ticket from an issue (or automatically for alert-opened issues), with two-way status and verification results posted back.

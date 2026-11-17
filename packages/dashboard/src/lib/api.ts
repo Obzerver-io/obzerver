@@ -4,11 +4,20 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+/** The project in the current URL (?project=…); "default" when absent. */
+export function currentProject(): string {
+  return new URLSearchParams(window.location.search).get('project') || 'default';
+}
+
 export async function api<T = any>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const { json, ...rest } = init || {};
   const res = await fetch(path, {
     ...rest,
-    headers: { ...(json !== undefined ? { 'content-type': 'application/json' } : {}), ...(rest.headers || {}) },
+    headers: {
+      ...(json !== undefined ? { 'content-type': 'application/json' } : {}),
+      'x-obzerver-project': currentProject(),
+      ...(rest.headers || {}),
+    },
     body: json !== undefined ? JSON.stringify(json) : rest.body,
     credentials: 'same-origin',
   });

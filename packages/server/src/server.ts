@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
-import { Db, bootstrap, getSetting, setSetting, randomKey, retention, type Row } from './db.js';
+import { Db, getSetting, setSetting, randomKey, retention, type Row } from './db.js';
+import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
 import { createIngest, type Ingest } from './ingest.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
@@ -19,7 +20,7 @@ import {
 } from './trackers.js';
 import * as Q from './queries.js';
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
-import { toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
+import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -50,7 +51,9 @@ export interface ObzerverServer {
   db: Db;
   config: ServerConfig;
   alerts: Alerts;
+  /** Ingest into the default project. */
   ingest: Ingest;
+  projects: Projects;
   listen(): Promise<FastifyInstance>;
 }
 
@@ -82,18 +85,27 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
   };
 
-  const db = new Db(config.dbFile);
-  bootstrap(db, { defaultKey: config.defaultKey });
+  // One SQLite file per project; `db` resolves to the current request's project (see projects.ts).
+  const projects = new Projects(config.dbFile, { defaultKey: config.defaultKey });
+  const root = projects.root;
+  const db = projects.scoped();
   const log = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
   // Issues opened by alerts also get a ticket when auto-create is on.
   const autoTicket = (issueId: number) => {
     const provider = trackerSettings(db).autoCreate;
     if (provider) createTicket(db, issueId, provider, config.publicUrl).catch((e: Error) => log(`auto ticket #${issueId}: ${e.message}`));
   };
-  const alerts = createAlerts(db, { publicUrl: config.publicUrl, log, onIssueOpened: autoTicket });
-  const ingest = createIngest(db, { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); } });
+  const alerts = createAlerts(db, { publicUrl: config.publicUrl, log, onIssueOpened: autoTicket, mailDb: root });
+  // Ingest prepares statements against one database, so there is one per project.
+  const ingests = new Map<string, Ingest>();
+  const ingestFor = (slug: string): Ingest => {
+    let i = ingests.get(slug);
+    if (!i) { i = createIngest(projects.db(slug), { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); } }); ingests.set(slug, i); }
+    return i;
+  };
+  const ingest: Ingest = (payload) => projects.run(DEFAULT_PROJECT, () => ingestFor(DEFAULT_PROJECT)(payload));
   const mcp = mcpHandler(db);
-  const secret = getSetting(db, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
+  const secret = getSetting(root, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
 
   const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: true });
 
@@ -123,6 +135,41 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     }
   });
 
+  // Dashboard API calls name their project with the x-obzerver-project header (or ?project=). Runs after the
+  // body is parsed so the handler and everything it awaits see that project's database.
+  const GLOBAL_API = ['/api/auth', '/api/public/', '/api/integrations/', '/api/projects'];
+  app.addHook('preHandler', (req, reply, done) => {
+    if (!req.url.startsWith('/api/') || GLOBAL_API.some((p) => req.url.startsWith(p))) return done();
+    const q = (req.query as Record<string, unknown> | undefined)?.project;
+    const h = req.headers['x-obzerver-project'];
+    const slug = String((Array.isArray(h) ? h[0] : h) || q || DEFAULT_PROJECT);
+    if (!projects.has(slug)) { reply.code(404).send({ error: `Unknown project "${slug}"` }); return; }
+    projects.run(slug, () => done());
+  });
+
+  // ---------------------------------------------------------------- projects
+  app.get('/api/projects', async () => projects.list().map((p) => {
+    const d = projects.db(p.slug);
+    const apps = d.get<{ n: number }>('SELECT COUNT(*) n FROM services')!.n;
+    const last = d.get<{ t: number | null }>('SELECT MAX(last_seen) t FROM services')!.t;
+    return { ...p, apps, lastSeen: last };
+  }));
+  app.post<{ Body: { name?: string; slug?: string } }>('/api/projects', async (req, reply) => {
+    try {
+      const p = projects.create(String(req.body?.name || ''), req.body?.slug || undefined);
+      const key = projects.db(p.slug).get<{ key: string }>('SELECT key FROM keys WHERE revoked = 0 ORDER BY id LIMIT 1')!.key;
+      return { ...p, ingestKey: key };
+    } catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+  app.patch<{ Params: { slug: string }; Body: { name?: string } }>('/api/projects/:slug', async (req, reply) => {
+    try { return projects.rename(req.params.slug, String(req.body?.name || '')); }
+    catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+  app.delete<{ Params: { slug: string } }>('/api/projects/:slug', async (req, reply) => {
+    try { projects.remove(req.params.slug); ingests.delete(req.params.slug); return { ok: true }; }
+    catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+
   app.get('/api/auth', async (req) => ({ required: !!config.password, ok: !config.password || validSession(req.headers.cookie) }));
   app.post<{ Body: { password?: string } }>('/api/auth/login', async (req, reply) => {
     const a = Buffer.from(String(req.body?.password || ''));
@@ -136,18 +183,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.post('/api/auth/logout', async (_req, reply) => { reply.header('set-cookie', 'obz_session=; Path=/; Max-Age=0'); return { ok: true }; });
 
   // ---------------------------------------------------------------- ingest
-  const keyCache = new Map<string, { ok: boolean; until: number }>();
-  const checkKey = (key: string): boolean => {
-    if (config.openIngest) return true;
-    if (!key) return false;
-    const hit = keyCache.get(key);
-    if (hit && hit.until > Date.now()) return hit.ok;
-    const row = db.get<{ id: number }>('SELECT id FROM keys WHERE key = ? AND revoked = 0', key);
-    if (row) db.run('UPDATE keys SET last_used = ? WHERE id = ?', Date.now(), row.id);
-    keyCache.set(key, { ok: !!row, until: Date.now() + 30000 });
-    return !!row;
-  };
-
+  // Last-used stamps are written at most once a minute per key.
+  const lastUsed = new Map<string, number>();
   await app.register(async (scope) => {
     scope.addHook('preParsing', async (req, _reply, payload) => {
       if (req.headers['content-encoding'] !== 'gzip') return payload;
@@ -157,24 +194,33 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     scope.post<{ Body: IngestPayload }>('/v1/ingest', async (req, reply) => {
       const header = req.headers['x-obzerver-key'];
       const key = (Array.isArray(header) ? header[0] : header) || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-      if (!checkKey(key)) return reply.code(401).send({ error: 'invalid app key' });
+      const slug = projects.byIngestKey(key) ?? (config.openIngest ? DEFAULT_PROJECT : null);
+      if (!slug) return reply.code(401).send({ error: 'invalid app key' });
       if (!req.body || typeof req.body !== 'object') return reply.code(400).send({ error: 'expected JSON body' });
-      return { ok: true, accepted: ingest(req.body) };
+      const body = req.body;
+      return projects.run(slug, () => {
+        const now = Date.now();
+        if (key && (lastUsed.get(key) ?? 0) < now - 60000) { lastUsed.set(key, now); db.run('UPDATE keys SET last_used = ? WHERE key = ?', now, key); }
+        return { ok: true, project: slug, accepted: ingestFor(slug)(body) };
+      });
     });
   });
 
   // ---------------------------------------------------------------- MCP
   app.post('/mcp', async (req, reply) => {
     const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    const expected = Buffer.from(getSetting(db, 'mcp_token') || '');
-    const given = Buffer.from(token);
-    if (!expected.length || given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return reply.code(401).send({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: pass the MCP token as a Bearer token' } });
-    if (Array.isArray(req.body)) {
-      const out = (await Promise.all(req.body.map(mcp))).filter(Boolean);
-      return out.length ? out : reply.code(202).send();
-    }
-    const res = await mcp(req.body);
-    return res ?? reply.code(202).send();
+    // The token decides the project: an agent only ever sees the project its token belongs to.
+    const slug = projects.byMcpToken(token);
+    if (!slug) return reply.code(401).send({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: pass the MCP token as a Bearer token' } });
+    const body = req.body;
+    return projects.run(slug, async () => {
+      if (Array.isArray(body)) {
+        const out = (await Promise.all(body.map(mcp))).filter(Boolean);
+        return out.length ? out : reply.code(202).send();
+      }
+      const res = await mcp(body as never);
+      return res ?? reply.code(202).send();
+    });
   });
   const notAllowed = async (_req: FastifyRequest, reply: FastifyReply) => reply.code(405).header('allow', 'POST').send();
   app.get('/mcp', notAllowed);
@@ -370,13 +416,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return { ...v, incidents, publicUrl: `${config.publicUrl || ''}/status/${v.page.slug}` };
   });
   app.post<{ Body: PageInput }>('/api/status-pages', async (req, reply) => {
-    const err = validatePage(db, req.body || {});
+    const err = validatePage(db, req.body || {}) || slugTakenElsewhere(req.body?.slug || req.body?.title);
     return err ? reply.code(400).send({ error: err }) : { id: savePage(db, req.body) };
   });
   app.put<IdParam & { Body: PageInput }>('/api/status-pages/:id', async (req, reply) => {
     const id = Number(req.params.id);
     if (!db.get('SELECT id FROM status_pages WHERE id = ?', id)) return notFound(reply);
-    const err = validatePage(db, req.body || {}, id);
+    const err = validatePage(db, req.body || {}, id) || slugTakenElsewhere(req.body?.slug || req.body?.title);
     return err ? reply.code(400).send({ error: err }) : { id: savePage(db, req.body, id) };
   });
   app.delete<IdParam>('/api/status-pages/:id', async (req) => { deletePage(db, Number(req.params.id)); return { ok: true }; });
@@ -390,19 +436,32 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.patch<IdParam & { Body: IncidentBody }>('/api/incidents/:id', async (req, reply) => (updateIncident(db, Number(req.params.id), req.body || {}) ? { ok: true } : notFound(reply)));
   app.delete<IdParam>('/api/incidents/:id', async (req) => { db.run('DELETE FROM incidents WHERE id = ?', Number(req.params.id)); return { ok: true }; });
 
+  // Status page URLs (/status/<slug>) are global, so a slug may exist in one project only.
+  const slugTakenElsewhere = (wanted: string | undefined): string | null => {
+    const slug = slugifyPage(wanted || '');
+    if (!slug) return null;
+    const mine = currentProjectSlug();
+    const other = projects.list().find((p) => p.slug !== mine && projects.db(p.slug).get('SELECT 1 FROM status_pages WHERE slug = ?', slug));
+    return other ? `The status page address "${slug}" is used by another project` : null;
+  };
+  const projectOfPage = (slug: string): string | null =>
+    projects.list().find((p) => projects.db(p.slug).get('SELECT 1 FROM status_pages WHERE slug = ? AND published = 1', slug))?.slug ?? null;
+
   // Public, unauthenticated: only published pages, only names and states.
   const publicPage = (slug: string) => {
     const r = db.get('SELECT * FROM status_pages WHERE slug = ? AND published = 1', slug);
     return r ? publicView(pageView(db, toPage(r))) : null;
   };
   app.get<{ Params: { slug: string } }>('/api/public/status/:slug', async (req, reply) => {
-    const v = publicPage(req.params.slug);
+    const project = projectOfPage(req.params.slug);
+    const v = project ? projects.run(project, () => publicPage(req.params.slug)) : null;
     if (!v) return notFound(reply);
     reply.header('access-control-allow-origin', '*').header('cache-control', 'public, max-age=30');
     return v;
   });
   app.get<{ Params: { slug: string } }>('/status/:slug', async (req, reply) => {
-    const v = publicPage(req.params.slug);
+    const project = projectOfPage(req.params.slug);
+    const v = project ? projects.run(project, () => publicPage(req.params.slug)) : null;
     reply.header('cache-control', 'public, max-age=30');
     if (!v) return reply.code(404).type('text/html').send('<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:sans-serif;padding:40px">Status page not found.</p>');
     return reply.type('text/html; charset=utf-8').send(renderStatusHtml(v));
@@ -416,23 +475,25 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       keys: db.all('SELECT id, name, key, created, last_used, revoked FROM keys ORDER BY id'),
       mcp: { url: `${origin}/mcp`, token: getSetting(db, 'mcp_token'), tools: MCP_TOOL_NAMES },
       retentionDays: config.retentionDays,
-      email: (() => { const m = mailConfig(db); return { configured: !!m.url, source: m.source, smtp: maskSmtpUrl(m.url), from: m.from }; })(),
+      email: (() => { const m = mailConfig(root); return { configured: !!m.url, source: m.source, smtp: maskSmtpUrl(m.url), from: m.from }; })(),
       passwordProtected: !!config.password,
       openIngest: config.openIngest,
     };
   });
   app.post<{ Body: { name?: string } }>('/api/keys', async (req) => {
     const key = randomKey('obz_live');
-    return { id: db.run('INSERT INTO keys(name, key, created) VALUES(?, ?, ?)', String(req.body?.name || 'key'), key, Date.now()).lastId, key };
+    const id = db.run('INSERT INTO keys(name, key, created) VALUES(?, ?, ?)', String(req.body?.name || 'key'), key, Date.now()).lastId;
+    projects.invalidate();
+    return { id, key };
   });
-  app.delete<IdParam>('/api/keys/:id', async (req) => { db.run('UPDATE keys SET revoked = 1 WHERE id = ?', Number(req.params.id)); keyCache.clear(); return { ok: true }; });
+  app.delete<IdParam>('/api/keys/:id', async (req) => { db.run('UPDATE keys SET revoked = 1 WHERE id = ?', Number(req.params.id)); projects.invalidate(); return { ok: true }; });
   app.put<{ Body: { smtpUrl?: string; from?: string } }>('/api/settings/email', async (req, reply) => {
-    if (mailConfig(db).source === 'env') return reply.code(409).send({ error: 'Email is configured with OBZERVER_SMTP_URL; change it there' });
+    if (mailConfig(root).source === 'env') return reply.code(409).send({ error: 'Email is configured with OBZERVER_SMTP_URL; change it there' });
     const url = String(req.body?.smtpUrl || '').trim();
     if (url && !/^smtps?:\/\//.test(url)) return reply.code(400).send({ error: 'SMTP URL must start with smtp:// or smtps://' });
     // An unchanged masked URL means "keep the stored one".
-    if (!url.includes('••••')) setSetting(db, 'smtp_url', url);
-    setSetting(db, 'mail_from', String(req.body?.from || '').trim());
+    if (!url.includes('••••')) setSetting(root, 'smtp_url', url);
+    setSetting(root, 'mail_from', String(req.body?.from || '').trim());
     resetMailTransports();
     return { ok: true };
   });
@@ -440,7 +501,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const to = parseRecipients(req.body?.to);
     if (!to.length) return reply.code(400).send({ error: 'Enter at least one valid email address' });
     try {
-      const r = await sendMail(db, { to, ...alertEmail({ ruleName: 'Test email', state: 'test', message: 'Email delivery from Obzerver works.', link: config.publicUrl, ts: Date.now() }) });
+      const r = await sendMail(root, { to, ...alertEmail({ ruleName: 'Test email', state: 'test', message: 'Email delivery from Obzerver works.', link: config.publicUrl, ts: Date.now() }) });
       return { ok: true, messageId: r.messageId };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
@@ -463,15 +524,27 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // Webhooks from trackers: authenticated by their signature, not the dashboard password. Raw body kept for the HMAC.
   await app.register(async (hooks) => {
     hooks.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
-    hooks.post('/api/integrations/github/webhook', async (req, reply) => {
+    const githubHook = async (req: FastifyRequest, reply: FastifyReply, slug: string) => {
+      if (!projects.has(slug)) return reply.code(404).send({ error: `Unknown project "${slug}"` });
+      return projects.run(slug, () => githubWebhook(req, reply));
+    };
+    hooks.post('/api/integrations/github/webhook', (req, reply) => githubHook(req, reply, DEFAULT_PROJECT));
+    hooks.post<{ Params: { project: string } }>('/api/integrations/:project/github/webhook', (req, reply) => githubHook(req, reply, req.params.project));
+    const githubWebhook = async (req: FastifyRequest, reply: FastifyReply) => {
       const raw = req.body as Buffer;
       if (!verifyGithubSignature(trackerSettings(db).githubWebhookSecret, raw, req.headers['x-hub-signature-256'] as string | undefined)) return reply.code(401).send({ error: 'bad signature' });
       let payload: Record<string, any>;
       try { payload = JSON.parse(raw.toString('utf8')) as Record<string, any>; } catch { return reply.code(400).send({ error: 'invalid JSON' }); }
       const result = handleGithubEvent(db, req.headers['x-github-event'] as string | undefined, payload);
       return { ok: true, result };
-    });
-    hooks.post('/api/integrations/linear/webhook', async (req, reply) => {
+    };
+    const linearHook = async (req: FastifyRequest, reply: FastifyReply, slug: string) => {
+      if (!projects.has(slug)) return reply.code(404).send({ error: `Unknown project "${slug}"` });
+      return projects.run(slug, () => linearWebhook(req, reply));
+    };
+    hooks.post('/api/integrations/linear/webhook', (req, reply) => linearHook(req, reply, DEFAULT_PROJECT));
+    hooks.post<{ Params: { project: string } }>('/api/integrations/:project/linear/webhook', (req, reply) => linearHook(req, reply, req.params.project));
+    const linearWebhook = async (req: FastifyRequest, reply: FastifyReply) => {
       const raw = req.body as Buffer;
       if (!verifyLinearSignature(trackerSettings(db).linearWebhookSecret, raw, req.headers['linear-signature'] as string | undefined)) return reply.code(401).send({ error: 'bad signature' });
       let payload: Record<string, any>;
@@ -479,7 +552,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       // Linear signs a timestamp too: refuse replays older than 5 minutes.
       if (typeof payload.webhookTimestamp === 'number' && Math.abs(Date.now() - payload.webhookTimestamp) > 5 * 60000) return reply.code(401).send({ error: 'stale webhook' });
       return { ok: true, result: handleLinearEvent(db, payload) };
-    });
+    };
   });
   app.post('/api/settings/mcp-token', async () => { const token = randomKey('obz_mcp'); setSetting(db, 'mcp_token', token); return { token }; });
 
@@ -506,17 +579,19 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     t.unref();
     timers.push(t);
   };
-  app.addHook('onClose', async () => { for (const t of timers) clearInterval(t); db.close(); });
+  app.addHook('onClose', async () => { for (const t of timers) clearInterval(t); projects.close(); });
+  // Background passes run once per project, each against its own database.
+  const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db, config, alerts, ingest,
+    app, db: root, config, alerts, ingest, projects,
     async listen() {
       await app.listen({ port: config.port, host: config.host });
-      every(config.alertIntervalMs, () => alerts.evaluate(), 'alerts');
-      every(60000, () => onVerification(db, runVerification(db), log), 'verify');
-      every(config.ticketSyncMs, () => syncTickets(db, log), 'tickets');
-      every(60000, () => runAutoIncidents(db, Date.now(), log), 'status');
-      every(3600e3, () => retention(db, config.retentionDays), 'retention');
+      every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');
+      every(60000, perProject('verify', () => onVerification(db, runVerification(db), log)), 'verify');
+      every(config.ticketSyncMs, perProject('tickets', () => syncTickets(db, log)), 'tickets');
+      every(60000, perProject('status', () => runAutoIncidents(db, Date.now(), log)), 'status');
+      every(3600e3, perProject('retention', () => retention(db, config.retentionDays)), 'retention');
       return app;
     },
   };

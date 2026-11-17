@@ -146,7 +146,7 @@ export default function ServiceMap() {
                   {layout.edges.filter((e: any) => e.from === selNode.id).map((e: any) => <div key={e.to} className="flex justify-between text-[12px] py-0.5"><span className="truncate">{layout.nodes.find((n: any) => n.id === e.to)?.label}</span><span className="tabular-nums text-ink2">{num(e.calls)} · {ms(e.avg)}</span></div>)}
                   {!layout.edges.some((e: any) => e.from === selNode.id) && <div className="text-mute text-[12px]">—</div>}
                 </div>
-                {selNode.type === 'service' && <button className="btn" onClick={() => nav(`/requests?service=${encodeURIComponent(selNode.label)}${win.range !== 'custom' ? `&range=${win.range}` : ''}`)}>View requests</button>}
+                {selNode.type === 'service' && <button className="btn" onClick={() => nav(link(`/requests?service=${encodeURIComponent(selNode.label)}`))}>View requests</button>}
                 {selNode.type === 'database' && <button className="btn" onClick={() => nav(link('/queries'))}>View statements</button>}
               </div>
             )}

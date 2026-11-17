@@ -94,8 +94,10 @@ export const useWin = () => useContext(C);
 export function useLinkQS() {
   const [sp] = useSearchParams();
   return (path: string) => {
+    const own = new URLSearchParams(path.split('?')[1] || '');
     const keep = new URLSearchParams();
-    for (const k of ['range', 'service', 'from', 'to']) { const v = sp.get(k); if (v) keep.set(k, v); }
+    // Carry the project and time window along; a parameter the link sets itself wins.
+    for (const k of ['project', 'range', 'service', 'from', 'to']) { const v = sp.get(k); if (v && !own.has(k)) keep.set(k, v); }
     const s = keep.toString();
     if (!s) return path;
     return path.includes('?') ? `${path}&${s}` : `${path}?${s}`;

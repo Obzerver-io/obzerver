@@ -12,6 +12,7 @@ export interface MailConfig {
 
 export interface MailMessage { to: string[]; subject: string; text: string; html: string }
 
+/** SMTP settings are server-wide: pass the main database, not a project's. */
 export function mailConfig(db: Db): MailConfig {
   const envUrl = process.env.OBZERVER_SMTP_URL;
   if (envUrl) return { url: envUrl, from: process.env.OBZERVER_MAIL_FROM || defaultFrom(envUrl), source: 'env' };

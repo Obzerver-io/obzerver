@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { Settings as SettingsIcon, Plus, Trash2, KeyRound } from 'lucide-react';
-import { api, useApi } from '../lib/api';
+import { api, useApi, currentProject } from '../lib/api';
 import { ago } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Seg, DataTable } from '../components/ui';
 import { IntegrationsSummary } from './Integrations';
+import { useLinkQS } from '../lib/ctx';
+import { Link } from 'react-router-dom';
 
 export function SetupSnippets() {
   const { data } = useApi<any>('/api/settings');
@@ -70,13 +72,17 @@ await app.listen({ port: 3001 });`,
 }
 
 export default function SettingsPage() {
+  const link = useLinkQS();
+  const projects = useApi<Array<{ slug: string; name: string }>>('/api/projects');
+  const project = projects.data?.find((p) => p.slug === currentProject());
   const { data, error, reload } = useApi<any>('/api/settings');
   const [newKey, setNewKey] = useState('');
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<SettingsIcon size={18} className="text-brand" />} title="Setup & settings" sub={`Collector at ${data.endpoint} · data kept for ${data.retentionDays} days${data.passwordProtected ? ' · dashboard password protected' : ''}`} />
+      <PageHeader icon={<SettingsIcon size={18} className="text-brand" />} title="Setup & settings" sub={`Collector at ${data.endpoint} · data kept for ${data.retentionDays} days${data.passwordProtected ? ' · dashboard password protected' : ''}`}
+        right={<Link to={link('/projects')} className="text-[12px] text-ink2 hover:text-ink">Keys and setup for project <b className="text-ink">{project?.name ?? '…'}</b></Link>} />
       <SetupSnippets />
       <Card title={<span className="inline-flex items-center gap-2"><KeyRound size={14} />Ingest keys</span>} sub="one per app or environment; revoke to cut off a leaked key" pad={false}
         right={<form className="flex gap-2" onSubmit={async (e) => { e.preventDefault(); await api('/api/keys', { method: 'POST', json: { name: newKey || 'key' } }); setNewKey(''); reload(); }}>

@@ -1,7 +1,7 @@
 import './styles.css';
-import { StrictMode, useEffect, useState } from 'react';
+import { Fragment, StrictMode, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { WindowProvider } from './lib/ctx';
 import { Layout, Logo } from './components/Layout';
 import { api } from './lib/api';
@@ -16,6 +16,7 @@ import ErrorGroup from './pages/ErrorGroup';
 import Logs from './pages/Logs';
 import Services from './pages/Services';
 import Integrations from './pages/Integrations';
+import Projects from './pages/Projects';
 import Queries from './pages/Queries';
 import UsersPage from './pages/Users';
 import UserDetail from './pages/UserDetail';
@@ -57,6 +58,12 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** Switching project remounts every page, so nothing from the previous project lingers in state. */
+function ProjectScope({ children }: { children: ReactNode }) {
+  const [sp] = useSearchParams();
+  return <Fragment key={sp.get('project') || 'default'}>{children}</Fragment>;
+}
+
 function App() {
   const [auth, setAuth] = useState<'loading' | 'ok' | 'login'>('loading');
   const check = () => api<{ required: boolean; ok: boolean }>('/api/auth').then((a) => setAuth(a.ok ? 'ok' : 'login')).catch(() => setAuth('ok'));
@@ -70,6 +77,7 @@ function App() {
   if (auth === 'login') return <Login onDone={() => setAuth('ok')} />;
   return (
     <BrowserRouter>
+      <ProjectScope>
       <WindowProvider>
         <Routes>
           <Route element={<Layout />}>
@@ -86,8 +94,9 @@ function App() {
             <Route path="logs" element={<Logs />} />
             <Route path="services" element={<Services />} />
             <Route path="integrations" element={<Integrations />} />
+            <Route path="projects" element={<Projects />} />
             <Route path="integrations/:id" element={<Integrations />} />
-            <Route path="functions" element={<Navigate to="/services" replace />} />
+            <Route path="functions" element={<Navigate to={`/services${window.location.search}`} replace />} />
             <Route path="queries" element={<Queries />} />
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:id" element={<UserDetail />} />
@@ -104,6 +113,7 @@ function App() {
           </Route>
         </Routes>
       </WindowProvider>
+      </ProjectScope>
     </BrowserRouter>
   );
 }
