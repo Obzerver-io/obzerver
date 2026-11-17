@@ -23,6 +23,8 @@ services:
       # Public URL used in alert links and emails, e.g. https://observe.example.com
       OBZERVER_PUBLIC_URL: ${OBZERVER_PUBLIC_URL:-}
       OBZERVER_RETENTION_DAYS: ${OBZERVER_RETENTION_DAYS:-7}
+      # Long-term roll-ups for baselines and history (hourly for 90 days, then daily)
+      OBZERVER_HISTORY_DAYS: ${OBZERVER_HISTORY_DAYS:-400}
       # Email alerts: smtp://user:pass@host:587 or smtps://user:pass@host:465
       OBZERVER_SMTP_URL: ${OBZERVER_SMTP_URL:-}
       OBZERVER_MAIL_FROM: ${OBZERVER_MAIL_FROM:-}

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
+import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
 import { Db, getSetting, setSetting, randomKey, retention, type Row } from './db.js';
 import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
 import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
@@ -33,6 +34,10 @@ export interface ServerOptions {
   password?: string;
   openIngest?: boolean;
   retentionDays?: number | string;
+  /** How long long-term roll-ups are kept, in days. Default 400 (OBZERVER_HISTORY_DAYS). */
+  historyDays?: number | string;
+  /** How long hourly roll-ups are kept before they are merged into days. Default 90 (OBZERVER_HISTORY_HOURLY_DAYS). */
+  historyHourlyDays?: number | string;
   publicUrl?: string | null;
   defaultKey?: string | null;
   alertIntervalMs?: number;
@@ -43,7 +48,7 @@ export interface ServerOptions {
 }
 
 export interface ServerConfig {
-  port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number;
+  port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number; historyDays: number; historyHourlyDays: number;
   publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
 }
 
@@ -78,6 +83,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     password: opts.password ?? env.OBZERVER_PASSWORD ?? '',
     openIngest: opts.openIngest ?? env.OBZERVER_OPEN_INGEST === 'true',
     retentionDays: positive(Number(opts.retentionDays ?? env.OBZERVER_RETENTION_DAYS ?? 7), 7),
+    historyDays: positive(Number(opts.historyDays ?? env.OBZERVER_HISTORY_DAYS ?? 400), 400),
+    historyHourlyDays: positive(Number(opts.historyHourlyDays ?? env.OBZERVER_HISTORY_HOURLY_DAYS ?? 90), 90),
     publicUrl: opts.publicUrl ?? env.OBZERVER_PUBLIC_URL ?? null,
     defaultKey: opts.defaultKey ?? env.OBZERVER_DEFAULT_KEY ?? null,
     alertIntervalMs: Number(opts.alertIntervalMs ?? 30000),
@@ -85,6 +92,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     logger: opts.logger ?? false,
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
   };
+
+  config.historyHourlyDays = Math.min(config.historyHourlyDays, config.historyDays);
+  const historyCfg = { hourlyDays: config.historyHourlyDays, days: config.historyDays };
 
   // One SQLite file per project; `db` resolves to the current request's project (see projects.ts).
   const projects = new Projects(config.dbFile, { defaultKey: config.defaultKey });
@@ -238,6 +248,16 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const { name, kind, service, sort, filter, limit, offset } = req.query;
     if (!name) return reply.code(400).send({ error: 'name required' });
     return Q.operation(db, w(req.query), { name, kind: kind || 'http', service, sort, filter, limit, offset });
+  });
+  app.get<WQ>('/api/history', async (req) => {
+    const { kind, service, name, days } = req.query;
+    return history(db, { kind: (kind as HistoryKind) || 'http', service: service || null, name: name || null, days: Math.min(Number(days) || 30, config.historyDays) });
+  });
+  app.get<WQ>('/api/baseline', async (req) => {
+    const { series, kind, service, name, at } = req.query;
+    const f = { series: (series as Series) || 'op', kind: kind || (series && series !== 'op' ? undefined : 'http'), service: service || null, name: name || null };
+    const t = Number(at) || Date.now();
+    return { thisHour: baseline(db, f, t), last4Weeks: typical(db, f, t) };
   });
   app.get<IdParam>('/api/executions/:id', async (req, reply) => Q.execution(db, req.params.id) ?? notFound(reply));
   app.get<IdParam>('/api/executions/:id/prompt', async (req, reply) => {
@@ -476,6 +496,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       keys: db.all('SELECT id, name, key, created, last_used, revoked FROM keys ORDER BY id'),
       mcp: { url: `${origin}/mcp`, token: getSetting(db, 'mcp_token'), tools: MCP_TOOL_NAMES },
       retentionDays: config.retentionDays,
+      history: historyInfo(db, historyCfg),
       email: (() => { const m = mailConfig(root); return { configured: !!m.url, source: m.source, smtp: maskSmtpUrl(m.url), from: m.from }; })(),
       passwordProtected: !!config.password,
       openIngest: config.openIngest,
@@ -629,7 +650,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       every(60000, perProject('verify', () => onVerification(db, runVerification(db), log)), 'verify');
       every(config.ticketSyncMs, perProject('tickets', () => syncTickets(db, log)), 'tickets');
       every(60000, perProject('status', () => runAutoIncidents(db, Date.now(), log)), 'status');
-      every(3600e3, perProject('retention', () => retention(db, config.retentionDays)), 'retention');
+      // Roll-ups first, so raw data is summarised before retention removes it.
+      every(5 * 60000, perProject('history', () => historyTick(db, historyCfg)), 'history');
+      every(3600e3, perProject('retention', () => { historyTick(db, historyCfg); retention(db, config.retentionDays); }), 'retention');
+      // On first start after an upgrade, roll up the raw days already stored in one go.
+      const first = setTimeout(perProject('history', () => historyTick(db, historyCfg, Date.now(), Math.ceil(config.retentionDays * 24) + 2)), 1500);
+      first.unref();
+      timers.push(first);
       return app;
     },
   };

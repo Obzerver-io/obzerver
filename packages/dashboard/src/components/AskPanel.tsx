@@ -54,6 +54,7 @@ const TOOL_LABEL: Record<string, string> = {
   get_runtime: 'Read runtime metrics', list_releases: 'Listed releases', get_release_verdict: 'Compared a release',
   list_alerts: 'Read alerts', list_issues: 'Read issues', verify_fix: 'Checked a fix', list_slos: 'Read SLOs',
   get_status_pages: 'Read status pages', get_service_map: 'Read the service map',
+  get_baseline: 'Checked what is normal', get_history: 'Read long-term history',
 };
 
 const windowLabel = (min: number) =>

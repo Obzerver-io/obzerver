@@ -1,5 +1,6 @@
 import { withProject } from './projects.js';
 import { percentile } from './queries.js';
+import { baseline, type Baseline } from './history.js';
 import type { Db, Row } from './db.js';
 import type { NewErrorGroup } from './ingest.js';
 import { alertEmail, parseRecipients, sendMail } from './mailer.js';
@@ -31,6 +32,8 @@ export const isRuleType = (t: unknown): t is RuleType => typeof t === 'string' &
 
 export interface RuleParams {
   mode?: 'threshold' | 'anomaly';
+  /** Anomaly mode only: also require the value to be unusual for this hour of the week (default true). */
+  seasonal?: boolean;
   threshold?: number;
   op?: '>' | '<';
   windowMin?: number;
@@ -79,6 +82,21 @@ function scopeSql(p: RuleParams): { sql: string; args: string[] } {
   if (p.service) { cond.push('service = ?'); args.push(p.service); }
   if (p.route) { cond.push('name = ?'); args.push(p.route); }
   return { sql: cond.length ? ` AND ${cond.join(' AND ')}` : '', args };
+}
+
+const SEASONAL: Partial<Record<RuleType, [string, keyof Pick<Baseline, 'failureRate' | 'p95' | 'avg' | 'callsPerHour' | 'queueWaitP95'>, number]>> = {
+  error_rate: ['http', 'failureRate', 1], p95_latency: ['http', 'p95', 1], avg_latency: ['http', 'avg', 1],
+  throughput: ['http', 'callsPerHour', 1 / 60], job_failure_rate: ['job', 'failureRate', 1], job_queue_wait: ['job', 'queueWaitP95', 1],
+};
+
+/** The normal range for this rule's metric at this hour, learned from earlier weeks or days; null without enough history. */
+export function seasonalRange(db: Db, type: RuleType, p: RuleParams, at: number): { expected: number; high: number; description: string } | null {
+  const m = SEASONAL[type];
+  if (!m || p.seasonal === false) return null;
+  const b = baseline(db, { series: 'op', kind: m[0], service: p.service || null, name: p.route || null }, at);
+  const r = b[m[1]];
+  if (!b.basis || !r) return null;
+  return { expected: r.expected * m[2], high: r.high * m[2], description: b.description };
 }
 
 /** The rule's metric for the window ending at `to`, or null if there is nothing to judge. */
@@ -247,6 +265,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb }: 
         const value = m.value;
         const minN = Number(p.minRequests) || 0;
         let fire = false;
+        let note = '';
         if (p.mode === 'anomaly') {
           // Compare against the same metric over the preceding 12 windows.
           const windowMs = (Number(p.windowMin) || 15) * 60000;
@@ -256,6 +275,10 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb }: 
           const sd = hist.length > 1 ? Math.sqrt(hist.reduce((a, b) => a + (b - mean) ** 2, 0) / (hist.length - 1)) : 0;
           const floor = Number(p.threshold) || 0; // minimum absolute value worth alerting on
           fire = m.n >= minN && value > floor && value > mean + 3 * Math.max(sd, mean * 0.1, 0.5) && (rule.type !== 'error_rate' || (m.extra || 0) >= 5);
+          // A jump that happens at this hour every week (the 09:00 rush) is not an anomaly.
+          const season = fire ? seasonalRange(db, rule.type, p, now) : null;
+          if (season && value <= season.high) fire = false;
+          if (season) note = ` (usual for this hour: ~${Math.round(season.expected * 100) / 100}, normal up to ${Math.round(season.high * 100) / 100}; ${season.description})`;
         } else if (rule.type === 'silence' || rule.type === 'job_silence') {
           fire = value >= (Number(p.windowMin) || 15);
         } else {
@@ -265,7 +288,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb }: 
         }
         if (inMute(rule)) fire = false;
         db.run('UPDATE alert_rules SET last_eval = ?, last_value = ? WHERE id = ?', now, value, rule.id);
-        if (fire && rule.state !== 'firing') await transition(rule, 'firing', value, describe(rule, value));
+        if (fire && rule.state !== 'firing') await transition(rule, 'firing', value, describe(rule, value) + note);
         else if (!fire && rule.state === 'firing') await transition(rule, 'resolved', value, `${describe(rule, value)} — back to normal`);
       } catch (e) {
         log?.(`alert evaluation failed for ${rule.name}: ${(e as Error).message}`);

@@ -2,6 +2,7 @@
 import type { Db, Row } from './db.js';
 import type { StackFrame } from '@obzerver/node/protocol';
 import { VERSION } from './version.js';
+import { band, baseline, typical } from './history.js';
 
 // ------------------------------------------------------------------ types
 
@@ -191,6 +192,7 @@ export function overview(db: Db, w: Window) {
     ON r.service = m.service AND r.instance = m.instance AND r.ts = m.mts`, ...s.args);
   const firing = db.all("SELECT id, name, type, last_value, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1");
   const s4 = http.filter((r) => (r.status ?? 0) >= 400 && (r.status ?? 0) < 500).length;
+  const httpSeries = series(http, w);
   return {
     kpis: {
       requests: cur.calls, rpm: round(cur.calls / minutes), failureRate: cur.failureRate, failed: cur.failed, clientErrors: s4,
@@ -198,7 +200,9 @@ export function overview(db: Db, w: Window) {
       prev: { requests: pre.calls, failureRate: pre.failureRate, avg: pre.avg, p95: pre.p95 },
       jobs: jobs.length, jobsFailed: jobs.filter((j) => j.failed).length,
     },
-    series: series(http, w),
+    series: httpSeries,
+    /** Normal range per bucket (same hour on earlier weeks/days), or null without enough history. */
+    band: band(db, { series: 'op', kind: 'http', service: w.service }, httpSeries.points.map((p) => p.t), httpSeries.bucketMs),
     jobSeries: series(jobs, w, 'job'),
     topByTime: [...ops].sort((a, b) => b.totalTime - a.totalTime).slice(0, 6),
     slowest: ops.filter((o) => o.calls >= 3).sort((a, b) => (b.p95 ?? 0) - (a.p95 ?? 0)).slice(0, 6),
@@ -266,9 +270,14 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
     FROM spans s WHERE s.operation = ? AND ${ss.sql}${service ? ' AND s.service = ?' : ''} GROUP BY s.name, s.kind ORDER BY self DESC LIMIT 15`, name, ...ss.args, ...svcArgs);
   const sampled = db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces WHERE kind = ? AND name = ? AND sampled = 1 AND ${s.sql}${svcCond}`, kind, name, ...s.args, ...svcArgs)!.n || 1;
   const errors = db.all(`SELECT fingerprint, class, MAX(message) message, COUNT(*) n, MIN(handled) handled FROM errors WHERE operation = ? AND ${s.sql}${svcCond} GROUP BY fingerprint ORDER BY n DESC LIMIT 10`, name, ...s.args, ...svcArgs);
+  const opSeries = series(rows, w, kind);
+  const hf = { series: 'op' as const, kind, service, name };
   return {
     name, kind, service, stats: { ...st, rpm: round(st.calls / ((w.to - w.from) / 60000)) }, statuses, histogram: hist,
-    series: series(rows, w, kind), executions, total,
+    series: opSeries, executions, total,
+    band: band(db, hf, opSeries.points.map((p) => p.t), opSeries.bucketMs),
+    /** What is normal: for this hour (seasonal) and over the last 4 weeks, from long-term roll-ups. */
+    usual: { thisHour: baseline(db, hf, w.to), last4Weeks: typical(db, hf, w.to) },
     breakdown: breakdown.map((b) => ({ ...b, self: round(b.self), total: round(b.total), perExec: round(b.execs / sampled), avgSelf: round(b.self / sampled) })),
     errors,
   };
@@ -336,6 +345,7 @@ export function execution(db: Db, id: number | string) {
   const rank = base.length ? round((base.filter((d) => d < ex.duration).length / base.length) * 100, 0) : null;
   const rt = ex.instance ? db.get('SELECT * FROM runtime WHERE instance = ? AND service = ? ORDER BY ABS(ts - ?) LIMIT 1', ex.instance, ex.service, ex.ts) : undefined;
   const rtBase = ex.instance ? db.get('SELECT AVG(cpu) cpu, AVG(el_p99) el, AVG(rss) rss FROM runtime WHERE instance = ? AND ts BETWEEN ? AND ?', ex.instance, ex.ts - 3600e3, ex.ts) : undefined;
+  const usual = baseline(db, { series: 'op', kind: ex.kind, service: ex.service, name: ex.name }, ex.ts);
   const issue = db.get("SELECT id, title, status FROM issues WHERE (source_type = 'execution' AND source_ref = ?) OR (source_type = 'error' AND source_ref = ?) LIMIT 1", String(ex.id), ex.fingerprint || '-');
   return {
     execution: ex,
@@ -343,6 +353,8 @@ export function execution(db: Db, id: number | string) {
     errors,
     logs,
     baseline: { samples: base.length, avg: round(avg(base)), p50: round(percentile(base, 50)), p95: round(percentile(base, 95)), slowerThanPct: rank },
+    /** Normal for this route at this hour, learned from earlier weeks; `vsUsualP95` is duration ÷ usual p95. */
+    usual: usual.basis ? { ...usual, vsUsualP95: usual.p95?.expected ? round(ex.duration / usual.p95.expected) : null } : null,
     host: rt ? {
       cpu: round(rt.cpu), elP99: round(rt.el_p99), rss: rt.rss as number, elu: round(rt.elu), ts: rt.ts as number,
       baseline: rtBase ? { cpu: round(rtBase.cpu), elP99: round(rtBase.el), rss: rtBase.rss as number } : null,
@@ -859,6 +871,7 @@ export function agentPrompt(db: Db, id: number | string): string | null {
     `- When: ${new Date(e.ts).toISOString()}`,
     `- Status: ${e.status ?? 'n/a'}${e.failed ? ' (failed)' : ''}`,
     `- Duration: ${e.duration.toFixed(1)}ms (route avg ${ex.baseline.avg ?? '?'}ms, p95 ${ex.baseline.p95 ?? '?'}ms; slower than ${ex.baseline.slowerThanPct ?? '?'}% of calls)`,
+    ...(ex.usual?.p95 ? [`- Usual for this hour: p95 ${ex.usual.p95.expected}ms (normal up to ${ex.usual.p95.high}ms), from the ${ex.usual.description}`] : []),
   ];
   if (e.userId) lines.push(`- User: ${e.userId}`);
   lines.push(`- Trace id: ${e.traceId}`);

@@ -8,6 +8,7 @@ process.emitWarning = ((w: string | Error, ...rest: unknown[]) => {
 
 const { createServer } = await import('./server.js');
 const { generate, seedConfig } = await import('./seed.js');
+const { rebuild, seedHistory } = await import('./history.js');
 const { VERSION } = await import('./version.js');
 
 const args = process.argv.slice(2);
@@ -31,7 +32,8 @@ Usage:
   obzerver version
 
 Environment:
-  PORT, OBZERVER_DB, OBZERVER_PASSWORD (protect the dashboard), OBZERVER_RETENTION_DAYS (7),
+  PORT, OBZERVER_DB, OBZERVER_PASSWORD (protect the dashboard), OBZERVER_RETENTION_DAYS (7, raw data),
+  OBZERVER_HISTORY_DAYS (400, long-term roll-ups), OBZERVER_HISTORY_HOURLY_DAYS (90, then daily),
   OBZERVER_PUBLIC_URL (links in alerts), OBZERVER_OPEN_INGEST=true (accept telemetry without a key),
   OBZERVER_DEFAULT_KEY (fixed key on first run)`);
   process.exit(0);
@@ -54,6 +56,10 @@ async function seed(): Promise<void> {
   const r = await generate(srv.ingest, { hours, rpm, onProgress: () => process.stdout.write('.') });
   process.stdout.write(` done: ${r.requests} requests in ${((Date.now() - t) / 1000).toFixed(1)}s\n`);
   seedConfig(srv.db);
+  // Long-term memory for the demo: roll up what was generated, then replay it over the 8 weeks before.
+  rebuild(srv.db, Date.now() - hours * 3600e3);
+  const n = seedHistory(srv.db, { days: 56 });
+  process.stdout.write(`[obzerver] filled 8 weeks of history for baselines (${n} roll-up rows)\n`);
   await srv.alerts.evaluate();
 }
 

@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft, History } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, ago, time, enc } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, OpName, PageHeader, Stat, Seg, StatusBadge, Empty, ShareBar, StateTag } from '../components/ui';
-import { TimeChart, ChartCard, Histogram, SERIES, STATUS } from '../components/charts';
+import { TimeChart, ChartCard, Histogram, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { KIND_STYLE } from '../components/Waterfall';
 
 export default function Operation() {
@@ -21,14 +21,16 @@ export default function Operation() {
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   const s = data.stats;
-  const pts = data.series.points;
+  const pts = withBand(data.series.points, data.band);
+  const usual = usualSeries(data.band);
   const markers = (win.meta?.versions || []).filter((v) => v.service === service && v.first > win.from && v.first < win.to).map((v) => ({ t: v.first, label: v.version }));
   const lat = [
+    ...(usual ? [usual.p95] : []),
     { key: 'p95', label: 'p95', color: SERIES[1], type: 'line' as const },
     { key: 'avg', label: 'Average', color: SERIES[0], type: 'line' as const },
     { key: 'p50', label: 'Median', color: SERIES[2], type: 'line' as const, dashed: true },
   ];
-  const thr = [{ key: 'count', label: isJob ? 'Runs' : 'Calls', color: SERIES[0], type: 'area' as const }, { key: 'failed', label: 'Failed', color: STATUS.crit, type: 'line' as const }];
+  const thr = [{ key: 'count', label: isJob ? 'Runs' : 'Calls', color: SERIES[0], type: 'area' as const }, { key: 'failed', label: 'Failed', color: STATUS.crit, type: 'line' as const }, ...(usual ? [usual.calls] : [])];
   const maxSelf = Math.max(1, ...data.breakdown.map((b: any) => b.avgSelf));
   const statuses = Object.entries(data.statuses as Record<string, number>).sort((a, b) => b[1] - a[1]);
   return (
@@ -43,6 +45,7 @@ export default function Operation() {
         <Stat label="p95" value={ms(s.p95)} sub={`p99 ${ms(s.p99)}`} />
         <Stat label="Max" value={ms(s.max)} />
       </div>
+      <UsualStrip usual={data.usual} current={s} windowMin={(win.to - win.from) / 60000} />
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
         <ChartCard title={isJob ? 'Runs' : 'Throughput'} series={thr}><TimeChart data={pts} series={thr} fmt={(v) => num(v)} markers={markers} /></ChartCard>
         <ChartCard title="Latency" sub="is it constant or spiky? did it start at a deploy?" series={lat}><TimeChart data={pts} series={lat} fmt={(v) => ms(v)} markers={markers} /></ChartCard>
@@ -105,6 +108,33 @@ export default function Operation() {
           )}
         </div>
       </Card>
+    </div>
+  );
+}
+
+/** "What is normal": this hour on earlier weeks/days, and the last 4 weeks, from long-term history. */
+function UsualStrip({ usual, current, windowMin }: { usual: any; current: any; windowMin: number }) {
+  const h = usual?.thisHour;
+  const w = usual?.last4Weeks;
+  if (!h?.basis && !w) return null;
+  const off = (v: number | null, r: any) => (v == null || !r ? null : v > r.high ? 'above' : v < r.low ? 'below' : null);
+  // Only a window of about an hour is comparable with "this hour".
+  const comparable = windowMin <= 120 && current.calls >= 20;
+  const p95Off = comparable ? off(current.p95, h?.p95) : null;
+  const failOff = comparable ? off(current.failureRate, h?.failureRate) : null;
+  return (
+    <div className="card px-4 py-2.5 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-[12.5px]">
+      <span className="inline-flex items-center gap-1.5"><History size={14} className="text-brand" /><b className="font-medium">Usual</b></span>
+      {h?.basis ? (
+        <>
+          <span className="text-ink2">this hour: p95 <b className="text-ink tabular-nums">{ms(h.p95?.expected)}</b> <span className="text-mute">(normal {ms(h.p95?.low)}–{ms(h.p95?.high)})</span></span>
+          <span className="text-ink2">failures <b className="text-ink tabular-nums">{pct(h.failureRate?.expected ?? 0)}</b></span>
+          <span className="text-ink2"><b className="text-ink tabular-nums">{num(Math.round(h.callsPerHour?.expected ?? 0))}</b> calls/hour</span>
+          {(p95Off || failOff) && <StateTag kind="serious">{[p95Off && `p95 ${p95Off} normal`, failOff && `failures ${failOff} normal`].filter(Boolean).join(' · ')}</StateTag>}
+        </>
+      ) : <span className="text-mute">{h?.description}</span>}
+      {w && <span className="text-ink2">last {Math.round(w.days)} days: p50 <b className="text-ink tabular-nums">{ms(w.p50)}</b> · p95 <b className="text-ink tabular-nums">{ms(w.p95)}</b>{w.lastWeekVsBeforeP95Pct != null && Math.abs(w.lastWeekVsBeforeP95Pct) >= 10 && <span className="text-mute"> · last week p95 {w.lastWeekVsBeforeP95Pct > 0 ? '+' : ''}{w.lastWeekVsBeforeP95Pct}%</span>}</span>}
+      {h?.basis && <span className="text-mute ml-auto text-[11.5px]">{h.description}</span>}
     </div>
   );
 }

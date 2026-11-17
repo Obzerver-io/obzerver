@@ -10,7 +10,8 @@ export interface SeriesDef {
   key: string;
   label: string;
   color: string;
-  type?: 'area' | 'line' | 'bar';
+  /** 'band': the data value is [low, high], drawn as a shaded range (e.g. the normal range for this hour). */
+  type?: 'area' | 'line' | 'bar' | 'band';
   stack?: string;
   dashed?: boolean;
 }
@@ -24,7 +25,7 @@ function TipBox({ active, payload, label, fmt, series }: any) {
       {rows.map(({ s, p }) => (
         <div key={s.key} className="flex items-center justify-between gap-4 py-[1px]">
           <span className="flex items-center gap-1.5 text-ink2"><span className="inline-block w-2 h-2 rounded-sm" style={{ background: s.color }} />{s.label}</span>
-          <span className="tabular-nums font-medium">{fmt(p.value, s.key)}</span>
+          <span className="tabular-nums font-medium">{Array.isArray(p.value) ? `${fmt(p.value[0], s.key)} – ${fmt(p.value[1], s.key)}` : fmt(p.value, s.key)}</span>
         </div>
       ))}
     </div>
@@ -37,7 +38,7 @@ export function Legend({ series }: { series: SeriesDef[] }) {
     <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-ink2">
       {series.map((s) => (
         <span key={s.key} className="inline-flex items-center gap-1.5">
-          <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: s.color, opacity: s.dashed ? 0.6 : 1 }} />{s.label}
+          <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: s.color, opacity: s.type === 'band' ? 0.3 : s.dashed ? 0.6 : 1 }} />{s.label}
         </span>
       ))}
     </div>
@@ -73,6 +74,7 @@ export function TimeChart({ data, series, height = 180, fmt = (v: number) => Str
           <YAxis tickFormatter={yFmt || ((v) => fmt(v))} tickLine={false} axisLine={false} width={60} allowDecimals domain={yDomain} />
           <Tooltip content={<TipBox fmt={fmt} series={series} />} cursor={{ stroke: '#55556a', strokeWidth: 1, fill: 'rgba(255,255,255,.03)' }} isAnimationActive={false} />
           {series.map((s) => {
+            if (s.type === 'band') return <Area key={s.key} dataKey={s.key} stroke="none" fill={s.color} fillOpacity={0.16} dot={false} activeDot={false} isAnimationActive={false} connectNulls />;
             if (s.type === 'bar') return <Bar key={s.key} dataKey={s.key} stackId={s.stack} fill={s.color} isAnimationActive={false} maxBarSize={14} radius={s.stack ? 0 : [3, 3, 0, 0]} stroke="var(--color-panel)" strokeWidth={s.stack ? 1 : 0} />;
             if (s.type === 'line' || !s.type) return <Line key={s.key} dataKey={s.key} stroke={s.color} strokeWidth={2} strokeDasharray={s.dashed ? '4 3' : undefined} dot={false} activeDot={{ r: 4, stroke: 'var(--color-panel)', strokeWidth: 2 }} isAnimationActive={false} connectNulls />;
             return <Area key={s.key} dataKey={s.key} stackId={s.stack} stroke={s.color} strokeWidth={2} fill={s.color} fillOpacity={0.14} dot={false} activeDot={{ r: 4, stroke: 'var(--color-panel)', strokeWidth: 2 }} isAnimationActive={false} connectNulls />;
@@ -119,3 +121,20 @@ export function Histogram({ data, height = 150, color = SERIES[0], highlight }: 
     </div>
   );
 }
+
+interface Range { expected: number; low: number; high: number }
+export interface BandPoint { t: number; basis: 'week' | 'day' | null; calls: Range | null; p95: Range | null; failureRate: Range | null }
+
+/** Adds `usualCalls` (expected count per bucket) and `p95Normal` ([low, high]) from the server's band to chart points. */
+export function withBand<T extends { t: number }>(points: T[], band: BandPoint[] | null | undefined): Array<T & { usualCalls: number | null; p95Normal: [number, number] | null }> {
+  return points.map((p, i) => {
+    const b = band?.[i];
+    return { ...p, usualCalls: b?.calls ? b.calls.expected : null, p95Normal: b?.p95 ? [b.p95.low, b.p95.high] : null };
+  });
+}
+
+/** Series entries for the normal range, present only when the server had enough history. */
+export const usualSeries = (band: BandPoint[] | null | undefined) => band ? {
+  calls: { key: 'usualCalls', label: 'Usual for this hour', color: '#82829a', type: 'line' as const, dashed: true },
+  p95: { key: 'p95Normal', label: 'Normal p95', color: SERIES[1], type: 'band' as const },
+} : null;

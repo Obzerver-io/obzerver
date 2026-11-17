@@ -293,6 +293,7 @@ function systemPrompt(db: Db, project: string, now: number): string {
     'How to work:',
     '- Answer only from the tools. Never invent numbers, routes, versions, ids or causes. If the tools do not show it, say so plainly.',
     '- Translate the question into tool calls. Pick windows deliberately with `minutes`: "since yesterday" = 1440 (compare with the previous 1440 when asked what changed), "this week" = 10080, "this month" = 43200.',
+    '- Before calling anything slow, busy, rare or unusual, check what is normal with get_baseline (same hour in earlier weeks). Raw data is only kept for days; for anything older than that, or "this month / since the last releases / which version was most stable", use get_history. Say which basis (week/day) a "normal" comes from, and say so plainly when there is not enough history yet.',
     '- Comparisons need two readings (e.g. this week vs the week before: minutes 10080 now, and the trend tools). Correlation questions need both series over the same window; say clearly that co-occurrence is not proof of cause.',
     '- Prefer few, targeted calls: overview → the relevant list → the detail of the top items. Stop when you can answer.',
     '- For "find problems I have not noticed": check error groups (new and growing), slowest and most failing operations, N+1 and slow queries, release verdicts, firing alerts and SLO budgets; report what is unusual with evidence.',
@@ -370,7 +371,9 @@ export async function ask(db: Db, cfg: AiConfig, opts: { project: string; questi
         if (text.length > MAX_TOOL_CHARS) text = `${text.slice(0, MAX_TOOL_CHARS)}\n…(truncated: narrow the query with service, limit or a shorter window)`;
         corpus += `\n${text}`;
         called.set(c.name, (called.get(c.name) ?? 0) + 1);
-        windows.push(Number(c.input?.minutes) > 0 ? Number(c.input.minutes) : 60);
+        // History tools look further back than `minutes`: get_history by `days`, baselines over the last 8 weeks.
+        windows.push(c.name === 'get_history' ? (Number(c.input?.days) || 30) * 1440 : c.name === 'get_baseline' ? 8 * 10080
+          : Number(c.input?.minutes) > 0 ? Number(c.input.minutes) : 60);
         results.push({ type: 'tool_result', id: c.id, content: text, isError: false });
         opts.emit({ type: 'step_done', id: c.id, ok: true, summary: summarize(out), ms: Date.now() - t0 });
       } catch (e) {

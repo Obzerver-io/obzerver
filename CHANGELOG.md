@@ -2,6 +2,40 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.0
+
+**Long-term memory.** Obzerver now remembers how each service behaves over months, not just the last few days, so neither you nor the agent starts from zero in an incident.
+
+### Added
+- **Hourly roll-ups**:
+  - Every finished hour is summarised per route/job (by release), database, Redis, outbound host, service method, SQL statement (top 50 per service), error group (by release) and runtime.
+  - Kept for `OBZERVER_HISTORY_DAYS` (400): hourly for `OBZERVER_HISTORY_HOURLY_DAYS` (90), then daily.
+  - Latency is stored as mergeable log-bucketed histograms (~5% accuracy).
+  - Runs every 5 minutes per project, and always before raw retention, so nothing is lost.
+  - On upgrade, the raw data already stored is rolled up on first start.
+- **Seasonal baselines**:
+  - "Normal" for a route, job, dependency or service: the same hour on the same weekday over the last 8 weeks, or the same hour over the last 14 days.
+  - The result is an expected value plus a robust range, with the basis stated.
+  - Not enough history is reported as such.
+- **Dashboard**:
+  - The normal range on Overview and route charts (normal p95 band, usual calls per bucket).
+  - A **Usual** strip on routes and jobs.
+  - "Usual at this hour" and "N× usual" on executions.
+  - **Settings → Long-term history**: period, oldest data, size.
+- **Season-aware anomaly alerts**:
+  - A jump that happens at this hour every week is not an anomaly.
+  - Messages say what is usual.
+  - `seasonal: false` turns this off per rule.
+- **MCP and Ask Obzeri**:
+  - `get_baseline`: what is normal now or at any time, for routes, jobs, databases/hosts and methods.
+  - `get_history`: daily history for months, per-release stats, error groups over time, runtime.
+  - The assistant checks the baseline before calling something unusual, and uses history for anything older than raw retention.
+- **API**: `GET /api/baseline` and `GET /api/history`. `/api/overview` and `/api/operation` include `band`, and `/api/operation` and `/api/executions/:id` include `usual`.
+- **Demo**: `--seed` also fills 8 weeks of history, so baselines show right away.
+
+### Changed
+- `OBZERVER_RETENTION_DAYS` now only governs raw data. Long-term summaries have their own period.
+
 ## v0.7.0
 
 **Ask Obzeri.** Ask questions about your telemetry in the dashboard and get answers you can check.

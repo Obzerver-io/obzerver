@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Settings as SettingsIcon, Plus, Trash2, KeyRound } from 'lucide-react';
+import { Settings as SettingsIcon, Plus, Trash2, KeyRound, History } from 'lucide-react';
 import { api, useApi, currentProject } from '../lib/api';
-import { ago } from '../lib/format';
+import { ago, bytes, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Seg, DataTable } from '../components/ui';
 import { IntegrationsSummary } from './Integrations';
 import { useLinkQS } from '../lib/ctx';
@@ -99,6 +99,16 @@ export default function SettingsPage() {
           ]} />
         </div>
       </Card>
+      {data.history && (
+        <Card title={<span className="inline-flex items-center gap-2"><History size={14} />Long-term history</span>} sub="hourly roll-ups that outlive raw data; baselines and the assistant learn from them">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-[12.5px]">
+            <div><div className="text-mute">Kept for</div><div className="font-medium">{data.history.days} days</div><div className="text-mute text-[11.5px]">hourly for {data.history.hourlyDays} days, then daily</div></div>
+            <div><div className="text-mute">Raw data</div><div className="font-medium">{data.retentionDays} days</div><div className="text-mute text-[11.5px]">traces, spans, logs</div></div>
+            <div><div className="text-mute">Oldest</div><div className="font-medium">{data.history.oldest ? time(data.history.oldest, true) : 'nothing yet'}</div><div className="text-mute text-[11.5px]">{data.history.rolledUntil ? `rolled up to ${ago(data.history.rolledUntil)}` : 'first roll-up within minutes'}</div></div>
+            <div><div className="text-mute">Size</div><div className="font-medium">{data.history.bytes != null ? bytes(data.history.bytes) : '—'}</div><div className="text-mute text-[11.5px]">{data.history.rows.toLocaleString()} rows · <span className="mono">OBZERVER_HISTORY_DAYS</span></div></div>
+          </div>
+        </Card>
+      )}
       <IntegrationsSummary />
     </div>
   );

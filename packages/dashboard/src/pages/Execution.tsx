@@ -81,7 +81,9 @@ export default function Execution() {
                   ? <>Slower than <b style={{ color: b.slowerThanPct >= 95 ? '#ffb38a' : undefined }}>{b.slowerThanPct}%</b> of calls</>
                   : <>Faster than <b>{100 - b.slowerThanPct}%</b> of calls</>}
               </div>
-              <KV items={[['Route average', ms(b.avg)], ['Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`]]} />
+              <KV items={[['Route average', ms(b.avg)], ['Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`],
+                ...(data.usual?.p95 ? [['Usual at this hour', <span key="u">p95 {ms(data.usual.p95.expected)} <span className="text-mute">(normal up to {ms(data.usual.p95.high)})</span>{data.usual.vsUsualP95 >= 2 && <b style={{ color: '#ffb38a' }}> · {data.usual.vsUsualP95}× usual</b>}</span>] as [string, any]] : [])]} />
+              {data.usual && <div className="text-mute text-[11.5px]">Usual = {data.usual.description}.</div>}
             </div>
           ) : <span className="text-mute">Not enough history.</span>}
         </Card>

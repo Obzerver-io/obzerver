@@ -120,6 +120,15 @@ CREATE TABLE IF NOT EXISTS incidents (
 );
 CREATE INDEX IF NOT EXISTS incidents_page ON incidents(page_id, created);
 
+-- Long-term roll-ups (see history.ts): hourly rows ('h'), merged into daily rows ('d') as they age.
+CREATE TABLE IF NOT EXISTS history (
+  res TEXT NOT NULL, series TEXT NOT NULL, t INTEGER NOT NULL, service TEXT NOT NULL, kind TEXT NOT NULL,
+  name TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', n REAL NOT NULL DEFAULT 0, failed REAL NOT NULL DEFAULT 0,
+  sum REAL NOT NULL DEFAULT 0, max REAL, hist TEXT, x TEXT,
+  PRIMARY KEY (res, series, t, service, kind, name, version)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS history_name ON history(series, name, t);
+
 CREATE TABLE IF NOT EXISTS issues (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'open', severity TEXT DEFAULT 'medium',
   owner TEXT, due INTEGER, description TEXT, source_type TEXT, source_ref TEXT, service TEXT,

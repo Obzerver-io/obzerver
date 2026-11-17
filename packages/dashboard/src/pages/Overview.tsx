@@ -4,7 +4,7 @@ import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, delta, ago, enc } from '../lib/format';
 import { Card, Stat, Spinner, ErrorBox, DataTable, OpName, Spark, StateTag, Empty, PageHeader } from '../components/ui';
-import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
+import { TimeChart, ChartCard, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { SetupSnippets } from './Settings';
 
 export const opLink = (kind: string, service: string, name: string) => `/operations/${kind}/${enc(service)}/${enc(name)}`;
@@ -18,13 +18,16 @@ export default function Overview() {
   if (!data) return <Spinner />;
   if (win.meta && win.meta.counts.traces === 0) return <Onboarding />;
   const k = data.kpis;
-  const pts = data.series.points;
+  const pts = withBand(data.series.points, data.band);
+  const usual = usualSeries(data.band);
   const throughput = [
     { key: 's2xx', label: '2xx/3xx', color: SERIES[0], type: 'bar' as const, stack: 's' },
     { key: 's4xx', label: '4xx', color: STATUS.warn, type: 'bar' as const, stack: 's' },
     { key: 's5xx', label: '5xx', color: STATUS.crit, type: 'bar' as const, stack: 's' },
+    ...(usual ? [usual.calls] : []),
   ];
   const latency = [
+    ...(usual ? [usual.p95] : []),
     { key: 'p95', label: 'p95', color: SERIES[1], type: 'line' as const },
     { key: 'avg', label: 'Average', color: SERIES[0], type: 'line' as const },
   ];

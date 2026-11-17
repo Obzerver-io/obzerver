@@ -42,7 +42,8 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Issue trackers** | Turn an issue into a **GitHub issue, Linear ticket, ClickUp task or Trello card** carrying the error, stack, affected users, release and a link back. Alert-opened issues can get one automatically. The two stay in step: closing the ticket starts verification here, verification posts **"Verified fixed"** on the ticket or **reopens it** with the evidence, and resolving here closes the ticket. Status syncs by polling (works behind a firewall), plus signed webhooks for GitHub and Linear. |
 | **Agent hand-off** | **Copy agent prompt** on failed or slow executions gives a markdown brief with the error, source lines, top spans by self time and logs. |
 | **Ask Obzeri** | A chat panel in the dashboard (**Ask Obzeri** in the top bar, ⌘I). Ask in plain language, in any language: *"Which endpoint spends the most time in the database?"*, *"Did the Redis timeouts cause the checkout errors?"*. The model answers only by calling the same read-only tools as the MCP server, and every answer shows its **data sources, time range, evidence, links to traces and executions, and a confidence level**, all checked by the server before you see them. Anthropic or any OpenAI-compatible endpoint (including a local model). |
-| **MCP server** | Read-only, 24 tools (`get_overview`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
+| **History & baselines** | Every hour, raw telemetry is rolled up into compact summaries kept for **13 months** (raw data is kept for days). From them Obzerver knows **what is normal for each route, job, database and host at this hour of the week**: charts show the normal range, routes and executions say "usually 180 ms at this hour", anomaly alerts stop firing on the daily 09:00 rush, and the assistant and MCP clients get `get_baseline` and `get_history` ("which version was most stable this month?"). |
+| **MCP server** | Read-only, 26 tools (`get_overview`, `get_baseline`, `get_history`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
 
 ## Quick start
 
@@ -179,7 +180,9 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `PORT` | `4319` | |
 | `OBZERVER_DB` | `./.obzerver/obzerver.db` (`/data/obzerver.db` in Docker) | SQLite file |
 | `OBZERVER_PASSWORD` | — | Protects the dashboard and API with a session cookie |
-| `OBZERVER_RETENTION_DAYS` | `7` | |
+| `OBZERVER_RETENTION_DAYS` | `7` | Raw data: traces, spans, logs, errors |
+| `OBZERVER_HISTORY_DAYS` | `400` | Long-term roll-ups for baselines and history (13 months, so a date can be compared with the same date last year) |
+| `OBZERVER_HISTORY_HOURLY_DAYS` | `90` | Hourly roll-ups older than this are merged into daily ones |
 | `OBZERVER_PUBLIC_URL` | — | Used in alert links |
 | `OBZERVER_OPEN_INGEST` | `false` | Accept telemetry without a key |
 | `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run |
@@ -233,6 +236,27 @@ One Obzerver server can hold several **projects**: products, clients or teams th
 ### Status pages
 
 Create a page under **Respond → Status pages**, add components (an app, optionally narrowed to a route or job, with an optional latency limit) and publish it. The public page is served at `https://<your-obzerver>/status/<slug>` and as JSON at `/api/public/status/<slug>` (CORS-enabled, no password even if `OBZERVER_PASSWORD` is set). A component is *degraded*, *partial outage* or *major outage* based on the lower bound of a 95% confidence interval on its failure rate over the last 10 minutes, so a handful of errors on low traffic doesn't flip it to an outage.
+
+### Long-term history and baselines
+
+Raw telemetry is kept for `OBZERVER_RETENTION_DAYS` (7). So that Obzerver doesn't start from zero in every incident, each finished hour is also **rolled up** into a compact summary, kept for `OBZERVER_HISTORY_DAYS` (400): hourly for 90 days, then merged into days.
+
+- **What is kept**, per hour: each route and job (calls, failures, 4xx/5xx, latency histogram, queue wait, by release); each database, Redis, outbound host and service method; the 50 costliest SQL statements per service (values already stripped); each error group (by release); CPU, memory and event loop per service. No payloads, ids or user data.
+- Latency is kept as a log-bucketed histogram (about 5% accuracy), so p50/p95/p99 stay correct when hours merge into days.
+- **Baselines.** "Normal" for a route, job, dependency or service at a given time is the median and a robust range (median ± 3 MAD) of the **same hour on the same weekday over the last 8 weeks**. With fewer than 3 such weeks, the same hour over the last 14 days is used. With less than that, Obzerver says there is not enough history yet rather than guessing.
+- **Where it shows**:
+  - The normal range on the Overview and route charts.
+  - A **Usual** strip on each route and job: this hour's normal values, the last 4 weeks, and a flag when the last hour is outside normal.
+  - "Usual at this hour" and "N× usual" on executions and in the agent prompt.
+- **Alerts.** Anomaly-mode rules also require the value to be unusual **for this hour of the week**: a jump that happens every Monday at 09:00 no longer fires, and the alert message says what is usual. Set `seasonal: false` on a rule to turn this off.
+- **Assistant and MCP**:
+  - `get_baseline`: what is normal now, or at any time, for a route, job, database/host or method.
+  - `get_history`: daily history over months, per-release stats, error groups over time, and runtime.
+
+  Ask Obzeri checks what is normal before calling something slow.
+- **Upgrading** from an earlier version: the raw data you already have (the last 7 days) is rolled up on first start, so baselines start from a week of history, not from zero. Day-of-week baselines need 3 weeks.
+- **Size**: roughly 0.3–1 MB per service per day while hourly, depending on how many routes and statements it has. After 90 days, about 1/20 of that.
+- **Settings → Long-term history** shows the period, size and progress. The demo (`--seed`) fills 8 weeks so baselines show right away.
 
 ### Ask Obzeri
 
@@ -304,7 +328,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.7.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.8.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

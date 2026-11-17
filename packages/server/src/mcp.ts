@@ -5,6 +5,7 @@ import type { Db } from './db.js';
 import { VERSION } from './version.js';
 import { listSlos } from './slos.js';
 import { pageView, toPage } from './status.js';
+import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 
 const PROTOCOL = '2025-06-18';
 
@@ -161,6 +162,34 @@ const TOOLS: Tool[] = [
     inputSchema: schema({ ...common }),
     run: (db, a) => Q.serviceMap(db, win(a)),
   },
+  {
+    name: 'get_baseline',
+    description: 'What is NORMAL, learned from long-term history (kept far longer than raw data): for a route, job, dependency or the whole service at a given time. thisHour = expected value and normal range (low–high) for calls/hour, failure rate, avg, p50, p95 (and queue wait for jobs) from the same hour on the same weekday in earlier weeks (basis "week") or the same hour on earlier days (basis "day"); basis null means not enough history. last4Weeks = typical numbers over 4 weeks and how last week compares. Call this before calling something slow, busy or unusual.',
+    inputSchema: schema({
+      kind: { type: 'string', enum: ['http', 'job', 'db', 'http_out', 'function'], description: 'http route (default), job, or a dependency: db (Postgres/MySQL/Redis by system name), http_out (outbound host), function (service method / handler)' },
+      name: { type: 'string', description: 'Route or job name ("POST /checkout"), dependency system/host ("redis", "api.stripe.com") or method name. Omit for the whole service.' },
+      service: common.service,
+      at: { type: 'string', description: 'ISO time to get the baseline for (default now)' },
+    }),
+    run: (db, a) => {
+      const dep: Record<string, string> = { db: 'db', http_out: 'http', function: 'function' };
+      const k = String(a.kind || 'http');
+      const f = dep[k] ? { series: 'dep' as Series, kind: dep[k], service: a.service || null, name: a.name || null } : { series: 'op' as Series, kind: k, service: a.service || null, name: a.name || null };
+      const at = a.at ? Date.parse(String(a.at)) || Date.now() : Date.now();
+      return { thisHour: baseline(db, f, at), last4Weeks: typical(db, f, at) };
+    },
+  },
+  {
+    name: 'get_history',
+    description: 'Long-term daily history from roll-ups (up to the server\'s history period, usually 400 days; raw data is only kept for days). kind http/job: daily calls, failure rate, avg/p50/p95, plus per-version stats (which release was most stable) and top operations. dependency: one database/host/method by name. errors: daily unhandled errors and the top error groups with days seen and versions. runtime: daily CPU, memory and event-loop delay per service.',
+    inputSchema: schema({
+      kind: { type: 'string', enum: ['http', 'job', 'dependency', 'errors', 'runtime'], description: 'Default http' },
+      days: { type: 'number', description: 'Days to look back (default 30)' },
+      name: { type: 'string', description: 'Route/job name, dependency name, or error fingerprint' },
+      service: common.service,
+    }),
+    run: (db, a) => history(db, { kind: (a.kind as HistoryKind) || 'http', service: a.service || null, name: a.name || null, days: Number(a.days) || 30 }),
+  },
 ];
 
 export const MCP_TOOL_NAMES: string[] = TOOLS.map((t) => t.name);
@@ -183,7 +212,7 @@ export function mcpHandler(db: Db): (msg: unknown) => Promise<JsonRpcResponse | 
           protocolVersion: params.protocolVersion || PROTOCOL,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'obzerver', version: VERSION },
-          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. Nothing can be modified over MCP.',
+          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → get_baseline (what is normal now) → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. Nothing can be modified over MCP.',
         });
       case 'ping':
         return reply({});
