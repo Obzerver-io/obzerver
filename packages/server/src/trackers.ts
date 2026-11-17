@@ -246,7 +246,7 @@ export function clientFor(db: Db, provider: Provider): Client {
   const s = trackerSettings(db);
   if (provider === 'github' && s.github) return githubClient(s.github);
   if (provider === 'linear' && s.linear) return linearClient(s.linear);
-  throw new TrackerError(`${PROVIDER_LABEL[provider]} is not connected (Setup & settings → Issue trackers)`, 400);
+  throw new TrackerError(`${PROVIDER_LABEL[provider]} is not connected (Integrations → ${PROVIDER_LABEL[provider]})`, 400);
 }
 
 /** Test connection with unsaved values (masked secrets fall back to the stored ones). */

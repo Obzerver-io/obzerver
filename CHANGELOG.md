@@ -2,6 +2,23 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.4.1
+
+**A dedicated Integrations page.**
+
+### Added
+- **Integrations** (sidebar, `/integrations`): every integration in one catalog, grouped as **issue trackers** (GitHub Issues, Linear, Jira marked as coming soon), **notifications** (Email, Slack, Webhooks) and **AI agents** (MCP server). Each tile shows its status at a glance.
+- A page per integration (`/integrations/github`, `/linear`, `/email`, `/slack`, `/webhook`, `/mcp`):
+  - **GitHub / Linear**: connection, an "open tickets automatically for alert-created issues" toggle, and status sync with the webhook details.
+  - **Email**: the SMTP form plus the alert rules that send email.
+  - **Slack / Webhooks**: step-by-step setup (they are set per alert rule), the JSON payload, and the rules that use them.
+  - **MCP**: Claude Code and `mcp.json` configs, token rotation, and the tool list.
+
+### Changed
+- **Setup & settings** keeps app setup and ingest keys, plus a compact row of integration statuses linking to the new page.
+- Links that pointed at Settings for SMTP or trackers now go to Integrations.
+- The setup snippet no longer suggests `serviceVersion: process.env.GIT_SHA` (it is inferred since 0.3.4), and mentions automatic `*.service.ts` / `*.repository.ts` instrumentation.
+
 ## v0.4.0
 
 **Issues connect to GitHub and Linear.** The ticket is where the team works; Obzerver stays the part that knows whether the fix worked.

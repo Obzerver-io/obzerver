@@ -1,0 +1,314 @@
+import { useState, type ReactNode } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus } from 'lucide-react';
+import { api, useApi } from '../lib/api';
+import { useLinkQS } from '../lib/ctx';
+import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Field, StateTag, DataTable, Empty } from '../components/ui';
+import { useTrackers, type TrackerSettings } from '../lib/trackers';
+import { GithubForm, LinearForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
+
+type Id = 'github' | 'linear' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp';
+type Kind = 'good' | 'neutral' | 'warn';
+interface Item { id: Id; name: string; mono: string; color: string; blurb: string; soon?: boolean }
+
+const GROUPS: Array<{ title: string; sub: string; items: Item[] }> = [
+  { title: 'Issue trackers', sub: 'turn issues into tickets; closing a ticket starts fix verification here', items: [
+    { id: 'github', name: 'GitHub Issues', mono: 'GH', color: '#8b949e', blurb: 'Create GitHub issues with the error, stack and affected users. Status syncs both ways.' },
+    { id: 'linear', name: 'Linear', mono: 'L', color: '#7c83f7', blurb: 'Create Linear tickets in a team. Done starts verification; a failed fix moves the ticket back.' },
+    { id: 'jira', name: 'Jira', mono: 'J', color: '#3b82f6', blurb: 'Jira Cloud tickets with the same two-way sync.', soon: true },
+  ] },
+  { title: 'Notifications', sub: 'where alert rules and SLO burn alerts send messages', items: [
+    { id: 'email', name: 'Email', mono: '@', color: '#f59e0b', blurb: 'Send alerts through any SMTP server: Gmail, SES, Resend, Postmark, Mailgun.' },
+    { id: 'slack', name: 'Slack', mono: 'S', color: '#e01e5a', blurb: 'Post alerts to a channel with an incoming webhook URL, set per alert rule.' },
+    { id: 'webhook', name: 'Webhooks', mono: '{}', color: '#22c55e', blurb: 'POST alert events as JSON to any URL: PagerDuty, Opsgenie, n8n, your own service.' },
+  ] },
+  { title: 'AI agents', sub: 'let coding agents read the same telemetry you see here', items: [
+    { id: 'mcp', name: 'MCP server', mono: 'AI', color: '#ff3d7f', blurb: 'Claude Code, Cursor or any MCP client can investigate errors, traces, releases and SLOs.' },
+  ] },
+];
+const ALL = GROUPS.flatMap((g) => g.items);
+
+interface Ctx { settings: any; trackers: TrackerSettings | undefined; rules: any[] | undefined; reload: () => void }
+
+function useCtx(): Ctx & { error: Error | null } {
+  const s = useApi<any>('/api/settings');
+  const t = useTrackers();
+  const a = useApi<{ rules: any[] }>('/api/alerts');
+  return { settings: s.data, trackers: t.settings ?? undefined, rules: a.data?.rules, error: s.error, reload: () => { s.reload(); t.reload(); a.reload(); } };
+}
+
+const rulesUsing = (rules: any[] | undefined, type: string) => (rules || []).filter((r) => (r.channels || []).some((c: any) => c.type === type));
+
+function status(id: Id, c: Ctx): { kind: Kind; text: string } {
+  switch (id) {
+    case 'github': return c.trackers?.github ? { kind: 'good', text: `Connected · ${c.trackers.github.repo}` } : { kind: 'neutral', text: 'Not connected' };
+    case 'linear': return c.trackers?.linear ? { kind: 'good', text: `Connected · ${c.trackers.linear.teamName || 'team'}` } : { kind: 'neutral', text: 'Not connected' };
+    case 'jira': return { kind: 'neutral', text: 'Coming soon' };
+    case 'email': return c.settings?.email?.configured ? { kind: 'good', text: `Configured${c.settings.email.source === 'env' ? ' via env' : ''}` } : { kind: 'neutral', text: 'Not configured' };
+    case 'slack': case 'webhook': {
+      const n = rulesUsing(c.rules, id).length;
+      return n ? { kind: 'good', text: `Used by ${n} alert rule${n === 1 ? '' : 's'}` } : { kind: 'neutral', text: 'Set up per alert rule' };
+    }
+    case 'mcp': return c.settings?.mcp?.token ? { kind: 'good', text: 'Ready' } : { kind: 'neutral', text: 'No token' };
+  }
+}
+
+function Mono({ item, size = 36 }: { item: Item; size?: number }) {
+  return (
+    <span className="inline-flex items-center justify-center rounded-lg font-semibold shrink-0"
+      style={{ width: size, height: size, fontSize: size * 0.36, color: item.color, background: `${item.color}1f`, border: `1px solid ${item.color}55` }}>{item.mono}</span>
+  );
+}
+
+export default function Integrations() {
+  const { id } = useParams();
+  const ctx = useCtx();
+  if (ctx.error) return <ErrorBox error={ctx.error} />;
+  if (!ctx.settings || !ctx.trackers) return <Spinner />;
+  const item = ALL.find((i) => i.id === id);
+  if (id && item && !item.soon) return <Detail item={item} ctx={ctx} />;
+  return <Catalog ctx={ctx} />;
+}
+
+function Catalog({ ctx }: { ctx: Ctx }) {
+  const link = useLinkQS();
+  return (
+    <div className="flex flex-col gap-5">
+      <PageHeader icon={<Plug size={18} className="text-brand" />} title="Integrations" sub="Connect Obzerver to the tools your team already uses." />
+      {GROUPS.map((g) => (
+        <section key={g.title} className="flex flex-col gap-2.5">
+          <div><div className="text-[13px] font-semibold">{g.title}</div><div className="text-mute text-[12px]">{g.sub}</div></div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {g.items.map((i) => {
+              const st = status(i.id, ctx);
+              const body = (
+                <div className={`h-full rounded-xl border border-line bg-panel p-4 flex flex-col gap-3 ${i.soon ? 'opacity-60' : 'hover:border-line2 hover:bg-panel2 transition-colors'}`}>
+                  <div className="flex items-center gap-3"><Mono item={i} /><div className="flex-1 min-w-0"><div className="font-medium">{i.name}</div></div>{!i.soon && <ChevronRight size={15} className="text-mute" />}</div>
+                  <div className="text-ink2 text-[12.5px] flex-1">{i.blurb}</div>
+                  <div><StateTag kind={st.kind}>{st.text}</StateTag></div>
+                </div>
+              );
+              return i.soon ? <div key={i.id}>{body}</div> : <Link key={i.id} to={link(`/integrations/${i.id}`)}>{body}</Link>;
+            })}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
+  const link = useLinkQS();
+  const st = status(item.id, ctx);
+  return (
+    <div className="flex flex-col gap-4 max-w-[1100px]">
+      <Link to={link('/integrations')} className="text-mute hover:text-ink text-[12px] -mb-1 inline-flex items-center gap-1"><ArrowLeft size={12} />Integrations</Link>
+      <div className="flex items-start gap-3.5">
+        <Mono item={item} size={44} />
+        <div className="flex-1">
+          <div className="flex items-center gap-2.5"><h1 className="text-[19px] font-semibold tracking-tight">{item.name}</h1><StateTag kind={st.kind}>{st.text}</StateTag></div>
+          <div className="text-ink2 text-[12.5px] mt-1">{item.blurb}</div>
+        </div>
+      </div>
+      {item.id === 'github' && <TrackerDetail provider="github" ctx={ctx} />}
+      {item.id === 'linear' && <TrackerDetail provider="linear" ctx={ctx} />}
+      {item.id === 'email' && <EmailDetail ctx={ctx} />}
+      {(item.id === 'slack' || item.id === 'webhook') && <ChannelDetail type={item.id} ctx={ctx} />}
+      {item.id === 'mcp' && <McpDetail ctx={ctx} />}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- issue trackers
+
+function TrackerDetail({ provider, ctx }: { provider: 'github' | 'linear'; ctx: Ctx }) {
+  const t = ctx.trackers!;
+  const connected = !!t[provider];
+  return (
+    <>
+      <Card title="Connection">
+        {provider === 'github'
+          ? <GithubForm key={`github:${JSON.stringify(t.github)}`} settings={t} onSaved={ctx.reload} />
+          : <LinearForm key={`linear:${JSON.stringify(t.linear)}`} settings={t} onSaved={ctx.reload} />}
+      </Card>
+      {connected && (
+        <>
+          <Card title="Automation"><AutoCreateToggle provider={provider} settings={t} onSaved={ctx.reload} /></Card>
+          <Card title="Status sync" sub="optional webhook for instant updates">
+            <div className="flex flex-col gap-4">
+              <SyncExplainer />
+              <div className="border-t border-line" />
+              {provider === 'github' ? <GithubWebhook settings={t} /> : <LinearWebhook settings={t} onSaved={ctx.reload} />}
+            </div>
+          </Card>
+        </>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- notifications
+
+function EmailDetail({ ctx }: { ctx: Ctx }) {
+  const link = useLinkQS();
+  const used = rulesUsing(ctx.rules, 'email');
+  return (
+    <>
+      <EmailSettings email={ctx.settings.email} onSaved={ctx.reload} />
+      <Card title="Where it's used" sub="add an Email channel to an alert rule or an SLO">
+        <RulesTable rules={used} empty={<Empty title="No alert rules send email yet">Open a rule in <Link className="link" to={link('/alerts')}>Alerts</Link> and add an Email channel with one or more addresses.</Empty>} />
+      </Card>
+    </>
+  );
+}
+
+function ChannelDetail({ type, ctx }: { type: 'slack' | 'webhook'; ctx: Ctx }) {
+  const link = useLinkQS();
+  const used = rulesUsing(ctx.rules, type);
+  return (
+    <>
+      <Card title="How to set it up">
+        <div className="flex flex-col gap-2 text-[12.5px] text-ink2">
+          {type === 'slack' ? (
+            <>
+              <div>Each alert rule can post to its own channel, so there is nothing to connect globally.</div>
+              <ol className="list-decimal ml-5 flex flex-col gap-1">
+                <li>In Slack, create an app with <b>Incoming Webhooks</b> turned on and add a webhook for the channel.</li>
+                <li>Copy the URL (it starts with <span className="mono">https://hooks.slack.com/services/</span>).</li>
+                <li>In <Link className="link" to={link('/alerts')}>Alerts</Link>, open a rule (or an SLO), add a <b>Slack</b> channel and paste the URL.</li>
+              </ol>
+            </>
+          ) : (
+            <>
+              <div>Each alert rule can POST to its own URL. The body is JSON:</div>
+              <div className="code">{`{ "rule": "Checkout error rate", "state": "firing", "value": 7.2,\n  "message": "error rate 7.2% > 5% over 10 min", "link": "https://…/alerts?rule=3", "ts": 1763400000000 }`}</div>
+              <div>In <Link className="link" to={link('/alerts')}>Alerts</Link>, open a rule (or an SLO) and add a <b>Webhook</b> channel with the URL.</div>
+            </>
+          )}
+          <div><Link className="btn mt-1 inline-flex" to={link('/alerts')}><Plus size={13} />Go to alert rules</Link></div>
+        </div>
+      </Card>
+      <Card title="Where it's used" pad={false}>
+        <div className="pt-2"><RulesTable rules={used} empty={<Empty title={`No alert rules use ${type === 'slack' ? 'Slack' : 'a webhook'} yet`} />} /></div>
+      </Card>
+    </>
+  );
+}
+
+function RulesTable({ rules, empty }: { rules: any[]; empty: ReactNode }) {
+  const link = useLinkQS();
+  if (!rules.length) return <>{empty}</>;
+  return (
+    <DataTable rows={rules} cols={[
+      { key: 'n', label: 'Rule', render: (r: any) => <Link className="link" to={link(`/alerts?rule=${r.id}`)}>{r.name}</Link> },
+      { key: 's', label: 'State', render: (r: any) => <StateTag kind={r.state === 'firing' ? 'crit' : 'good'}>{r.state === 'firing' ? 'firing' : 'ok'}</StateTag> },
+      { key: 'c', label: 'Channels', render: (r: any) => <div className="flex gap-1">{r.channels.map((c: any, i: number) => <span key={i} className="pill">{c.type}</span>)}</div> },
+    ]} />
+  );
+}
+
+interface EmailInfo { configured: boolean; source: 'env' | 'settings' | null; smtp: string | null; from: string | null }
+
+function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => void }) {
+  const [smtpUrl, setSmtpUrl] = useState(email.source === 'settings' ? email.smtp || '' : '');
+  const [from, setFrom] = useState(email.source === 'settings' ? email.from || '' : '');
+  const [to, setTo] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const fromEnv = email.source === 'env';
+  const save = async () => {
+    setBusy(true); setMsg(null);
+    try { await api('/api/settings/email', { method: 'PUT', json: { smtpUrl, from } }); setMsg({ ok: true, text: 'Saved.' }); onSaved(); }
+    catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
+    finally { setBusy(false); }
+  };
+  const test = async () => {
+    setBusy(true); setMsg(null);
+    try { await api('/api/settings/email/test', { method: 'POST', json: { to } }); setMsg({ ok: true, text: `Test email sent to ${to}.` }); }
+    catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Card title={<span className="inline-flex items-center gap-2"><Mail size={14} />SMTP server</span>} sub="used by alert rules and SLO burn alerts with an email channel"
+      right={email.configured ? <StateTag kind="good">configured{fromEnv ? ' via env' : ''}</StateTag> : <StateTag kind="neutral">not configured</StateTag>}>
+      <div className="flex flex-col gap-3">
+        {fromEnv ? (
+          <div className="text-ink2 text-[12.5px]">Set by <span className="mono">OBZERVER_SMTP_URL</span> = <span className="mono">{email.smtp}</span>, sending as <span className="mono">{email.from}</span>. Change the environment variables to update it.</div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-[1fr_280px_auto] gap-3 items-end">
+            <Field label="SMTP URL" hint="smtp://user:pass@host:587 (STARTTLS) or smtps://user:pass@host:465. Works with Gmail, SES, Resend, Postmark, Mailgun.">
+              <input className="input mono" placeholder="smtps://apikey:secret@smtp.example.com:465" value={smtpUrl} onChange={(e) => setSmtpUrl(e.target.value)} />
+            </Field>
+            <Field label="From" hint="optional">
+              <input className="input" placeholder="Obzerver <alerts@company.com>" value={from} onChange={(e) => setFrom(e.target.value)} />
+            </Field>
+            <button className="btn btn-primary mb-[18px]" disabled={busy} onClick={save}>Save</button>
+          </div>
+        )}
+        {email.configured && (
+          <div className="flex items-end gap-2">
+            <Field label="Send a test email to"><input className="input w-72" placeholder="you@company.com" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+            <button className="btn" disabled={busy || !to} onClick={test}><Send size={13} />Send test</button>
+          </div>
+        )}
+        {msg && <div className="text-[12.5px]" style={{ color: msg.ok ? '#5fd38a' : '#ff8a8a' }}>{msg.text}</div>}
+      </div>
+    </Card>
+  );
+}
+
+
+// ---------------------------------------------------------------- AI agents
+
+function McpDetail({ ctx }: { ctx: Ctx }) {
+  const m = ctx.settings.mcp;
+  const mcpJson = JSON.stringify({ mcpServers: { obzerver: { type: 'http', url: m.url, headers: { Authorization: `Bearer ${m.token}` } } } }, null, 2);
+  const claudeCmd = `claude mcp add --transport http obzerver ${m.url} --header "Authorization: Bearer ${m.token}"`;
+  return (
+    <>
+      <Card title="Connect an agent" sub="read-only: nothing can be changed over MCP"
+        right={<button className="btn h-7" onClick={async () => { if (window.confirm('Rotate the MCP token? Existing agent configs stop working.')) { await api('/api/settings/mcp-token', { method: 'POST' }); ctx.reload(); } }}>Rotate token</button>}>
+        <div className="flex flex-col gap-3">
+          <div className="text-ink2 text-[12.5px]">Let Claude Code, Cursor or any MCP client investigate regressions, follow a trace into its logs, or check whether an error is still happening, using the same data you see here.</div>
+          <div>
+            <div className="flex items-center justify-between mb-1"><span className="text-ink2 text-[12px]">Claude Code</span><CopyButton text={claudeCmd} className="btn h-6 text-[11px]" /></div>
+            <div className="code">{claudeCmd}</div>
+          </div>
+          <div>
+            <div className="flex items-center justify-between mb-1"><span className="text-ink2 text-[12px]">Cursor / generic mcp.json</span><CopyButton text={mcpJson} className="btn h-6 text-[11px]" /></div>
+            <div className="code">{mcpJson}</div>
+          </div>
+        </div>
+      </Card>
+      <Card title={`Tools (${m.tools.length})`}>
+        <div className="flex flex-wrap gap-1.5">{m.tools.map((t: string) => <span key={t} className="pill mono !text-[11px]">{t}</span>)}</div>
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Settings page summary
+
+/** A compact status row for Setup & settings, linking here. */
+export function IntegrationsSummary() {
+  const link = useLinkQS();
+  const ctx = useCtx();
+  if (!ctx.settings || !ctx.trackers) return null;
+  const shown = ALL.filter((i) => !i.soon);
+  return (
+    <Card title={<span className="inline-flex items-center gap-2"><Plug size={14} />Integrations</span>} sub="GitHub, Linear, email, Slack, webhooks and MCP"
+      right={<Link className="btn h-7" to={link('/integrations')}>Manage<ChevronRight size={13} /></Link>}>
+      <div className="flex flex-wrap gap-2">
+        {shown.map((i) => {
+          const st = status(i.id, ctx);
+          return (
+            <Link key={i.id} to={link(`/integrations/${i.id}`)} className="inline-flex items-center gap-2 rounded-lg border border-line px-2.5 py-1.5 hover:border-line2">
+              <Mono item={i} size={22} /><span className="text-[12.5px]">{i.name}</span>
+              <span className="w-1.5 h-1.5 rounded-full" style={{ background: st.kind === 'good' ? '#5fd38a' : '#82829a' }} />
+            </Link>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}

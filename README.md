@@ -181,7 +181,7 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `OBZERVER_PUBLIC_URL` | — | Used in alert links |
 | `OBZERVER_OPEN_INGEST` | `false` | Accept telemetry without a key |
 | `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run |
-| `OBZERVER_SMTP_URL` | — | `smtp://user:pass@host:587` or `smtps://…:465` for email alerts. Can also be set in **Setup & settings**; the env var wins. |
+| `OBZERVER_SMTP_URL` | — | `smtp://user:pass@host:587` or `smtps://…:465` for email alerts. Can also be set in **Integrations → Email**; the env var wins. |
 | `OBZERVER_MAIL_FROM` | `Obzerver <alerts@…>` | Sender address for alert emails |
 | `OBZERVER_GITHUB_TOKEN`, `OBZERVER_GITHUB_REPO` | — | Connect GitHub Issues (`owner/name`) without the dashboard. Optional `OBZERVER_GITHUB_LABELS` (comma-separated) and `OBZERVER_GITHUB_API_URL` (GitHub Enterprise, e.g. `https://ghe.acme.io/api/v3`) |
 | `OBZERVER_LINEAR_API_KEY`, `OBZERVER_LINEAR_TEAM` | — | Connect Linear (team id) without the dashboard. Optional `OBZERVER_LINEAR_WEBHOOK_SECRET` |
@@ -192,7 +192,7 @@ CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--po
 
 ### GitHub and Linear
 
-Connect them under **Setup & settings → Issue trackers** (or with the env vars above), then use **Create in GitHub / Create in Linear** on an issue, the tracker picker in **New issue**, or auto-create for alert-opened issues.
+Connect them under **Integrations** (sidebar) → **GitHub Issues** or **Linear** (or with the env vars above), then use **Create in GitHub / Create in Linear** on an issue, the tracker picker in **New issue**, or auto-create for alert-opened issues.
 
 - **GitHub**: a fine-grained token with *Issues: read and write* on the repository (or a classic token with `repo`), plus `owner/name`.
 - **Linear**: a personal API key (*Settings → Security & access*), then pick the team.
@@ -218,7 +218,7 @@ Create a page under **Respond → Status pages**, add components (an app, option
 
 ### MCP
 
-Copy the config from **Setup & settings**, or:
+Copy the config from **Integrations → MCP server**, or:
 
 ```bash
 claude mcp add --transport http obzerver http://localhost:4319/mcp --header "Authorization: Bearer <mcp token>"
@@ -259,7 +259,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.4.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.4.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

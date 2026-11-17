@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, RefreshCw, X, Search, Target, Radio } from 'lucide-react';
+import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, X, Search, Target, Radio } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { time } from '../lib/format';
 import { useEffect, useState } from 'react';
@@ -82,7 +82,10 @@ export function Layout() {
             </div>
           ))}
         </nav>
-        <div className="px-2 py-2 border-t border-line">
+        <div className="px-2 py-2 border-t border-line flex flex-col gap-0.5">
+          <NavLink to={link('/integrations')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
+            <Plug size={15} /> Integrations
+          </NavLink>
           <NavLink to={link('/settings')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
             <Settings size={15} /> Setup & settings
           </NavLink>

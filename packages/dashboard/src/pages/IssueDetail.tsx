@@ -110,7 +110,7 @@ export default function IssueDetail() {
               ))}
             </div>
           ) : (
-            <div className="text-mute text-[12.5px]">Connect GitHub or Linear in <button className="link" onClick={() => nav(link('/settings'))}>Setup &amp; settings</button> to open tickets from issues.</div>
+            <div className="text-mute text-[12.5px]">Connect GitHub or Linear in <button className="link" onClick={() => nav(link('/integrations'))}>Integrations</button> to open tickets from issues.</div>
           )}
           {ticketMsg && <div className="text-[12px] mt-2" style={{ color: ticketMsg.ok ? '#5fd38a' : '#ff8a8a' }}>{ticketMsg.text}</div>}
         </Card>

@@ -91,7 +91,7 @@ export function EmailField({ value, onChange }: { value: string; onChange: (v: s
   const link = useLinkQS();
   return (
     <Field label="Email to" hint={data && !data.email.configured
-      ? <span>Email is not configured yet. <Link className="link" to={link('/settings')}>Set up SMTP in Settings</Link> first.</span>
+      ? <span>Email is not configured yet. <Link className="link" to={link('/integrations/email')}>Set up SMTP in Integrations</Link> first.</span>
       : 'Comma-separated addresses'}>
       <input className="input" placeholder="oncall@company.com, ops@company.com" value={value} onChange={(e) => onChange(e.target.value)} />
     </Field>
