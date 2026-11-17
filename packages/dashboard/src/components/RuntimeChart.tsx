@@ -12,7 +12,14 @@ export interface RtSeries {
 }
 
 const longTime = (t: number) => new Date(t).toLocaleString('en-US', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const edgeTime = (t: number) => new Date(t).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase();
+const pad = (n: number) => String(n).padStart(2, '0');
+/** X-axis label: HH:mm, with MM/DD once the window spans more than a day. */
+const axisLabel = (t: number, span: number) => {
+  const d = new Date(t);
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const md = `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  return span <= 20 * 3600e3 ? hm : span <= 3 * 86400e3 ? `${md} ${hm}` : md;
+};
 
 /** A small vertical bar in the series colour, used in legends and tooltips. */
 export const Tick = ({ color }: { color: string }) => <span className="inline-block w-[2px] h-[11px] rounded-full align-[-1px]" style={{ background: color }} />;
@@ -104,8 +111,8 @@ function TipBox({ active, payload, label, series, fmt, pinned, hint, extra }: an
  * with every value. Click a point to see what ran there (when `onInspect` is given); shift+click pins a
  * point and the tooltip then shows the difference from it. `gcKey` draws GC pauses as ticks along the bottom.
  */
-export function RuntimeChart({ data, series, fmt, height = 220, yMax, onInspect, gcKey, extra }: {
-  data: any[]; series: RtSeries[]; fmt: (v: number, key?: string) => string; height?: number; yMax?: number;
+export function RuntimeChart({ data, series, fmt, yFmt, height = 240, yMax, onInspect, gcKey, extra }: {
+  data: any[]; series: RtSeries[]; fmt: (v: number, key?: string) => string; yFmt?: (v: number) => string; height?: number; yMax?: number;
   onInspect?: (t: number) => void; gcKey?: string; extra?: (row: any) => ReactNode;
 }) {
   const shift = useRef(false);
@@ -113,12 +120,13 @@ export function RuntimeChart({ data, series, fmt, height = 220, yMax, onInspect,
   if (!data.length) return <div className="flex items-center justify-center text-mute text-[12px]" style={{ height }}>No samples in this window</div>;
   const gcMax = gcKey ? Math.max(1, ...data.map((d) => d[gcKey] || 0)) : 1;
   const hasBars = series.some((s) => s.kind === 'bar');
+  const span = data.length > 1 ? data[data.length - 1].t - data[0].t : 3600e3;
   const hint = onInspect ? 'Click to see what ran here · shift+click to pin and compare' : 'Shift+click to pin and compare';
   return (
     <div className="relative select-none" onMouseDownCapture={(e) => { shift.current = e.shiftKey; }}>
       <div style={{ height }}>
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={data} margin={{ top: 8, right: 16, bottom: gcKey ? 4 : 0, left: 16 }} barGap={2} barCategoryGap="30%"
+          <ComposedChart data={data} margin={{ top: 8, right: 30, bottom: 0, left: 0 }} barGap={2} barCategoryGap="30%"
             onClick={(e: any) => {
               if (!e || e.activeLabel == null) return;
               const row = data.find((d) => d.t === e.activeLabel);
@@ -135,8 +143,11 @@ export function RuntimeChart({ data, series, fmt, height = 220, yMax, onInspect,
               ))}
             </defs>
             <CartesianGrid vertical={false} stroke="#ffffff" strokeOpacity={0.045} strokeDasharray="2 6" />
-            <XAxis dataKey="t" hide type={hasBars ? 'category' : 'number'} domain={['dataMin', 'dataMax']} scale={hasBars ? 'auto' : 'time'} />
-            <YAxis yAxisId="v" hide domain={[0, yMax ?? ((max: number) => max * 1.12 || 1)]} />
+            <XAxis dataKey="t" type={hasBars ? 'category' : 'number'} domain={['dataMin', 'dataMax']} scale={hasBars ? 'auto' : 'time'}
+              tickFormatter={(t: number) => axisLabel(t, span)} tick={{ fill: '#6f6f7d', fontSize: 10.5, fontFamily: 'var(--font-mono)' }}
+              tickLine={false} axisLine={{ stroke: '#2a2a35' }} minTickGap={44} tickMargin={6} />
+            <YAxis yAxisId="v" width={64} tickLine={false} axisLine={false} tickCount={5} tick={{ fill: '#6f6f7d', fontSize: 10.5, fontFamily: 'var(--font-mono)' }}
+              tickFormatter={(v: number) => (yFmt ?? fmt)(v)} domain={[0, yMax ?? 'auto']} allowDecimals />
             {gcKey && <YAxis yAxisId="gc" hide domain={[0, gcMax * 6]} />}
             <Tooltip content={<TipBox series={series} fmt={fmt} pinned={pinned} hint={hint} extra={extra} />} cursor={{ stroke: '#ffffff', strokeOpacity: 0.18, strokeDasharray: '3 3' }} isAnimationActive={false} />
             {gcKey && <Bar yAxisId="gc" dataKey={gcKey} fill="#8a8a98" fillOpacity={0.55} barSize={1.5} isAnimationActive={false} />}
@@ -148,10 +159,6 @@ export function RuntimeChart({ data, series, fmt, height = 220, yMax, onInspect,
             {pinned && <ReferenceLine yAxisId="v" x={pinned.t} stroke="#ff9cc0" strokeDasharray="4 3" strokeOpacity={0.8} />}
           </ComposedChart>
         </ResponsiveContainer>
-      </div>
-      {gcKey && <span className="mono absolute left-[2px] text-[9.5px] text-mute" style={{ top: height - 16 }}>GC</span>}
-      <div className="mono flex justify-between text-[10.5px] tracking-[.06em] text-mute px-4 pt-1.5">
-        <span>{edgeTime(data[0].t)}</span><span>{edgeTime(data[data.length - 1].t)}</span>
       </div>
     </div>
   );

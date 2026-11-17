@@ -2,6 +2,15 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.3
+
+### Changed
+- **Profiler**:
+  - **Instances** table moved to the top.
+  - Charts show their **Y axis** (MB, %, ms) and **X axis** (HH:mm, plus MM/DD when the window spans days).
+  - GC pauses appear in the Memory legend.
+  - Section and page descriptions reworded.
+
 ## v0.8.2
 
 **Profiler redesign**, closer to how NestJS Observe presents runtime health.

@@ -15,6 +15,8 @@ const C = {
 };
 const mb = (v: number) => (v >= 1024 ? `${(v / 1024).toFixed(2)} GB` : `${v.toFixed(2)} MB`);
 const p2 = (v: number) => `${v.toFixed(2)}%`;
+const pAxis = (v: number) => `${v < 10 && v % 1 ? v.toFixed(1) : Math.round(v)}%`;
+const mbAxis = (v: number) => (v >= 1024 ? `${(v / 1024).toFixed(1)} GB` : `${Math.round(v)} MB`);
 const UPGRADE = 'Utilization needs @obzerver/node 0.8.2 or later, which reports the V8 heap limit, the container limits and CPU time.';
 
 export default function Profiler() {
@@ -61,7 +63,7 @@ export default function Profiler() {
 
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader icon={<Cpu size={18} className="text-brand" />} title="Profiler" sub={`Runtime health, sampled in-process every 15s.${many ? ` ${instNames.length} instances: memory and CPU time are summed, utilization and event-loop delay show the busiest instance.` : ''}`}
+      <PageHeader icon={<Cpu size={18} className="text-brand" />} title="Profiler" sub={`Memory, CPU and event-loop health for each app, sampled every 15 seconds.${many ? ` Across ${instNames.length} instances, memory and CPU time add up, while utilization and loop delay follow the busiest instance.` : ''}`}
         right={services.length > 0 && (
           <div className="flex items-center gap-2">
             <select className="select" value={current} onChange={(e) => setSvc(e.target.value)} aria-label="Application">{services.map((x) => <option key={x}>{x}</option>)}</select>
@@ -74,54 +76,7 @@ export default function Profiler() {
           </div>
         )} />
       {!services.length ? <Card><Empty title="No runtime samples in this window">The SDK samples every 15s by default (runtimeMetricsInterval).</Empty></Card> : view.error ? <ErrorBox error={view.error} /> : !v ? <Spinner /> : (<>
-        {spike && (
-          <Card title={`Running around ${time(spike.ts, true)}`} sub="operations ranked by how far they moved from their own baseline" right={<button className="btn btn-ghost h-6" onClick={() => setSpike(null)}>Close</button>} pad={false}>
-            <DataTable rows={spike.rows} onRow={(r: any) => nav(link(opLink('http', current, r.name)))} empty={<Empty title="Nothing ran in that window" />} cols={[
-              { key: 'n', label: 'Operation', render: (r: any) => <OpName name={r.name} /> },
-              { key: 'c', label: 'Calls', num: true, render: (r: any) => num(r.calls) },
-              { key: 'a', label: 'Avg', num: true, render: (r: any) => ms(r.avg) },
-              { key: 'b', label: 'Baseline avg', num: true, render: (r: any) => ms(r.baselineAvg) },
-              { key: 'lx', label: 'Latency ×', num: true, render: (r: any) => <span style={{ color: r.latencyX >= 2 ? '#ffb38a' : undefined }}>{r.latencyX ? `${r.latencyX}×` : '—'}</span> },
-              { key: 'vx', label: 'Volume ×', num: true, render: (r: any) => <span style={{ color: r.volumeX >= 2 ? '#ffb38a' : undefined }}>{r.volumeX ? `${r.volumeX}×` : '—'}</span> },
-            ]} />
-          </Card>
-        )}
-
-        <RtSection title="Memory" sub="what the heap holds, and whether it gives it back">
-          <RtCard title="Memory" trend={<Trend now={s?.heapUsed} prev={prev?.heapUsed} unit="pct" />} right={<Legend series={memory} />}>
-            <RuntimeChart data={pts} series={memory} fmt={(x) => mb(x)} gcKey="gcMs" onInspect={onInspect}
-              extra={(r) => r.gcCount ? <div className="text-mute py-[2px]">GC: {r.gcCount} pauses · {ms(r.gcMs)}</div> : null} />
-          </RtCard>
-          <RtCard title="Memory utilization" trend={<Trend now={s?.memUtil} prev={prev?.memUtil} unit="pp" />} right={<AvgBadge value={s?.memUtil} color={C.memUtil} fmt={p2} />}>
-            {hasUtil ? (
-              <RuntimeChart data={pts} series={[{ key: 'memUtil', label: 'Utilization', color: C.memUtil, kind: 'area' }]} fmt={p2}
-                extra={(r) => r.memBasis && <div className="text-mute py-[2px]">{r.memBasis === 'container' ? 'RSS of the container memory limit' : 'Heap used of the V8 heap limit'}</div>} />
-            ) : <Upgrade />}
-          </RtCard>
-        </RtSection>
-
-        <RtSection title="CPU" sub="how much of the machine the process takes">
-          <RtCard title="CPU utilization" trend={<Trend now={s?.cpuUtil} prev={prev?.cpuUtil} unit="pp" />} right={<AvgBadge value={s?.cpuUtil} color={C.cpuUtil} fmt={p2} />}>
-            {hasUtil ? <RuntimeChart data={pts} series={[{ key: 'cpuUtil', label: 'Utilization', color: C.cpuUtil, kind: 'area' }]} fmt={p2} onInspect={onInspect} /> : <Upgrade />}
-          </RtCard>
-          <RtCard title="CPU" trend={<Trend now={s?.cpuTime} prev={prev?.cpuTime} unit="pct" />} right={<Legend series={cpuTime} />}>
-            {pts.some((p: any) => p.cpuUser != null)
-              ? <RuntimeChart data={pts} series={cpuTime} fmt={(x) => `${x.toFixed(2)}ms`} onInspect={onInspect}
-                extra={() => <div className="text-mute py-[2px]">CPU time per second of wall clock</div>} />
-              : <Upgrade />}
-          </RtCard>
-        </RtSection>
-
-        <RtSection title="Event loop" sub="how long callbacks wait for their turn">
-          <RtCard title="Event loop delay" trend={<Trend now={s?.elP99} prev={prev?.elP99} unit="pct" />} right={<Legend series={loop} />}>
-            <RuntimeChart data={pts} series={loop} fmt={(x) => ms(x)} onInspect={onInspect} />
-          </RtCard>
-          <RtCard title="Event loop utilization" trend={<Trend now={s?.elu} prev={prev?.elu} unit="pp" />} right={<AvgBadge value={s?.elu} color={C.elu} fmt={p2} />}>
-            <RuntimeChart data={pts} series={[{ key: 'elu', label: 'Utilization', color: C.elu, kind: 'area' }]} fmt={p2} />
-          </RtCard>
-        </RtSection>
-
-        <Card title="Instances" sub="latest sample and limits" pad={false}>
+        <Card title="Instances" sub="latest sample · click one to focus on it" pad={false}>
           <DataTable rows={v.instances} onRow={(r: any) => setInst(r.instance === inst ? '' : r.instance)} cols={[
             { key: 'i', label: 'Instance', render: (r: any) => <span className="mono" style={{ color: r.instance === inst ? '#ff9cc0' : undefined }}>{r.instance}</span> },
             { key: 'cu', label: 'CPU util', num: true, render: (r: any) => (r.cpuUtil != null ? pct(r.cpuUtil, 1) : '—') },
@@ -135,6 +90,53 @@ export default function Profiler() {
             { key: 'h', label: 'Handles', num: true, render: (r: any) => num(r.handles) },
           ]} />
         </Card>
+        {spike && (
+          <Card title={`Running around ${time(spike.ts, true)}`} sub="operations ranked by how far they moved from their own baseline" right={<button className="btn btn-ghost h-6" onClick={() => setSpike(null)}>Close</button>} pad={false}>
+            <DataTable rows={spike.rows} onRow={(r: any) => nav(link(opLink('http', current, r.name)))} empty={<Empty title="Nothing ran in that window" />} cols={[
+              { key: 'n', label: 'Operation', render: (r: any) => <OpName name={r.name} /> },
+              { key: 'c', label: 'Calls', num: true, render: (r: any) => num(r.calls) },
+              { key: 'a', label: 'Avg', num: true, render: (r: any) => ms(r.avg) },
+              { key: 'b', label: 'Baseline avg', num: true, render: (r: any) => ms(r.baselineAvg) },
+              { key: 'lx', label: 'Latency ×', num: true, render: (r: any) => <span style={{ color: r.latencyX >= 2 ? '#ffb38a' : undefined }}>{r.latencyX ? `${r.latencyX}×` : '—'}</span> },
+              { key: 'vx', label: 'Volume ×', num: true, render: (r: any) => <span style={{ color: r.volumeX >= 2 ? '#ffb38a' : undefined }}>{r.volumeX ? `${r.volumeX}×` : '—'}</span> },
+            ]} />
+          </Card>
+        )}
+
+        <RtSection title="Memory" sub="heap and resident size over time, with garbage collection">
+          <RtCard title="Memory" trend={<Trend now={s?.heapUsed} prev={prev?.heapUsed} unit="pct" />} right={<Legend series={[...memory, { key: 'gc', label: 'GC pauses', color: '#8a8a98', kind: 'bar' }]} />}>
+            <RuntimeChart data={pts} series={memory} fmt={(x) => mb(x)} yFmt={mbAxis} gcKey="gcMs" onInspect={onInspect}
+              extra={(r) => r.gcCount ? <div className="text-mute py-[2px]">GC: {r.gcCount} pauses · {ms(r.gcMs)}</div> : null} />
+          </RtCard>
+          <RtCard title="Memory utilization" trend={<Trend now={s?.memUtil} prev={prev?.memUtil} unit="pp" />} right={<AvgBadge value={s?.memUtil} color={C.memUtil} fmt={p2} />}>
+            {hasUtil ? (
+              <RuntimeChart data={pts} series={[{ key: 'memUtil', label: 'Utilization', color: C.memUtil, kind: 'area' }]} fmt={p2} yFmt={pAxis}
+                extra={(r) => r.memBasis && <div className="text-mute py-[2px]">{r.memBasis === 'container' ? 'RSS of the container memory limit' : 'Heap used of the V8 heap limit'}</div>} />
+            ) : <Upgrade />}
+          </RtCard>
+        </RtSection>
+
+        <RtSection title="CPU" sub="share of the available CPU, and where the time goes">
+          <RtCard title="CPU utilization" trend={<Trend now={s?.cpuUtil} prev={prev?.cpuUtil} unit="pp" />} right={<AvgBadge value={s?.cpuUtil} color={C.cpuUtil} fmt={p2} />}>
+            {hasUtil ? <RuntimeChart data={pts} series={[{ key: 'cpuUtil', label: 'Utilization', color: C.cpuUtil, kind: 'area' }]} fmt={p2} yFmt={pAxis} onInspect={onInspect} /> : <Upgrade />}
+          </RtCard>
+          <RtCard title="CPU" trend={<Trend now={s?.cpuTime} prev={prev?.cpuTime} unit="pct" />} right={<Legend series={cpuTime} />}>
+            {pts.some((p: any) => p.cpuUser != null)
+              ? <RuntimeChart data={pts} series={cpuTime} fmt={(x) => `${x.toFixed(2)}ms`} yFmt={(x) => `${Math.round(x)}ms`} onInspect={onInspect}
+                extra={() => <div className="text-mute py-[2px]">CPU time per second of wall clock</div>} />
+              : <Upgrade />}
+          </RtCard>
+        </RtSection>
+
+        <RtSection title="Event loop" sub="queueing delay and how busy the loop is">
+          <RtCard title="Event loop delay" trend={<Trend now={s?.elP99} prev={prev?.elP99} unit="pct" />} right={<Legend series={loop} />}>
+            <RuntimeChart data={pts} series={loop} fmt={(x) => ms(x)} yFmt={(x) => `${Math.round(x)}ms`} onInspect={onInspect} />
+          </RtCard>
+          <RtCard title="Event loop utilization" trend={<Trend now={s?.elu} prev={prev?.elu} unit="pp" />} right={<AvgBadge value={s?.elu} color={C.elu} fmt={p2} />}>
+            <RuntimeChart data={pts} series={[{ key: 'elu', label: 'Utilization', color: C.elu, kind: 'area' }]} fmt={p2} yFmt={pAxis} />
+          </RtCard>
+        </RtSection>
+
       </>)}
     </div>
   );
