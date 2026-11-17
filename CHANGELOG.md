@@ -19,6 +19,9 @@ Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo s
 - Links that pointed at Settings for SMTP or trackers now go to Integrations.
 - The setup snippet no longer suggests `serviceVersion: process.env.GIT_SHA` (it is inferred since 0.3.4), and mentions automatic `*.service.ts` / `*.repository.ts` instrumentation.
 
+### Fixed
+- A status-page test failed at some times of day: seeded demo traffic could legitimately open an automatic incident on another component. The assertions now look at the component under test only.
+
 ## v0.4.0
 
 **Issues connect to GitHub and Linear.** The ticket is where the team works; Obzerver stays the part that knows whether the fix worked.

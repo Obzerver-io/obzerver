@@ -246,21 +246,24 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     srv.ingest(burst(now - 60000, true));
     runAutoIncidents(srv.db, now);
     let incidents = (await get(`/api/status-pages/${id}`)).json().incidents as Json[];
-    const auto = incidents.find((i) => i.auto)!;
+    // Only the Edge component is asserted on: the seeded shop traffic can legitimately trip Checkout too.
+    const edgeId = (page.components as Json[]).find((c) => c.name === 'Edge')!.id as string;
+    const onEdge = (list: Json[]) => list.filter((i) => i.auto && (i.components as string[]).includes(edgeId));
+    const auto = onEdge(incidents)[0];
     assert.ok(auto && auto.status !== 'resolved' && auto.impact === 'critical', 'auto incident opened for a 50% failure rate');
     runAutoIncidents(srv.db, now);
-    assert.equal(((await get(`/api/status-pages/${id}`)).json().incidents as Json[]).filter((i) => i.auto).length, 1, 'no duplicate auto incidents');
+    assert.equal(onEdge((await get(`/api/status-pages/${id}`)).json().incidents as Json[]).length, 1, 'no duplicate auto incidents');
     srv.ingest(burst(now + 15 * 60000, false));
     runAutoIncidents(srv.db, now + 16 * 60000);
     incidents = (await get(`/api/status-pages/${id}`)).json().incidents as Json[];
-    assert.equal(incidents.find((i) => i.auto)!.status, 'resolved', 'auto incident resolves when traffic is healthy');
+    assert.equal(onEdge(incidents)[0].status, 'resolved', 'auto incident resolves when traffic is healthy');
     // A manual incident already covering the component suppresses a new automatic one.
     const edge = (page.page.components as Json[]).find((c) => c.name === 'Edge')!;
     await send('POST', `/api/status-pages/${id}/incidents`, { title: 'Edge maintenance', impact: 'minor', components: [edge.id], message: 'Looking into it' });
     srv.ingest(burst(now + 30 * 60000, true));
     runAutoIncidents(srv.db, now + 31 * 60000);
     incidents = (await get(`/api/status-pages/${id}`)).json().incidents as Json[];
-    assert.equal(incidents.filter((i) => i.auto && i.status !== 'resolved').length, 0, 'no auto incident on top of a manual one');
+    assert.equal(onEdge(incidents).filter((i) => i.status !== 'resolved').length, 0, 'no auto incident on top of a manual one');
 
     await send('PUT', `/api/status-pages/${id}`, { title: 'Acme Status', published: false, components: page.page.components });
     assert.equal((await get('/api/public/status/acme-status')).status, 404, 'unpublished pages are not public');
