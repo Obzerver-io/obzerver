@@ -27,7 +27,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working), grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
 | **Logs** | `console`, pino (`obzerver.pino()`) and `obzerver.log()`, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
 | **Jobs** | **Automatic** for BullMQ workers, `node-cron` and `cron` (no code changes): every run is a job with its own trace, failures, queue wait and attempt number. Anything else: wrap it once with `obzerver.job()`. |
-| **Functions** | Own time per handler, middleware and class method (`obzerver.instrument(OrdersService)`), plus share of total own time. |
+| **Services** | Own time and total time per service class method, route handler and middleware, plus share of total own time. Classes exported from `*.service.ts` / `*.repository.ts` files are picked up **automatically** (`autoInstrument`); any other class takes one `instrument(MyClass)`. |
 | **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. |
 | **Users** | Per-user failure rate, activity replay grouped into sessions, common paths, roll-up by customer (email domain). |
 | **Profiler** | CPU, RSS, heap, event-loop delay p99 and utilization, and GC per instance. Click a memory or event-loop spike to rank the operations running at that moment by deviation from their baseline. |
@@ -66,7 +66,7 @@ import type { Request } from 'express';
 
 init({
   serviceId: 'shop-api',                     // or OBZERVER_SERVICE
-  serviceVersion: process.env.GIT_SHA,       // enables Releases
+  // serviceVersion is inferred: OBZERVER_VERSION, CI commit, .git, …
   http: { getUserId: (req: Request & { user?: { id: string } }) => req.user?.id },
 });
 ```
@@ -149,7 +149,8 @@ What the image does:
 | `appKey` | `OBZERVER_KEY` | Ingest key from **Setup & settings** |
 | `endpoint` | `OBZERVER_ENDPOINT` or `http://localhost:4319` | Collector URL |
 | `serviceId` | `OBZERVER_SERVICE` or package name | |
-| `serviceVersion` | `OBZERVER_VERSION`, `GIT_SHA`, package version | Tags every request with its release |
+| `serviceVersion` | inferred | Tags every request with its release (≤ 50 characters). When unset, the first of: `OBZERVER_VERSION`, a CI/platform commit (`GITHUB_SHA`, `CI_COMMIT_SHA`, `VERCEL_GIT_COMMIT_SHA`, `RENDER_GIT_COMMIT`, `RAILWAY_GIT_COMMIT_SHA`, `SOURCE_VERSION`, …), the commit checked out in `.git` (no git binary needed), a container revision (`K_REVISION`, `CONTAINER_APP_REVISION`), then `version` in package.json. Commit SHAs are shortened to 12 characters. `false` reports none |
+| `autoInstrument` | `['**/*.service.{ts,js,…}', '**/*.repository.{ts,js,…}']` | Globs (relative to the working directory) whose exported classes are timed method by method in **Services**, with no code. Works for `import` (Node 22.15+) and `require`. `node_modules` never matches. `false` turns it off. Env: `OBZERVER_AUTO_INSTRUMENT` (comma-separated globs, or `false`) |
 | `tracesSampleRate` | `1` | Share of executions that keep full spans. Failed and slow executions always keep them. Counts are always exact. |
 | `tracePreflights` | `false` | Record OPTIONS requests (CORS preflights). Off by default so they don't flood Requests or skew latency. Env: `OBZERVER_TRACE_PREFLIGHTS=true` |
 | `flushInterval` | `5000` | ms between batches (gzip) |
@@ -231,7 +232,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.3.3`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.3.4`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
@@ -239,7 +240,7 @@ Every release is tagged in git, and all packages share one version number. Versi
 
 ## Differences from NestJS Observe, and current limits
 
-- Attribution is by **function and middleware name** and by classes you pass to `obzerver.instrument()`. Express and Fastify have no DI container to discover classes automatically.
+- Express and Fastify have no DI container, so service classes are found by **file name** (`*.service.ts`, `*.repository.ts`, or your own `autoInstrument` globs) instead of by Nest providers. Other classes take one `instrument(MyClass)` call. Bundled apps (one file from esbuild/webpack) need `instrument()`, since there are no separate files to match.
 - Single tenant: one installation is one project. Multiple ingest keys are supported, but teams, SSO and billing are not.
 - Not included: production "rules", custom domains for status pages, and email subscriptions to status pages.
 - SQLite is fine for a few million events a day on one box. For more, put the collector behind a queue or shard by service.

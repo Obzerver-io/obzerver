@@ -3,6 +3,7 @@ import * as ctx from './context';
 import { instrumentExpress } from './instrument/express';
 import { fastifyPlugin, type FastifyPlugin } from './instrument/fastify';
 import { pinoOptions, type PinoOptions } from './instrument/console';
+import { wrapMethods } from './instrument/classes';
 import type { Counter, Gauge, Summary } from './runtime';
 import type { ObzerverOptions } from './options';
 import type { SpanKind } from './protocol';
@@ -60,29 +61,6 @@ const getAgent = (): Agent | null => agent;
 
 const noopSpan: SpanHandle = { end() {}, setAttr: () => noopSpan, addTags: () => noopSpan, fail: () => noopSpan };
 const noop = { inc() {}, set() {}, observe() {} };
-
-type Method = ((...a: unknown[]) => unknown) & { __obzerver?: boolean };
-
-function wrapMethods(target: object, prefix: string): void {
-  const seen = new Set<string>();
-  let proto: object | null = target;
-  while (proto && proto !== Object.prototype && proto !== Function.prototype) {
-    for (const key of Object.getOwnPropertyNames(proto)) {
-      if (key === 'constructor' || seen.has(key)) continue;
-      const desc = Object.getOwnPropertyDescriptor(proto, key);
-      if (!desc || typeof desc.value !== 'function' || (desc.value as Method).__obzerver) continue;
-      seen.add(key);
-      const fn = desc.value as Method;
-      const name = `${prefix}.${key}`;
-      const w = function (this: unknown, ...args: unknown[]) { return ctx.runSpan(name, 'function', fn, { class: prefix, method: key }, this, args); } as Method;
-      Object.defineProperty(w, 'name', { value: key });
-      Object.defineProperty(w, 'length', { value: fn.length });
-      w.__obzerver = true;
-      Object.defineProperty(proto, key, { ...desc, value: w });
-    }
-    proto = Object.getPrototypeOf(proto) as object | null;
-  }
-}
 
 const obzerver: Obzerver = {
   init(options = {}) {

@@ -100,7 +100,7 @@ const TOOLS: Tool[] = [
     run: (db, a) => Q.logs(db, win(a), { q: a.q, level: a.level, traceId: a.traceId, limit: a.limit || 100 }).logs,
   },
   {
-    name: 'list_functions', description: 'Where time goes per function/handler/middleware: own time, total time, calls, errors, share of all own time.',
+    name: 'list_functions', description: 'The Services view: where time goes per service class method, route handler and middleware: own time, total time, calls, errors, share of all own time.',
     inputSchema: schema({ ...common, limit: { type: 'number' } }),
     run: (db, a) => Q.functions(db, win(a)).slice(0, a.limit || 30),
   },

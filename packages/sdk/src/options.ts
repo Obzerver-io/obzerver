@@ -29,8 +29,13 @@ export interface ObzerverOptions {
   endpoint?: string;
   /** Identifies the application. Default: OBZERVER_SERVICE or package.json name */
   serviceId?: string;
-  /** Release identifier; enables the Releases view. Default: OBZERVER_VERSION, GIT_SHA or package.json version */
-  serviceVersion?: string | null;
+  /**
+   * Release identifier (a version, a commit, anything up to 50 characters); powers the Releases view.
+   * When unset it is inferred at startup from the first of: OBZERVER_VERSION, a CI/platform commit
+   * (GITHUB_SHA, VERCEL_GIT_COMMIT_SHA, …), the commit checked out in .git, a container revision
+   * (K_REVISION, …), then package.json `version`. `false` reports none.
+   */
+  serviceVersion?: string | false | null;
   environment?: string;
   instanceId?: string;
   /** false records and sends nothing. Default: OBZERVER_ENABLED !== 'false' */
@@ -43,6 +48,13 @@ export interface ObzerverOptions {
    * they don't flood Requests and skew latency. Default: OBZERVER_TRACE_PREFLIGHTS === 'true'
    */
   tracePreflights?: boolean;
+  /**
+   * Classes exported from files matching these globs (relative to the working directory) get every
+   * method recorded as a span in the Services view, with no instrument() call. node_modules never matches.
+   * Default: ['**\/*.service.{ts,mts,cts,js,mjs,cjs}', '**\/*.repository.{ts,mts,cts,js,mjs,cjs}'].
+   * `false` turns it off. Env: OBZERVER_AUTO_INSTRUMENT (comma-separated globs, or "false").
+   */
+  autoInstrument?: string[] | false;
   /** ms between sends. Default 5000 */
   flushInterval?: number;
   maxTracesPerBatch?: number;
@@ -68,11 +80,14 @@ export interface ResolvedOptions {
   endpoint: string;
   serviceId: string;
   serviceVersion: string | null;
+  /** Where serviceVersion came from. */
+  release: import('./release').Release;
   environment: string;
   instanceId: string;
   debug: boolean;
   tracesSampleRate: number;
   tracePreflights: boolean;
+  autoInstrument: string[] | false;
   flushInterval: number;
   maxTracesPerBatch: number;
   runtimeMetricsInterval: number;

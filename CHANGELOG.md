@@ -2,6 +2,32 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.3.4
+
+**Service classes and releases with no config, as in NestJS Observe.**
+
+### Added
+- **`autoInstrument`**: classes exported from `*.service.{ts,js,…}` and `*.repository.{ts,js,…}` files are timed method by method, with no `instrument()` call. Works for ESM `import` (TypeScript included, Node.js 22.15+) and for `require()`. Each method shows as `OrdersService.list` in Services.
+  - Use your own globs with `autoInstrument: ['src/domain/**/*.ts']` or `OBZERVER_AUTO_INSTRUMENT=…`.
+  - Turn it off with `autoInstrument: false` or `OBZERVER_AUTO_INSTRUMENT=false`.
+  - `node_modules` never matches.
+  - Run with `debug: true` to see which classes were picked up.
+- **Release inference** for `serviceVersion`, in NestJS Observe's order:
+  1. `OBZERVER_VERSION`
+  2. a CI or platform commit: GitHub Actions, GitLab, Vercel, Render, Railway, Netlify, Cloudflare Pages, Heroku, Koyeb, Bitbucket, CircleCI, Buildkite, Drone, CodeBuild, or `GIT_COMMIT_SHA` / `GIT_SHA`
+  3. the commit checked out in `.git`, read directly with no git binary. Works with packed refs, detached HEAD, worktrees and submodules.
+  4. a container revision (`K_REVISION`, `CONTAINER_APP_REVISION`)
+  5. `version` in package.json
+
+  Full SHAs are shortened to 12 characters and every value is capped at 50. `serviceVersion: false` reports none. `debug: true` logs where the version came from.
+
+### Changed
+- The **Functions** page is now **Services** (`/services`; `/functions` redirects), matching NestJS Observe. The Traces column that counted applications is now "Apps".
+- `examples/express-shop` keeps its classes in `shop.service.ts` and no longer calls `instrument()`.
+
+### Fixed
+- `instrument()` on a class that extends a built-in (`Error`, `Map`, …) also wrapped the built-in's methods, such as `Error.prototype.toString`, for the whole process. Wrapping now stops at built-in prototypes.
+
 ## v0.3.3
 
 ### Changed

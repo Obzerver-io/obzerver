@@ -19,8 +19,14 @@ import { RuntimeSampler, Metrics } from './runtime';
 import type { AgentHooks } from './agent-types';
 import type { CaptureData, QueueKind, WireError, WireSpan } from './protocol';
 import type { IgnoreRule, ResolvedOptions, ObzerverOptions } from './options';
+import { inferRelease } from './release';
+import { fileMatcher } from './glob';
+import { instrumentExports, autoInstrumentSuffix, AUTO_INSTRUMENT_HOOK } from './instrument/classes';
 
 export const SDK_VERSION: string = (JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')) as { version: string }).version;
+
+/** Files whose exported classes are instrumented automatically (NestJS-style names). */
+export const DEFAULT_AUTO_INSTRUMENT = ['**/*.service.{ts,mts,cts,js,mjs,cjs}', '**/*.repository.{ts,mts,cts,js,mjs,cjs}'] as const;
 
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
 const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron'] as const;
@@ -60,17 +66,26 @@ export function normalizePath(p: string): string {
 function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions {
   const env = process.env;
   const pkg = readPackage(cwd);
+  const release = inferRelease(options.serviceVersion, env, cwd, pkg.version);
+  const autoEnv = env.OBZERVER_AUTO_INSTRUMENT?.trim();
+  const autoInstrument: string[] | false = options.autoInstrument !== undefined
+    ? (options.autoInstrument === false ? false : [...options.autoInstrument])
+    : autoEnv === 'false' ? false
+    : autoEnv ? autoEnv.split(',').map((g) => g.trim()).filter(Boolean)
+    : [...DEFAULT_AUTO_INSTRUMENT];
   const capture = options.http?.capture;
   return {
     enabled: options.enabled ?? env.OBZERVER_ENABLED !== 'false',
     appKey: options.appKey || env.OBZERVER_KEY || env.OBZERVER_APP_KEY || '',
     endpoint: options.endpoint || env.OBZERVER_ENDPOINT || 'http://localhost:4319',
     serviceId: options.serviceId || env.OBZERVER_SERVICE || pkg.name || path.basename(cwd),
-    serviceVersion: options.serviceVersion || env.OBZERVER_VERSION || env.GIT_SHA || env.SOURCE_VERSION || pkg.version || null,
+    serviceVersion: release.version,
+    release,
     environment: options.environment || env.OBZERVER_ENV || env.NODE_ENV || 'development',
     instanceId: options.instanceId || `${os.hostname()}:${process.pid}`,
     debug: options.debug ?? env.OBZERVER_DEBUG === 'true',
     tracesSampleRate: options.tracesSampleRate ?? (env.OBZERVER_SAMPLE_RATE ? Number(env.OBZERVER_SAMPLE_RATE) : 1),
+    autoInstrument,
     tracePreflights: options.tracePreflights ?? env.OBZERVER_TRACE_PREFLIGHTS === 'true',
     flushInterval: options.flushInterval ?? 5000,
     maxTracesPerBatch: options.maxTracesPerBatch ?? 1000,
@@ -111,6 +126,8 @@ type ResolveHook = (
   context: { conditions?: string[]; parentURL?: string },
   nextResolve: (specifier: string, context: { conditions?: string[]; parentURL?: string }) => unknown,
 ) => unknown;
+interface LoadResult { format?: string | null; source?: string | ArrayBuffer | Uint8Array | null; shortCircuit?: boolean }
+type LoadHook = (url: string, context: { format?: string | null; conditions?: string[] }, nextLoad: (url: string, context: { format?: string | null; conditions?: string[] }) => LoadResult) => LoadResult;
 export interface JobOptions<A extends unknown[]> { queue?: string; meta?: (...args: A) => JobMeta | undefined }
 
 export class Agent implements AgentHooks {
@@ -154,7 +171,7 @@ export class Agent implements AgentHooks {
     this.runtime = new RuntimeSampler(this, o.runtimeMetricsInterval);
     this.metrics = new Metrics(this, 10000);
     this.installProcessHooks();
-    this.debug(`started service=${o.serviceId} version=${o.serviceVersion} endpoint=${o.endpoint}`);
+    this.debug(`started service=${o.serviceId} version=${o.serviceVersion ?? 'none'} (from ${o.release.source}${o.release.from ? ` ${o.release.from}` : ''}) endpoint=${o.endpoint}`);
     if (!o.appKey) this.log('no OBZERVER_KEY set; sending without a key (accepted only by an open collector).');
     return this;
   }
@@ -176,7 +193,26 @@ export class Agent implements AgentHooks {
     return exportsObj;
   }
 
+  /** Matches app files whose exported classes are instrumented automatically (null when off). */
+  autoMatch: ((file: string) => boolean) | null = null;
+  private autoDone = new Set<string>();
+
+  /** Instrument the classes a matching module exports. Safe to call more than once per file. */
+  autoInstrumentModule(file: string, exports: unknown): void {
+    try {
+      const names = instrumentExports(exports);
+      if (names.length && !this.autoDone.has(file)) {
+        this.autoDone.add(file);
+        this.debug(`auto-instrumented ${names.join(', ')} from ${path.relative(this.cwd, file)}`);
+      }
+    } catch (e) { this.debug('auto-instrument failed', file, e); }
+  }
+
   private hookModules(): void {
+    if (this.options.autoInstrument && this.options.autoInstrument.length) {
+      this.autoMatch = fileMatcher(this.options.autoInstrument, this.cwd, path.relative);
+      (globalThis as Record<symbol, unknown>)[AUTO_INSTRUMENT_HOOK] = (file: string, exports: unknown) => this.autoInstrumentModule(file, exports);
+    }
     // Already loaded, or declared by the app: patch the shared copy now so a
     // later ESM `import` (which reuses the CommonJS cache) gets it too.
     const pkg = readPackage(this.cwd);
@@ -190,13 +226,22 @@ export class Agent implements AgentHooks {
     this.routeEsmImports();
     // Anything required later (nested node_modules, lazy requires).
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const Module = require('node:module') as { _load: ((request: string, ...rest: unknown[]) => unknown) & { __obzerver?: boolean } };
+    const Module = require('node:module') as {
+      _load: ((request: string, ...rest: unknown[]) => unknown) & { __obzerver?: boolean };
+      _resolveFilename: (request: string, parent: unknown, isMain?: boolean) => string;
+    };
     const origLoad = Module._load;
     if (!origLoad.__obzerver) {
       const agent = this;
       const load = function (this: unknown, request: string, ...rest: unknown[]) {
+        // App files (relative or absolute paths) may hold classes to auto-instrument.
+        let file: string | null = null;
+        if (agent.autoMatch && (request.startsWith('.') || path.isAbsolute(request))) {
+          try { file = Module._resolveFilename(request, rest[0], rest[1] as boolean | undefined); } catch { /* let load throw */ }
+        }
         const out = origLoad.call(this, request, ...rest);
         if ((MODULE_NAMES as readonly string[]).includes(request)) agent.applyPatch(request as ModuleName, out);
+        else if (file && agent.autoMatch!(file)) agent.autoInstrumentModule(file, out);
         return out;
       } as typeof origLoad;
       load.__obzerver = true;
@@ -218,26 +263,43 @@ export class Agent implements AgentHooks {
    */
   private routeEsmImports(): void {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mod = require('node:module') as { registerHooks?: (hooks: { resolve: ResolveHook }) => unknown; createRequire: (p: string) => NodeJS.Require };
-    if (typeof mod.registerHooks !== 'function') return;
+    const mod = require('node:module') as { registerHooks?: (hooks: { resolve?: ResolveHook; load?: LoadHook }) => unknown; createRequire: (p: string) => NodeJS.Require };
+    if (typeof mod.registerHooks !== 'function') {
+      if (this.autoMatch) this.debug('autoInstrument covers require() only on this Node.js version (ESM needs 22.15+)');
+      return;
+    }
     const wanted = [...DUAL_PACKAGES].filter((n) => this.isEnabled(n as ModuleName));
-    if (!wanted.length) return;
-    try {
-      mod.registerHooks({
-        resolve: (specifier, context, nextResolve) => {
-          if (wanted.includes(specifier) && context.conditions?.includes('import')) {
-            try {
-              const from = context.parentURL?.startsWith('file:') ? fileURLToPath(context.parentURL) : path.join(this.cwd, 'index.js');
-              const resolved = mod.createRequire(from).resolve(specifier);
-              // Patch now if this copy was not loaded yet (e.g. a nested node_modules).
-              this.applyPatch(specifier as ModuleName, require(resolved));
-              return { url: pathToFileURL(resolved).href, format: 'commonjs', shortCircuit: true };
-            } catch { /* fall through to the default resolution */ }
-          }
-          return nextResolve(specifier, context);
-        },
-      });
-    } catch (e) { this.debug('registerHooks failed', e); }
+    const hooks: { resolve?: ResolveHook; load?: LoadHook } = {};
+    if (wanted.length) {
+      hooks.resolve = (specifier, context, nextResolve) => {
+        if (wanted.includes(specifier) && context.conditions?.includes('import')) {
+          try {
+            const from = context.parentURL?.startsWith('file:') ? fileURLToPath(context.parentURL) : path.join(this.cwd, 'index.js');
+            const resolved = mod.createRequire(from).resolve(specifier);
+            // Patch now if this copy was not loaded yet (e.g. a nested node_modules).
+            this.applyPatch(specifier as ModuleName, require(resolved));
+            return { url: pathToFileURL(resolved).href, format: 'commonjs', shortCircuit: true };
+          } catch { /* fall through to the default resolution */ }
+        }
+        return nextResolve(specifier, context);
+      };
+    }
+    const match = this.autoMatch;
+    if (match) {
+      // Append one line to matching modules that hands their classes to the SDK once they have run.
+      hooks.load = (url, context, nextLoad) => {
+        const result = nextLoad(url, context);
+        if (!url.startsWith('file:') || result.source == null) return result;
+        let file: string;
+        try { file = fileURLToPath(url.split('?')[0]); } catch { return result; }
+        if (!match(file)) return result;
+        const source = typeof result.source === 'string' ? result.source : Buffer.from(result.source as Uint8Array).toString('utf8');
+        const suffix = autoInstrumentSuffix(source, result.format, file);
+        return suffix ? { ...result, source: source + suffix } : result;
+      };
+    }
+    if (!hooks.resolve && !hooks.load) return;
+    try { mod.registerHooks(hooks); } catch (e) { this.debug('registerHooks failed', e); }
   }
 
   private isEnabled(name: ModuleName): boolean {

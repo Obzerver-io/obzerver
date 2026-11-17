@@ -14,7 +14,7 @@ import Traces from './pages/Traces';
 import Errors from './pages/Errors';
 import ErrorGroup from './pages/ErrorGroup';
 import Logs from './pages/Logs';
-import Functions from './pages/Functions';
+import Services from './pages/Services';
 import Queries from './pages/Queries';
 import UsersPage from './pages/Users';
 import UserDetail from './pages/UserDetail';
@@ -83,7 +83,8 @@ function App() {
             <Route path="errors" element={<Errors />} />
             <Route path="errors/:fp" element={<ErrorGroup />} />
             <Route path="logs" element={<Logs />} />
-            <Route path="functions" element={<Functions />} />
+            <Route path="services" element={<Services />} />
+            <Route path="functions" element={<Navigate to="/services" replace />} />
             <Route path="queries" element={<Queries />} />
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:id" element={<UserDetail />} />

@@ -15,7 +15,7 @@ const NAV = [
   { title: 'Diagnose', items: [
     { to: '/errors', label: 'Errors', Icon: Bug },
     { to: '/logs', label: 'Logs', Icon: ScrollText },
-    { to: '/functions', label: 'Functions', Icon: Boxes },
+    { to: '/services', label: 'Services', Icon: Boxes },
     { to: '/queries', label: 'Queries', Icon: Database },
     { to: '/users', label: 'Users', Icon: Users },
   ] },

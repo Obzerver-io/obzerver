@@ -31,7 +31,7 @@ export default function Traces() {
                 { key: 't', label: 'Time', render: (r: any) => <span className="tabular-nums">{time(r.ts)} <span className="text-mute text-[11px] ml-1">{ago(r.ts)}</span></span> },
                 { key: 'n', label: 'Operation', render: (r: any) => <OpName name={r.name} /> },
                 { key: 's', label: 'Application', render: (r: any) => <span className="text-ink2">{r.service}</span> },
-                { key: 'p', label: 'Services', num: true, render: (r: any) => r.parts > 1 ? <span className="pill" style={{ color: '#9cc4ff' }}>{r.parts}</span> : <span className="text-mute">1</span> },
+                { key: 'p', label: 'Apps', num: true, render: (r: any) => r.parts > 1 ? <span className="pill" style={{ color: '#9cc4ff' }}>{r.parts}</span> : <span className="text-mute">1</span> },
                 { key: 'st', label: 'Status', render: (r: any) => <StatusBadge status={r.status} /> },
                 { key: 'd', label: 'Duration', num: true, render: (r: any) => ms(r.duration) },
                 { key: 'u', label: 'User', render: (r: any) => <span className="text-ink2">{r.user_id || '—'}</span> },

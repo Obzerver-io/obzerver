@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Zero-config observability SDK for Express and Fastify",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -26,7 +26,7 @@
   ],
   "scripts": {
     "build": "tsc -p .",
-    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts",
+    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
