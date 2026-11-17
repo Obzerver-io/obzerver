@@ -1,0 +1,385 @@
+// Ask Obzeri: a chat assistant in the dashboard that answers from telemetry only.
+//
+// The model never sees the database. It can only call the same read-only tools the MCP server
+// exposes, against the current project, and it must finish with a structured `answer`. The server
+// then checks that answer against what the tools actually returned before anyone sees it:
+//   - sources and the time range come from the tool calls that really ran, not from the model
+//   - a link is kept only if its id appeared in a tool result (no invented trace or execution ids)
+//   - evidence must cite a tool that ran
+//   - confidence is lowered when the answer read no data or something had to be dropped
+import { getSetting, setSetting, type Db } from './db.js';
+import { MCP_TOOLS, type Tool } from './mcp.js';
+import * as Q from './queries.js';
+
+export type AiProvider = 'anthropic' | 'openai';
+export interface AiConfig { provider: AiProvider; apiKey: string; model: string; baseUrl: string | null; source: 'env' | 'settings' }
+
+export const DEFAULT_MODELS: Record<AiProvider, string> = { anthropic: 'claude-sonnet-5-5', openai: '' };
+const MAX_STEPS = 10;
+const MAX_TOOL_CHARS = 12000;
+
+export class AiError extends Error {
+  constructor(message: string, readonly status = 502) { super(message); }
+}
+
+const env = (k: string): string | undefined => process.env[k]?.trim() || undefined;
+
+// ---------------------------------------------------------------- settings (server-wide)
+
+export function aiConfig(root: Db): AiConfig | null {
+  const provider = env('OBZERVER_AI_PROVIDER') as AiProvider | undefined;
+  const envKey = env('OBZERVER_AI_API_KEY') || (provider === 'openai' ? env('OPENAI_API_KEY') : env('ANTHROPIC_API_KEY'));
+  if (provider === 'anthropic' || provider === 'openai') {
+    const baseUrl = env('OBZERVER_AI_BASE_URL') || null;
+    // Local OpenAI-compatible servers (Ollama, LM Studio) need no key.
+    if (envKey || (provider === 'openai' && baseUrl)) {
+      return { provider, apiKey: envKey || '', model: env('OBZERVER_AI_MODEL') || DEFAULT_MODELS[provider], baseUrl, source: 'env' };
+    }
+  }
+  try {
+    const s = JSON.parse(getSetting(root, 'ai') || 'null') as Omit<AiConfig, 'source'> | null;
+    return s ? { ...s, source: 'settings' } : null;
+  } catch { return null; }
+}
+
+const mask = (k: string) => (k.length >= 16 ? `••••${k.slice(-4)}` : k ? '••••' : '');
+
+export function publicAiConfig(root: Db) {
+  const c = aiConfig(root);
+  return c ? { configured: !!c.model, provider: c.provider, model: c.model, baseUrl: c.baseUrl, apiKey: mask(c.apiKey), source: c.source } : { configured: false };
+}
+
+export interface AiInput { provider?: AiProvider; apiKey?: string; model?: string; baseUrl?: string | null }
+
+/** Resolve form input against the stored config (a masked key means "keep the stored one"). */
+export function configFromInput(root: Db, input: AiInput): Omit<AiConfig, 'source'> {
+  const cur = aiConfig(root);
+  const provider = input.provider ?? cur?.provider;
+  if (provider !== 'anthropic' && provider !== 'openai') throw new AiError('Pick a provider: anthropic or openai', 400);
+  const apiKey = input.apiKey === undefined || input.apiKey.includes('••••') ? (cur?.provider === provider ? cur.apiKey : '') : input.apiKey.trim();
+  const baseUrl = (input.baseUrl === undefined ? (cur?.provider === provider ? cur.baseUrl : null) : input.baseUrl)?.trim().replace(/\/$/, '') || null;
+  const model = (input.model ?? '').trim() || (cur?.provider === provider ? cur.model : '') || DEFAULT_MODELS[provider];
+  if (!model) throw new AiError('Enter the model name', 400);
+  if (!apiKey && !(provider === 'openai' && baseUrl)) throw new AiError('Enter an API key', 400);
+  if (baseUrl && !/^https?:\/\//.test(baseUrl)) throw new AiError('Base URL must start with http:// or https://', 400);
+  return { provider, apiKey, model, baseUrl };
+}
+
+export function saveAiConfig(root: Db, input: AiInput | null): void {
+  if (input === null) { setSetting(root, 'ai', 'null'); return; }
+  setSetting(root, 'ai', JSON.stringify(configFromInput(root, input)));
+}
+
+// ---------------------------------------------------------------- provider-neutral model calls
+
+type Part =
+  | { type: 'text'; text: string }
+  | { type: 'tool_call'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_result'; id: string; content: string; isError: boolean };
+interface Msg { role: 'user' | 'assistant'; content: Part[] }
+interface ToolDef { name: string; description: string; inputSchema: Record<string, unknown> }
+interface ModelTurn { parts: Part[]; stop: 'tool' | 'end' }
+
+async function post(url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal): Promise<any> {
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
+    });
+  } catch (e) {
+    if (signal?.aborted) throw new AiError('Stopped', 499);
+    throw new AiError(`Could not reach the AI provider: ${(e as Error).message}`);
+  }
+  const text = await res.text();
+  let json: any = null;
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  if (!res.ok) {
+    const msg = json?.error?.message || json?.error || json?.message || text.slice(0, 200) || res.statusText;
+    throw new AiError(`AI provider returned ${res.status}: ${typeof msg === 'string' ? msg : JSON.stringify(msg)}`, res.status === 401 || res.status === 403 ? 400 : 502);
+  }
+  return json;
+}
+
+async function callAnthropic(cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal): Promise<ModelTurn> {
+  const messages = msgs.map((m) => ({
+    role: m.role,
+    content: m.content.map((p) => p.type === 'text' ? { type: 'text', text: p.text }
+      : p.type === 'tool_call' ? { type: 'tool_use', id: p.id, name: p.name, input: p.input }
+      : { type: 'tool_result', tool_use_id: p.id, content: p.content, is_error: p.isError }),
+  }));
+  const r = await post(`${cfg.baseUrl || 'https://api.anthropic.com'}/v1/messages`,
+    { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01' },
+    { model: cfg.model, max_tokens: 4096, system, messages, tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) },
+    signal);
+  const parts: Part[] = (r.content || []).map((b: any) => b.type === 'tool_use'
+    ? { type: 'tool_call', id: b.id, name: b.name, input: b.input || {} }
+    : { type: 'text', text: b.text || '' });
+  return { parts, stop: r.stop_reason === 'tool_use' ? 'tool' : 'end' };
+}
+
+async function callOpenAi(cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal): Promise<ModelTurn> {
+  const messages: any[] = [{ role: 'system', content: system }];
+  for (const m of msgs) {
+    if (m.role === 'assistant') {
+      const text = m.content.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n');
+      const calls = m.content.filter((p) => p.type === 'tool_call') as Array<Extract<Part, { type: 'tool_call' }>>;
+      messages.push({ role: 'assistant', content: text || null, ...(calls.length ? { tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.input) } })) } : {}) });
+    } else {
+      for (const p of m.content) {
+        if (p.type === 'tool_result') messages.push({ role: 'tool', tool_call_id: p.id, content: p.content });
+        else if (p.type === 'text') messages.push({ role: 'user', content: p.text });
+      }
+    }
+  }
+  const r = await post(`${cfg.baseUrl || 'https://api.openai.com/v1'}/chat/completions`,
+    cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {},
+    { model: cfg.model, messages, tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })), tool_choice: 'auto' },
+    signal);
+  const msg = r.choices?.[0]?.message || {};
+  const parts: Part[] = [];
+  if (msg.content) parts.push({ type: 'text', text: msg.content });
+  for (const c of msg.tool_calls || []) {
+    let input: Record<string, unknown> = {};
+    try { input = JSON.parse(c.function?.arguments || '{}'); } catch { /* model sent bad JSON: run with no args */ }
+    parts.push({ type: 'tool_call', id: c.id, name: c.function?.name, input });
+  }
+  return { parts, stop: parts.some((p) => p.type === 'tool_call') ? 'tool' : 'end' };
+}
+
+const callModel = (cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal) =>
+  (cfg.provider === 'anthropic' ? callAnthropic : callOpenAi)(cfg, system, msgs, tools, signal);
+
+/** Check the key and model with a one-word reply. */
+export async function testAi(cfg: AiConfig): Promise<string> {
+  const turn = await callModel(cfg, 'Reply with exactly: OK', [{ role: 'user', content: [{ type: 'text', text: 'Ping' }] }], []);
+  const text = turn.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('').trim();
+  return `${cfg.model} answered: ${text.slice(0, 40) || '(empty)'}`;
+}
+
+// ---------------------------------------------------------------- the structured answer
+
+export const LINK_KINDS = ['execution', 'trace', 'error', 'operation', 'release', 'issue'] as const;
+type LinkKind = typeof LINK_KINDS[number];
+
+const ANSWER_TOOL: ToolDef = {
+  name: 'answer',
+  description: 'Give the final answer. Call this exactly once, after reading the data you need. Every claim must come from tool results in this conversation.',
+  inputSchema: {
+    type: 'object',
+    required: ['summary', 'evidence', 'links', 'confidence', 'confidenceReason'],
+    properties: {
+      summary: { type: 'string', description: "The answer in Markdown, in the user's language. Lead with the conclusion. Name routes, versions and numbers exactly as the tools returned them." },
+      evidence: {
+        type: 'array', description: 'The specific readings the answer rests on (2-6 items).',
+        items: { type: 'object', required: ['claim', 'value', 'tool'], properties: {
+          claim: { type: 'string', description: 'What the reading shows, in the user\'s language' },
+          value: { type: 'string', description: 'The number or fact as the tool returned it, e.g. "p95 1,240 ms (was 310 ms)"' },
+          tool: { type: 'string', description: 'The tool that returned it' },
+        } },
+      },
+      links: {
+        type: 'array', description: 'Things to open in the dashboard. Use only ids that appear in tool results.',
+        items: { type: 'object', required: ['kind', 'ref', 'label'], properties: {
+          kind: { type: 'string', enum: [...LINK_KINDS] },
+          ref: { type: 'string', description: 'execution: numeric id · trace: 32-hex trace id · error: fingerprint · operation: route or job name · release: version · issue: numeric id' },
+          service: { type: 'string', description: 'Service id (required for operation and release)' },
+          opKind: { type: 'string', enum: ['http', 'job'], description: 'For operation links' },
+          label: { type: 'string' },
+        } },
+      },
+      confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+      confidenceReason: { type: 'string', description: 'Why this confidence: sample size, how direct the evidence is, what could not be checked' },
+      followUps: { type: 'array', items: { type: 'string' }, description: '2-3 short follow-up questions the user might ask next, in their language' },
+    },
+  },
+};
+
+export interface AnswerLink { kind: LinkKind; ref: string; label: string; service?: string; opKind?: 'http' | 'job' }
+export interface Answer {
+  summary: string;
+  timeRange: { from: number; to: number; minutes: number } | null;
+  sources: Array<{ tool: string; calls: number }>;
+  evidence: Array<{ claim: string; value: string; tool: string }>;
+  links: AnswerLink[];
+  confidence: 'high' | 'medium' | 'low';
+  confidenceReason: string;
+  followUps: string[];
+  /** What the server changed while checking the answer. */
+  checks: string[];
+  model: string;
+}
+
+/** Is `ref` present in what the tools returned? Numbers must appear as JSON values, strings as substrings. */
+function seenIn(corpus: string, ref: string, kind: LinkKind): boolean {
+  if (!ref) return false;
+  if (kind === 'execution' || kind === 'issue') return /^\d+$/.test(ref) && new RegExp(`"id":\\s*${ref}(?![\\d])`).test(corpus);
+  return corpus.includes(ref.length > 200 ? ref.slice(0, 200) : ref);
+}
+
+const LEVELS = ['low', 'medium', 'high'] as const;
+const lower = (c: Answer['confidence']): Answer['confidence'] => LEVELS[Math.max(0, LEVELS.indexOf(c) - 1)];
+
+export function verifyAnswer(raw: Record<string, any>, ctx: { called: Map<string, number>; corpus: string; windows: number[]; now: number; model: string }): Answer {
+  const checks: string[] = [];
+  const dataTools = [...ctx.called.keys()];
+  let confidence: Answer['confidence'] = (LEVELS as readonly string[]).includes(raw.confidence) ? raw.confidence : 'low';
+  let confidenceReason = String(raw.confidenceReason || '').trim();
+
+  const evidence = (Array.isArray(raw.evidence) ? raw.evidence : []).filter((e: any) => e && e.claim && e.value)
+    .map((e: any) => ({ claim: String(e.claim), value: String(e.value), tool: String(e.tool || '') }));
+  const keptEvidence = evidence.filter((e: { tool: string }) => ctx.called.has(e.tool));
+  if (keptEvidence.length < evidence.length) checks.push(`Dropped ${evidence.length - keptEvidence.length} evidence item(s) that cited a tool that never ran.`);
+
+  const links: AnswerLink[] = [];
+  let dropped = 0;
+  for (const l of Array.isArray(raw.links) ? raw.links : []) {
+    const kind = l?.kind as LinkKind;
+    const ref = String(l?.ref ?? '').trim();
+    if (!LINK_KINDS.includes(kind) || !seenIn(ctx.corpus, ref, kind)) { dropped++; continue; }
+    if ((kind === 'operation' || kind === 'release') && !(l.service && ctx.corpus.includes(String(l.service)))) { dropped++; continue; }
+    if (links.some((x) => x.kind === kind && x.ref === ref)) continue;
+    links.push({ kind, ref, label: String(l.label || ref).slice(0, 120), ...(l.service ? { service: String(l.service) } : {}), ...(kind === 'operation' ? { opKind: l.opKind === 'job' ? 'job' : 'http' } : {}) });
+  }
+  if (dropped) checks.push(`Removed ${dropped} link(s) whose ids did not appear in any tool result.`);
+
+  if (!dataTools.length) {
+    confidence = 'low';
+    confidenceReason = 'No telemetry was read for this answer.';
+    checks.push('The answer did not read any data.');
+  } else if (dropped || keptEvidence.length < evidence.length) {
+    const was = confidence;
+    confidence = lower(confidence);
+    if (was !== confidence) checks.push(`Confidence lowered from ${was} to ${confidence} because parts of the answer could not be verified.`);
+  }
+  if (dataTools.length && !keptEvidence.length && confidence === 'high') {
+    confidence = 'medium';
+    checks.push('Confidence lowered to medium: no evidence was given.');
+  }
+
+  const minutes = ctx.windows.length ? Math.max(...ctx.windows) : 0;
+  return {
+    summary: String(raw.summary || '').trim() || '(no summary)',
+    timeRange: minutes ? { from: ctx.now - minutes * 60000, to: ctx.now, minutes } : null,
+    sources: dataTools.map((tool) => ({ tool, calls: ctx.called.get(tool)! })),
+    evidence: keptEvidence.slice(0, 8),
+    links: links.slice(0, 12),
+    confidence,
+    confidenceReason: confidenceReason || 'Not given.',
+    followUps: (Array.isArray(raw.followUps) ? raw.followUps : []).map(String).filter(Boolean).slice(0, 3),
+    checks,
+    model: ctx.model,
+  };
+}
+
+// ---------------------------------------------------------------- the agent loop
+
+export type AiEvent =
+  | { type: 'step'; id: string; tool: string; input: Record<string, unknown> }
+  | { type: 'step_done'; id: string; ok: boolean; summary: string; ms: number }
+  | { type: 'note'; text: string }
+  | { type: 'answer'; answer: Answer }
+  | { type: 'error'; message: string };
+
+export interface ChatTurn { role: 'user' | 'assistant'; text: string }
+
+function systemPrompt(db: Db, project: string, now: number): string {
+  let apps = '';
+  try { apps = Q.meta(db).services.map((s: any) => s.id).join(', '); } catch { /* empty project */ }
+  return [
+    'You are Obzeri, the assistant inside Obzerver, an observability dashboard for Node.js Express and Fastify services.',
+    `Project: ${project}. Applications: ${apps || 'none have reported data yet'}. Current time: ${new Date(now).toISOString()}.`,
+    '',
+    'How to work:',
+    '- Answer only from the tools. Never invent numbers, routes, versions, ids or causes. If the tools do not show it, say so plainly.',
+    '- Translate the question into tool calls. Pick windows deliberately with `minutes`: "since yesterday" = 1440 (compare with the previous 1440 when asked what changed), "this week" = 10080, "this month" = 43200.',
+    '- Comparisons need two readings (e.g. this week vs the week before: minutes 10080 now, and the trend tools). Correlation questions need both series over the same window; say clearly that co-occurrence is not proof of cause.',
+    '- Prefer few, targeted calls: overview → the relevant list → the detail of the top items. Stop when you can answer.',
+    '- For "find problems I have not noticed": check error groups (new and growing), slowest and most failing operations, N+1 and slow queries, release verdicts, firing alerts and SLO budgets; report what is unusual with evidence.',
+    '- Finish by calling the `answer` tool exactly once. Write the summary in the language of the user\'s question (Hebrew questions get Hebrew answers). Put numbers in evidence exactly as the tools returned them.',
+    '- Links: use only execution ids, trace ids, fingerprints, route names and versions that appear in tool results. Include the most useful executions or traces when you looked at them.',
+    '- Confidence: high = direct evidence with enough data; medium = indirect or small sample; low = little data or the question could not really be answered.',
+  ].join('\n');
+}
+
+const summarize = (out: unknown): string => {
+  if (Array.isArray(out)) return `${out.length} row${out.length === 1 ? '' : 's'}`;
+  if (out && typeof out === 'object') return `${Object.keys(out).length} fields`;
+  return 'done';
+};
+
+/** Run one question to a verified answer, emitting progress. Tools run against `db` (the current project). */
+export async function ask(db: Db, cfg: AiConfig, opts: { project: string; question: string; history?: ChatTurn[]; emit: (e: AiEvent) => void; signal?: AbortSignal; now?: number }): Promise<Answer | null> {
+  const now = opts.now ?? Date.now();
+  const tools: ToolDef[] = [...MCP_TOOLS.map((t: Tool) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })), ANSWER_TOOL];
+  const msgs: Msg[] = [];
+  for (const h of (opts.history || []).slice(-8)) {
+    if (!h.text?.trim()) continue;
+    const role = h.role === 'assistant' ? 'assistant' : 'user';
+    // Keep strict user/assistant alternation for the providers.
+    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content.push({ type: 'text', text: h.text });
+    else msgs.push({ role, content: [{ type: 'text', text: h.text }] });
+  }
+  if (msgs.length && msgs[0].role === 'assistant') msgs.shift();
+  if (msgs.length && msgs[msgs.length - 1].role === 'user') msgs.pop();
+  msgs.push({ role: 'user', content: [{ type: 'text', text: opts.question }] });
+
+  const called = new Map<string, number>();
+  const windows: number[] = [];
+  let corpus = '';
+  let nudged = false;
+  const system = systemPrompt(db, opts.project, now);
+
+  for (let step = 0; step < MAX_STEPS; step++) {
+    if (opts.signal?.aborted) return null;
+    const turn = await callModel(cfg, system, msgs, step === MAX_STEPS - 1 ? [ANSWER_TOOL] : tools, opts.signal);
+    msgs.push({ role: 'assistant', content: turn.parts });
+    const calls = turn.parts.filter((p) => p.type === 'tool_call') as Array<Extract<Part, { type: 'tool_call' }>>;
+    const final = calls.find((c) => c.name === 'answer');
+    if (final) {
+      const answer = verifyAnswer(final.input as Record<string, any>, { called, corpus, windows, now, model: cfg.model });
+      opts.emit({ type: 'answer', answer });
+      return answer;
+    }
+    if (!calls.length) {
+      // The model answered in prose. Ask once for the structured answer; otherwise wrap the prose.
+      const text = turn.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n').trim();
+      if (!nudged) {
+        nudged = true;
+        msgs.push({ role: 'user', content: [{ type: 'text', text: 'Now call the `answer` tool with your findings (summary, evidence, links, confidence).' }] });
+        continue;
+      }
+      const answer = verifyAnswer({ summary: text, evidence: [], links: [], confidence: 'low', confidenceReason: 'The model did not return a structured answer.' }, { called, corpus, windows, now, model: cfg.model });
+      opts.emit({ type: 'answer', answer });
+      return answer;
+    }
+    for (const t of turn.parts) if (t.type === 'text' && t.text.trim()) opts.emit({ type: 'note', text: t.text.trim() });
+    const results: Part[] = [];
+    for (const c of calls) {
+      const tool = MCP_TOOLS.find((t) => t.name === c.name);
+      opts.emit({ type: 'step', id: c.id, tool: c.name, input: c.input });
+      const t0 = Date.now();
+      if (!tool) {
+        results.push({ type: 'tool_result', id: c.id, content: `Unknown tool ${c.name}`, isError: true });
+        opts.emit({ type: 'step_done', id: c.id, ok: false, summary: 'unknown tool', ms: 0 });
+        continue;
+      }
+      try {
+        const out = tool.run(db, c.input || {});
+        let text = typeof out === 'string' ? out : JSON.stringify(out ?? null);
+        if (text.length > MAX_TOOL_CHARS) text = `${text.slice(0, MAX_TOOL_CHARS)}\n…(truncated: narrow the query with service, limit or a shorter window)`;
+        corpus += `\n${text}`;
+        called.set(c.name, (called.get(c.name) ?? 0) + 1);
+        windows.push(Number(c.input?.minutes) > 0 ? Number(c.input.minutes) : 60);
+        results.push({ type: 'tool_result', id: c.id, content: text, isError: false });
+        opts.emit({ type: 'step_done', id: c.id, ok: true, summary: summarize(out), ms: Date.now() - t0 });
+      } catch (e) {
+        results.push({ type: 'tool_result', id: c.id, content: `Error: ${(e as Error).message}`, isError: true });
+        opts.emit({ type: 'step_done', id: c.id, ok: false, summary: (e as Error).message.slice(0, 120), ms: Date.now() - t0 });
+      }
+    }
+    msgs.push({ role: 'user', content: results });
+  }
+  opts.emit({ type: 'error', message: 'The assistant used all its steps without answering. Try a narrower question.' });
+  return null;
+}

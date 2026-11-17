@@ -10,7 +10,7 @@ const PROTOCOL = '2025-06-18';
 
 type Args = Record<string, any>;
 
-interface Tool {
+export interface Tool {
   name: string;
   description: string;
   inputSchema: { type: 'object'; required?: string[]; properties: Record<string, unknown> };
@@ -164,6 +164,8 @@ const TOOLS: Tool[] = [
 ];
 
 export const MCP_TOOL_NAMES: string[] = TOOLS.map((t) => t.name);
+/** The same read-only tools, for the in-dashboard assistant. */
+export const MCP_TOOLS: readonly Tool[] = TOOLS;
 
 /** Returns a JSON-RPC response, or null for notifications. */
 export function mcpHandler(db: Db): (msg: unknown) => Promise<JsonRpcResponse | null> {

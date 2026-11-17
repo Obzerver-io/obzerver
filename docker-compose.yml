@@ -38,6 +38,11 @@ services:
       OBZERVER_TRELLO_LIST: ${OBZERVER_TRELLO_LIST:-}
       OBZERVER_TRELLO_DONE_LIST: ${OBZERVER_TRELLO_DONE_LIST:-}
       OBZERVER_TRACKER_AUTO_CREATE: ${OBZERVER_TRACKER_AUTO_CREATE:-}
+      # Ask Obzeri: anthropic, or openai for any OpenAI-compatible endpoint (or set it in Integrations)
+      OBZERVER_AI_PROVIDER: ${OBZERVER_AI_PROVIDER:-}
+      OBZERVER_AI_API_KEY: ${OBZERVER_AI_API_KEY:-}
+      OBZERVER_AI_MODEL: ${OBZERVER_AI_MODEL:-}
+      OBZERVER_AI_BASE_URL: ${OBZERVER_AI_BASE_URL:-}
       # Fix the first ingest key instead of generating a random one.
       OBZERVER_DEFAULT_KEY: ${OBZERVER_DEFAULT_KEY:-}
 

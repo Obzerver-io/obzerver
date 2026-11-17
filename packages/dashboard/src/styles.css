@@ -69,3 +69,7 @@ textarea.input { height: auto; padding: 8px 10px; }
 .live-dot { animation: pulseDot 1.6s ease-in-out infinite; }
 @keyframes dash { to { stroke-dashoffset: -24; } }
 .flow { animation: dash 1.2s linear infinite; }
+
+/* Ask Obzeri button: a quiet gradient ring so it reads as the assistant, not another filter */
+.ask-btn { position: relative; border-color: transparent; background: linear-gradient(#15151d, #15151d) padding-box, linear-gradient(120deg, #ff3d7f, #8b5cf6) border-box; border: 1px solid transparent; }
+.ask-btn:hover, .ask-btn.on { background: linear-gradient(#1d1d27, #1d1d27) padding-box, linear-gradient(120deg, #ff3d7f, #8b5cf6) border-box; color: var(--color-ink, #fff); }

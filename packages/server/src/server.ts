@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { Db, getSetting, setSetting, randomKey, retention, type Row } from './db.js';
 import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
+import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
 import { createIngest, type Ingest } from './ingest.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
@@ -554,6 +555,43 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       return { ok: true, result: handleLinearEvent(db, payload) };
     };
   });
+  // ---------------------------------------------------------------- Ask Obzeri (server-wide model settings)
+  app.get('/api/settings/ai', async () => publicAiConfig(root));
+  app.put<{ Body: AiInput | null }>('/api/settings/ai', async (req, reply) => {
+    if (aiConfig(root)?.source === 'env') return reply.code(409).send({ error: 'The assistant is configured with OBZERVER_AI_* environment variables; change it there' });
+    try { saveAiConfig(root, req.body ?? null); return publicAiConfig(root); }
+    catch (e) { return reply.code(e instanceof AiError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+  app.post<{ Body: AiInput }>('/api/settings/ai/test', async (req, reply) => {
+    try {
+      const cfg = req.body && Object.keys(req.body).length ? { ...configFromInput(root, req.body), source: 'settings' as const } : aiConfig(root);
+      if (!cfg) return reply.code(400).send({ error: 'Set up a provider first' });
+      return { ok: true, detail: await testAi(cfg) };
+    } catch (e) { return reply.code(e instanceof AiError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+  // One question → a stream of steps and a verified answer (text/event-stream). Runs in the request's project.
+  app.post<{ Body: { question?: string; history?: ChatTurn[] } }>('/api/ai/ask', async (req, reply) => {
+    const cfg = aiConfig(root);
+    if (!cfg) return reply.code(400).send({ error: 'The assistant is not set up yet. Choose a model in Integrations → Ask Obzeri.' });
+    const question = String(req.body?.question || '').trim();
+    if (!question) return reply.code(400).send({ error: 'Ask a question' });
+    if (question.length > 4000) return reply.code(400).send({ error: 'Keep the question under 4,000 characters' });
+    const project = currentProjectSlug();
+    const ac = new AbortController();
+    // The request's own 'close' fires once its body is read; the response's 'close' before the end means the client left.
+    reply.raw.on('close', () => { if (!reply.raw.writableEnded) ac.abort(); });
+    reply.hijack();
+    reply.raw.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    const send = (e: AiEvent | { type: 'done' }) => { if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(e)}\n\n`); };
+    try {
+      await ask(db, cfg, { project: projects.get(project)?.name || project, question, history: Array.isArray(req.body?.history) ? req.body!.history : [], emit: send, signal: ac.signal });
+    } catch (e) {
+      if (!ac.signal.aborted) send({ type: 'error', message: (e as Error).message });
+    }
+    send({ type: 'done' });
+    reply.raw.end();
+  });
+
   app.post('/api/settings/mcp-token', async () => { const token = randomKey('obz_mcp'); setSetting(db, 'mcp_token', token); return { token }; });
 
   // ---------------------------------------------------------------- dashboard

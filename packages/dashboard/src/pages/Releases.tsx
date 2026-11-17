@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Rocket, Database, Globe, Box } from 'lucide-react';
@@ -17,7 +18,8 @@ const VERDICT: Record<string, { kind: 'crit' | 'warn' | 'good' | 'neutral'; labe
 export default function Releases() {
   const win = useWin();
   const { data, error } = useApi<any[]>(`/api/releases${win.q()}`, [win.tick]);
-  const [open, setOpen] = useState<{ service: string; version: string } | null>(null);
+  const [sp] = useSearchParams();
+  const [open, setOpen] = useState<{ service: string; version: string } | null>(sp.get('version') ? { service: sp.get('service') || '', version: sp.get('version')! } : null);
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   const sel = open || (data[0] ? { service: data[0].service, version: data[0].version } : null);

@@ -2,6 +2,35 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.7.0
+
+**Ask Obzeri.** Ask questions about your telemetry in the dashboard and get answers you can check.
+
+### Added
+- **Ask Obzeri panel**:
+  - An **Ask Obzeri** button next to *Live* in the top bar (⌘I / Ctrl+I) opens a side panel. The page stays usable beside it.
+  - Ask in any language. Suggested questions to start from.
+  - The investigation streams live: each tool the model calls, with its arguments, row count and time.
+  - Every answer shows a summary, **confidence** with its reason, the **time range**, an **evidence** table, **Open in Obzerver** links (executions, traces, errors, routes, releases, issues), the **data sources** and follow-up questions.
+  - The conversation is kept per project for the browser session. Stop, new chat.
+- **Answers are checked by the server, not trusted**:
+  - The model can only call the read-only MCP tools on the current project and must end with a structured answer.
+  - Sources and time range are taken from the calls that ran.
+  - Links whose ids never appeared in a tool result are dropped. Evidence must cite a tool that ran.
+  - Confidence is lowered when anything was removed. An answer that read no data is always low.
+  - What was removed is shown under the answer.
+- **Models**: Anthropic (default `claude-sonnet-5-5`) or any OpenAI-compatible endpoint (OpenAI, OpenRouter, a gateway, Ollama and other local servers without a key).
+  - Set up in **Integrations → Ask Obzeri**, with Test.
+  - Or with `OBZERVER_AI_PROVIDER`, `OBZERVER_AI_API_KEY`, `OBZERVER_AI_MODEL`, `OBZERVER_AI_BASE_URL`. These are also in `docker-compose.yml`.
+- **API**:
+  - `POST /api/ai/ask` (Server-Sent Events).
+  - `GET/PUT /api/settings/ai`.
+  - `POST /api/settings/ai/test`.
+- Releases page: `?service=&version=` opens a specific release, so answers can link to it.
+
+### Changed
+- The top bar shrinks with the panel open, so its controls stay visible.
+
 ## v0.6.0
 
 **Projects.** One server, several products, clients or teams, kept fully apart.

@@ -41,6 +41,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Issues** | Create an issue from an error, an execution or an alert. Each has an incident record and a **"Did a release fix this?"** check. Resolved issues go to *Verifying*, then close or reopen on their own. |
 | **Issue trackers** | Turn an issue into a **GitHub issue, Linear ticket, ClickUp task or Trello card** carrying the error, stack, affected users, release and a link back. Alert-opened issues can get one automatically. The two stay in step: closing the ticket starts verification here, verification posts **"Verified fixed"** on the ticket or **reopens it** with the evidence, and resolving here closes the ticket. Status syncs by polling (works behind a firewall), plus signed webhooks for GitHub and Linear. |
 | **Agent hand-off** | **Copy agent prompt** on failed or slow executions gives a markdown brief with the error, source lines, top spans by self time and logs. |
+| **Ask Obzeri** | A chat panel in the dashboard (**Ask Obzeri** in the top bar, ⌘I). Ask in plain language, in any language: *"Which endpoint spends the most time in the database?"*, *"Did the Redis timeouts cause the checkout errors?"*. The model answers only by calling the same read-only tools as the MCP server, and every answer shows its **data sources, time range, evidence, links to traces and executions, and a confidence level**, all checked by the server before you see them. Anthropic or any OpenAI-compatible endpoint (including a local model). |
 | **MCP server** | Read-only, 24 tools (`get_overview`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
 
 ## Quick start
@@ -233,6 +234,33 @@ One Obzerver server can hold several **projects**: products, clients or teams th
 
 Create a page under **Respond → Status pages**, add components (an app, optionally narrowed to a route or job, with an optional latency limit) and publish it. The public page is served at `https://<your-obzerver>/status/<slug>` and as JSON at `/api/public/status/<slug>` (CORS-enabled, no password even if `OBZERVER_PASSWORD` is set). A component is *degraded*, *partial outage* or *major outage* based on the lower bound of a 95% confidence interval on its failure rate over the last 10 minutes, so a handful of errors on low traffic doesn't flip it to an outage.
 
+### Ask Obzeri
+
+A chat panel for investigating with the same tools the MCP server gives coding agents, without setting up MCP. Open it from **Ask Obzeri** next to *Live* in the top bar, or press **⌘I / Ctrl+I**.
+
+**Setup.** Choose a model in **Integrations → Ask Obzeri**, or with environment variables (these win over the dashboard and make it read-only):
+
+| Variable | |
+|---|---|
+| `OBZERVER_AI_PROVIDER` | `anthropic` (default when a key is set) or `openai` (any OpenAI-compatible endpoint) |
+| `OBZERVER_AI_API_KEY` | API key. Falls back to `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` |
+| `OBZERVER_AI_MODEL` | Model id. Default `claude-sonnet-5-5` for Anthropic; required for `openai` |
+| `OBZERVER_AI_BASE_URL` | Proxy, gateway, OpenRouter, or a local server such as Ollama (`http://localhost:11434/v1`, no key needed) |
+
+One model serves every project; each question only sees the project it was asked in.
+
+**How an answer is built.** The model never touches the database. It can call the read-only MCP tools (up to 10 steps, shown live in the panel) and must finish with a structured answer. Before that answer is shown, the server checks it:
+
+- **Data sources** and **time range** come from the tool calls that really ran, not from the model.
+- Links to executions, traces, errors, operations and releases are kept only if that id appeared in a tool result. Invented links are dropped.
+- Each piece of evidence must cite a tool that ran.
+- **Confidence** (high / medium / low, with a reason) is lowered when anything was dropped. An answer that read no telemetry is always *low*.
+- Whatever was removed is listed under the answer ("Checked by Obzerver: …").
+
+**Privacy.** Your question and what the tools return (route names, error messages, SQL with values stripped) go to the model provider you chose. Point it at a local model if nothing may leave your network. Nothing is sent until a model is configured.
+
+**API.** `POST /api/ai/ask` with `{ "question": "…", "history": [] }` streams Server-Sent Events: `step`, `step_done`, `note`, `answer`, `error`, `done`.
+
 ### MCP
 
 Copy the config from **Integrations → MCP server**, or:
@@ -276,7 +304,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.6.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.7.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

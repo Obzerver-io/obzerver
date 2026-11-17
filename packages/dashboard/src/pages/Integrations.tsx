@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus } from 'lucide-react';
+import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus, Sparkles } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Field, StateTag, DataTable, Empty } from '../components/ui';
 import { useTrackers, type TrackerSettings, type Provider } from '../lib/trackers';
 import { GithubForm, LinearForm, ClickupForm, TrelloForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
 
-type Id = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp';
+type Id = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp' | 'ai';
 type Kind = 'good' | 'neutral' | 'warn';
 interface Item { id: Id; name: string; mono: string; color: string; blurb: string; soon?: boolean }
 
@@ -24,19 +24,21 @@ const GROUPS: Array<{ title: string; sub: string; items: Item[] }> = [
     { id: 'slack', name: 'Slack', mono: 'S', color: '#e01e5a', blurb: 'Post alerts to a channel with an incoming webhook URL, set per alert rule.' },
     { id: 'webhook', name: 'Webhooks', mono: '{}', color: '#22c55e', blurb: 'POST alert events as JSON to any URL: PagerDuty, Opsgenie, n8n, your own service.' },
   ] },
-  { title: 'AI agents', sub: 'let coding agents read the same telemetry you see here', items: [
+  { title: 'AI', sub: 'ask questions in the dashboard, or let coding agents read the same telemetry', items: [
+    { id: 'ai', name: 'Ask Obzeri', mono: '✦', color: '#a78bfa', blurb: 'Ask questions about this project in the dashboard. Answers come only from your telemetry, with evidence and links.' },
     { id: 'mcp', name: 'MCP server', mono: 'AI', color: '#ff3d7f', blurb: 'Claude Code, Cursor or any MCP client can investigate errors, traces, releases and SLOs.' },
   ] },
 ];
 const ALL = GROUPS.flatMap((g) => g.items);
 
-interface Ctx { settings: any; trackers: TrackerSettings | undefined; rules: any[] | undefined; reload: () => void }
+interface Ctx { settings: any; trackers: TrackerSettings | undefined; rules: any[] | undefined; ai: any; reload: () => void }
 
 function useCtx(): Ctx & { error: Error | null } {
   const s = useApi<any>('/api/settings');
   const t = useTrackers();
   const a = useApi<{ rules: any[] }>('/api/alerts');
-  return { settings: s.data, trackers: t.settings ?? undefined, rules: a.data?.rules, error: s.error, reload: () => { s.reload(); t.reload(); a.reload(); } };
+  const ai = useApi<any>('/api/settings/ai');
+  return { settings: s.data, trackers: t.settings ?? undefined, rules: a.data?.rules, ai: ai.data, error: s.error, reload: () => { s.reload(); t.reload(); a.reload(); ai.reload(); } };
 }
 
 const rulesUsing = (rules: any[] | undefined, type: string) => (rules || []).filter((r) => (r.channels || []).some((c: any) => c.type === type));
@@ -53,6 +55,7 @@ function status(id: Id, c: Ctx): { kind: Kind; text: string } {
       const n = rulesUsing(c.rules, id).length;
       return n ? { kind: 'good', text: `Used by ${n} alert rule${n === 1 ? '' : 's'}` } : { kind: 'neutral', text: 'Set up per alert rule' };
     }
+    case 'ai': return c.ai?.configured ? { kind: 'good', text: `${c.ai.provider === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible'} · ${c.ai.model}` } : { kind: 'neutral', text: 'Not set up' };
     case 'mcp': return c.settings?.mcp?.token ? { kind: 'good', text: 'Ready' } : { kind: 'neutral', text: 'No token' };
   }
 }
@@ -121,6 +124,7 @@ function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
       {item.id === 'email' && <EmailDetail ctx={ctx} />}
       {(item.id === 'slack' || item.id === 'webhook') && <ChannelDetail type={item.id} ctx={ctx} />}
       {item.id === 'mcp' && <McpDetail ctx={ctx} />}
+      {item.id === 'ai' && (ctx.ai ? <AiDetail key={`${ctx.ai.source}:${ctx.ai.provider}:${ctx.ai.apiKey}`} ctx={ctx} /> : <div className="text-mute text-[12.5px]">Loading…</div>)}
     </div>
   );
 }
@@ -291,6 +295,59 @@ function McpDetail({ ctx }: { ctx: Ctx }) {
       </Card>
       <Card title={`Tools (${m.tools.length})`}>
         <div className="flex flex-wrap gap-1.5">{m.tools.map((t: string) => <span key={t} className="pill mono !text-[11px]">{t}</span>)}</div>
+      </Card>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Ask Obzeri
+
+function AiDetail({ ctx }: { ctx: Ctx }) {
+  const cur = ctx.ai || { configured: false };
+  const [provider, setProvider] = useState<'anthropic' | 'openai'>(cur.provider || 'anthropic');
+  const [apiKey, setApiKey] = useState(cur.apiKey || '');
+  const [model, setModel] = useState(cur.model || '');
+  const [baseUrl, setBaseUrl] = useState(cur.baseUrl || '');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async (fn: () => Promise<string>) => { setBusy(true); setMsg(null); try { setMsg({ ok: true, text: await fn() }); } catch (e) { setMsg({ ok: false, text: (e as Error).message }); } finally { setBusy(false); } };
+  const body = { provider, apiKey, model, baseUrl: baseUrl || null };
+  if (cur.source === 'env') {
+    return <Card title="Model"><div className="text-ink2 text-[12.5px]">Set by <span className="mono">OBZERVER_AI_PROVIDER</span>, <span className="mono">OBZERVER_AI_API_KEY</span> and <span className="mono">OBZERVER_AI_MODEL</span>: {cur.provider} · <span className="mono">{cur.model}</span>{cur.baseUrl ? <> · <span className="mono">{cur.baseUrl}</span></> : null}. Change the environment variables to update it.</div></Card>;
+  }
+  return (
+    <>
+      <Card title="Model" sub="one model for every project on this server"
+        right={cur.configured ? <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!window.confirm('Turn off Ask Obzeri?')) return 'Kept.'; await api('/api/settings/ai', { method: 'PUT', json: null }); ctx.reload(); return 'Turned off.'; })}>Turn off</button> : undefined}>
+        <div className="flex flex-col gap-3">
+          <div className="seg w-fit">
+            <button className={provider === 'anthropic' ? 'on' : ''} onClick={() => { setProvider('anthropic'); setModel(''); setBaseUrl(''); }}>Anthropic (Claude)</button>
+            <button className={provider === 'openai' ? 'on' : ''} onClick={() => { setProvider('openai'); setModel(''); setBaseUrl(''); }}>OpenAI-compatible</button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <Field label="API key" hint={provider === 'anthropic' ? 'from console.anthropic.com → API keys' : 'leave empty for a local server such as Ollama'}>
+              <input className="input mono" type="password" autoComplete="off" placeholder={provider === 'anthropic' ? 'sk-ant-…' : 'sk-…'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+            </Field>
+            <Field label="Model" hint={provider === 'anthropic' ? 'default: claude-sonnet-5-5' : 'the model id your endpoint serves'}>
+              <input className="input mono" placeholder={provider === 'anthropic' ? 'claude-sonnet-5-5' : 'e.g. llama3.1, gpt-…'} value={model} onChange={(e) => setModel(e.target.value)} />
+            </Field>
+          </div>
+          <Field label={provider === 'anthropic' ? 'Base URL (optional)' : 'Base URL'} hint={provider === 'anthropic' ? 'only for a proxy or gateway' : 'https://api.openai.com/v1 · https://openrouter.ai/api/v1 · http://localhost:11434/v1 (Ollama)'}>
+            <input className="input mono" placeholder={provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+          </Field>
+          <div className="flex items-center gap-2">
+            <button className="btn" disabled={busy} onClick={() => run(async () => (await api<{ detail: string }>('/api/settings/ai/test', { method: 'POST', json: body })).detail)}><Sparkles size={13} />Test</button>
+            <button className="btn btn-primary" disabled={busy} onClick={() => run(async () => { await api('/api/settings/ai', { method: 'PUT', json: body }); ctx.reload(); return 'Saved. Open Ask Obzeri from the top bar (⌘I).'; })}>Save</button>
+            {msg && <span className="text-[12.5px]" style={{ color: msg.ok ? '#5fd38a' : '#ff8a8a' }}>{msg.text}</span>}
+          </div>
+        </div>
+      </Card>
+      <Card title="How answers are built">
+        <div className="text-[12.5px] text-ink2 flex flex-col gap-1.5">
+          <div>The model never touches the database. It can only call the same read-only tools as the MCP server, against the project you are in, and must finish with a structured answer.</div>
+          <div>Before an answer is shown, Obzerver checks it: sources and the time range come from the tool calls that really ran; links to executions, traces and errors are kept only if those ids appeared in tool results; evidence must cite a tool that ran; and confidence is lowered when something did not hold up.</div>
+          <div className="text-mute">Privacy: your question and what the tools return (route names, error messages, SQL without values) are sent to the model provider. Use a local model through an OpenAI-compatible server if nothing may leave your network.</div>
+        </div>
       </Card>
     </>
   );

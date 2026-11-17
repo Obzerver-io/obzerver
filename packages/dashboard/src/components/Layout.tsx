@@ -1,6 +1,7 @@
+import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, X, Search, Target, Radio } from 'lucide-react';
+import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, X, Search, Target, Radio, Sparkles } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { time } from '../lib/format';
 import { useEffect, useState } from 'react';
@@ -48,6 +49,16 @@ export function Layout() {
   const link = useLinkQS();
   const nav = useNavigate();
   const [traceQ, setTraceQ] = useState('');
+  const [askOpen, setAskOpen] = useState(() => { try { return sessionStorage.getItem('obz.ask.open') === '1'; } catch { return false; } });
+  useEffect(() => { try { sessionStorage.setItem('obz.ask.open', askOpen ? '1' : '0'); } catch { /* blocked */ } }, [askOpen]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') { e.preventDefault(); setAskOpen((o) => !o); }
+      else if (e.key === 'Escape') setAskOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0 };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -93,11 +104,11 @@ export function Layout() {
           </NavLink>
         </div>
       </aside>
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen ? 480 : 0 }}>
         <header className="h-[52px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14]">
-          <form className="relative" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
+          <form className="relative flex-1 min-w-[150px] max-w-[300px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
             <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
-            <input id="global-search" className="input pl-8 w-[300px]" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
+            <input id="global-search" className="input pl-8 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
             <span className="kbd absolute right-2 top-1/2 -translate-y-1/2">/</span>
           </form>
           <div className="flex-1" />
@@ -115,6 +126,9 @@ export function Layout() {
               {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
             </div>
           )}
+          <button className={`btn ask-btn ${askOpen ? 'on' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-pressed={askOpen}>
+            <Sparkles size={13} className="text-brand" />Ask Obzeri
+          </button>
           <button className="btn" onClick={() => win.setLive(!win.live)} title="Auto-refresh every 30s">
             <span className={`w-1.5 h-1.5 rounded-full ${win.live && win.range !== 'custom' ? 'live-dot' : ''}`} style={{ background: win.live && win.range !== 'custom' ? '#0ca30c' : '#55556a' }} />
             {win.live && win.range !== 'custom' ? 'Live' : 'Paused'}
@@ -124,6 +138,7 @@ export function Layout() {
         <main className="flex-1 overflow-y-auto">
           <div className="max-w-[1500px] mx-auto px-5 py-5"><Outlet /></div>
         </main>
+        <AskPanel open={askOpen} onClose={() => setAskOpen(false)} />
       </div>
     </div>
   );
