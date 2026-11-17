@@ -2,6 +2,13 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.4
+
+### Changed
+- **Profiler**:
+  - **Each instance has its own colour**, the same in the Instances table and in the charts that compare instances. With all instances selected, Memory utilization, CPU utilization, Event loop delay p99 and Event loop utilization draw one line per instance, so the odd one out stands out.
+  - The **Running around…** table is always there. Until you click a point, it shows what ran at the worst event-loop delay in the window. Click any point on a chart to look at another moment.
+
 ## v0.8.3
 
 ### Changed

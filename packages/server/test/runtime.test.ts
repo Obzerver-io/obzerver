@@ -41,6 +41,11 @@ test('the Profiler measures utilization against the tighter limit and sums an ap
   assert.deepEqual([a.memUtil, a.memBasis, a.cpuUtil, a.memLimitMb, a.heapLimitMb], [80, 'container', 25, 500, 1000]);
   assert.deepEqual([b.memUtil, b.memBasis, b.cpuUtil], [30, 'heap', 6.3]);
 
+  // Per instance, for the comparison charts.
+  assert.deepEqual(v.byInstance.map((x: Json) => x.instance).sort(), ['a', 'b']);
+  assert.equal(v.byInstance.find((x: Json) => x.instance === 'a').points[0].memUtil, 80);
+  assert.equal(v.byInstance.find((x: Json) => x.instance === 'b').points[0].memUtil, 30);
+
   const one = (await srv.app.inject({ method: 'GET', url: `/api/runtime/view?service=api&instance=b&from=${now - 3600e3}&to=${now}` })).json();
   assert.ok(one.points.every((x: Json) => x.instances === 1 && x.memBasis === 'heap'));
 

@@ -1036,5 +1036,13 @@ export function runtimeView(db: Db, w: Window, { service, instance }: { service:
       cores: r.cores, cpuLimit: r.cpu_limit, heapLimitMb: r.heap_limit ? round(r.heap_limit / MB, 0) : null, memLimitMb: r.mem_limit ? round(r.mem_limit / MB, 0) : null,
     };
   });
-  return { service, instance: instance || null, bucketMs: size, points, summary: summarize(buckets.map(({ t: _t, ...b }) => b as ReturnType<typeof bucketPoint>)), prev, instances: latest };
+  // Per instance, for the charts that compare processes (utilization, event loop).
+  const byInstance = [...group(rows, (r) => r.instance).entries()].map(([name, list]) => ({
+    instance: name,
+    points: [...group(list, (r) => Math.floor(r.ts / size) * size).entries()].sort((a, b) => a[0] - b[0]).map(([t, arr]) => {
+      const p = bucketPoint(arr);
+      return { t, memUtil: round(p.memUtil, 2), cpuUtil: round(p.cpuUtil, 2), elP99: round(p.elP99), elu: round(p.elu, 2) };
+    }),
+  }));
+  return { service, instance: instance || null, bucketMs: size, points, byInstance, summary: summarize(buckets.map(({ t: _t, ...b }) => b as ReturnType<typeof bucketPoint>)), prev, instances: latest };
 }
