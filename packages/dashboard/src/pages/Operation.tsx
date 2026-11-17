@@ -7,6 +7,7 @@ import { ms, num, pct, ago, time, enc } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, OpName, PageHeader, Stat, Seg, StatusBadge, Empty, ShareBar, StateTag } from '../components/ui';
 import { TimeChart, ChartCard, Histogram, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { KIND_STYLE } from '../components/Waterfall';
+import { HistoryNote } from './Overview';
 
 export default function Operation() {
   const { kind = 'http', service = '', name = '' } = useParams();
@@ -45,6 +46,7 @@ export default function Operation() {
         <Stat label="p95" value={ms(s.p95)} sub={`p99 ${ms(s.p99)}`} />
         <Stat label="Max" value={ms(s.max)} />
       </div>
+      {data.fromHistory && <HistoryNote note={data.fromHistory.note} />}
       <UsualStrip usual={data.usual} current={s} windowMin={(win.to - win.from) / 60000} />
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
         <ChartCard title={isJob ? 'Runs' : 'Throughput'} series={thr}><TimeChart data={pts} series={thr} fmt={(v) => num(v)} markers={markers} /></ChartCard>

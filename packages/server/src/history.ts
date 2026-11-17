@@ -18,7 +18,8 @@ const BUCKET = (col: string) => `CASE WHEN ${col} <= 0.01 THEN ${MIN_BUCKET} ELS
 const GRACE_MS = 5 * 60000;
 
 export type Hist = Record<string, number>;
-export type Series = 'op' | 'dep' | 'sql' | 'err' | 'rt';
+/** 'tot' = all routes (or jobs) of a service merged: what baselines read when no route is named. */
+export type Series = 'op' | 'tot' | 'dep' | 'sql' | 'err' | 'rt';
 
 export interface HRow {
   res: 'h' | 'd'; series: Series; t: number; service: string; kind: string; name: string; version: string;
@@ -113,6 +114,8 @@ export function rollHour(db: Db, h: number): number {
     mergeX(at('op', r.service, r.kind, r.name, r.version).x, { qw: { [String(r.b)]: r.n }, qwN: r.n, qwSum: r.s || 0 });
   }
 
+  for (const r of totalsOf([...rows.values()])) rows.set(keyOf(r), r);
+
   // Dependencies (databases, Redis, outbound hosts) and code (service methods, handlers, middleware).
   const per = 'duration / MAX("count", 1)';
   for (const r of db.all(`SELECT service, kind, CASE WHEN kind = 'db' THEN COALESCE(system, 'db') WHEN kind = 'http' THEN COALESCE(host, name) ELSE name END target,
@@ -158,6 +161,27 @@ export function rollHour(db: Db, h: number): number {
 }
 
 const floorHour = (t: number) => Math.floor(t / HOUR) * HOUR;
+
+/** Per-service totals of 'op' rows (one per service, kind and time slot). */
+function totalsOf(rows: HRow[]): HRow[] {
+  const out = new Map<string, HRow>();
+  for (const r of rows) {
+    if (r.series !== 'op') continue;
+    const t = { ...emptyRow(r.res, 'tot', r.t, r.service, r.kind, '', '') };
+    const k = keyOf(t);
+    const cur = out.get(k);
+    if (cur) mergeInto(cur, r); else out.set(k, mergeInto(t, r));
+  }
+  return [...out.values()];
+}
+
+/** Roll-ups written before per-service totals existed get them once. */
+function backfillTotals(db: Db): void {
+  if (getSetting(db, 'history_totals') || !db.get("SELECT 1 FROM history WHERE series = 'op' LIMIT 1")) { setSetting(db, 'history_totals', '1'); return; }
+  const ts = db.all<{ res: 'h' | 'd'; t: number }>("SELECT DISTINCT res, t FROM history WHERE series = 'op'");
+  db.tx(() => { for (const { res, t } of ts) write(db, totalsOf(db.all("SELECT * FROM history WHERE series = 'op' AND res = ? AND t = ?", res, t).map(parse))); });
+  setSetting(db, 'history_totals', '1');
+}
 
 /**
  * Rolls up every finished hour not yet rolled up. Starts from the oldest raw data on first run, so an
@@ -217,6 +241,7 @@ export interface HistoryConfig { hourlyDays: number; days: number }
 
 /** The background job: roll up, then compact. Runs before raw retention so nothing is lost. */
 export function historyTick(db: Db, cfg: HistoryConfig, now = Date.now(), maxHours = 48): void {
+  backfillTotals(db);
   rollup(db, now, maxHours);
   compact(db, cfg, now);
 }
@@ -243,6 +268,9 @@ function load(db: Db, f: Filter, from: number, to: number, res?: 'h' | 'd'): HRo
   if (f.version) { cond.push('version = ?'); args.push(f.version); }
   return db.all(`SELECT * FROM history WHERE ${cond.join(' AND ')}`, ...args).map(parse);
 }
+
+/** Without a route or job name, baselines read the per-service totals (far fewer rows than every route). */
+const totals = (f: Filter): Filter => (f.series === 'op' || !f.series) && !f.name ? { ...f, series: 'tot' } : f;
 
 /** Collapses rows to one per time slot (all names/versions/services merged). */
 function bySlot(rows: HRow[], slot = (t: number) => t): Map<number, HRow> {
@@ -318,7 +346,7 @@ function baselineFrom(slots: Map<number, HRow>, at: number, kind?: string): Base
 /** What is normal for this route, job, dependency or service at `at`, learned from past weeks (or days). */
 export function baseline(db: Db, f: Filter, at = Date.now()): Baseline {
   const h = floorHour(at);
-  const rows = load(db, f, h - WEEKS * WEEK, h, 'h').filter((r) => (h - r.t) % DAY === 0);
+  const rows = load(db, totals(f), h - WEEKS * WEEK, h, 'h').filter((r) => (h - r.t) % DAY === 0);
   return baselineFrom(bySlot(rows), at, f.kind);
 }
 
@@ -327,7 +355,7 @@ export interface BandPoint { t: number; basis: Basis | null; calls: Range | null
 export function band(db: Db, f: Filter, starts: number[], bucketMs: number): BandPoint[] | null {
   if (!starts.length || starts[starts.length - 1] - starts[0] > 8 * DAY) return null;
   const first = floorHour(starts[0]);
-  const slots = bySlot(load(db, f, first - WEEKS * WEEK, floorHour(starts[starts.length - 1]), 'h'));
+  const slots = bySlot(load(db, totals(f), first - WEEKS * WEEK, floorHour(starts[starts.length - 1]), 'h'));
   const cache = new Map<number, Baseline>();
   const scale = bucketMs / HOUR;
   const sc = (r: Range | null, k: number): Range | null => (r ? { expected: r1(r.expected * k, 2)!, low: r1(r.low * k, 2)!, high: r1(r.high * k, 2)! } : null);
@@ -345,7 +373,7 @@ export function band(db: Db, f: Filter, starts: number[], bucketMs: number): Ban
 /** The long view: a route's (or job's, dependency's, service's) typical numbers over the last weeks. */
 export function typical(db: Db, f: Filter, now = Date.now(), days = 28) {
   const from = now - days * DAY;
-  const rows = [...load(db, f, from, now, 'h'), ...load(db, f, from, now, 'd')];
+  const rows = [...load(db, totals(f), from, now, 'h'), ...load(db, totals(f), from, now, 'd')];
   if (!rows.length) return null;
   const all = [...bySlot(rows, () => 0).values()][0];
   const recent = [...bySlot(rows.filter((r) => r.t >= now - 7 * DAY), () => 0).values()][0];
@@ -412,6 +440,172 @@ export function history(db: Db, { kind = 'http', service, name, days = 30 }: { k
   return out;
 }
 
+// ---------------------------------------------------------------- windows that reach past raw retention
+
+const scaleHist = (h: Hist, k: number): Hist => Object.fromEntries(Object.entries(h).map(([b, c]) => [b, c * k]));
+/** A row's counts, sums and histograms multiplied by k (k < 1 = the part of a row that falls in a window). */
+function scaled(r: HRow, k: number): HRow {
+  if (k === 1) return r;
+  return {
+    ...r, n: r.series === 'rt' ? r.n : r.n * k, failed: r.failed * k, sum: r.series === 'rt' ? r.sum : r.sum * k, hist: scaleHist(r.hist, k),
+    x: r.series === 'rt' ? r.x : Object.fromEntries(Object.entries(r.x).map(([key, v]) => [key, typeof v === 'number' ? (key.endsWith('Max') ? v : v * k) : scaleHist(v, k)])),
+  };
+}
+const lenOf = (r: HRow) => (r.res === 'd' ? DAY : HOUR);
+
+/** Roll-up rows overlapping [from, to), each cut down to the part inside the window. */
+function windowRows(db: Db, f: Filter, from: number, to: number): HRow[] {
+  const out: HRow[] = [];
+  for (const r of load(db, f, from - DAY, to)) {
+    const len = lenOf(r);
+    const overlap = Math.min(to, r.t + len) - Math.max(from, r.t);
+    if (overlap > 0) out.push(scaled(r, overlap / len));
+  }
+  return out;
+}
+
+export const rawOldest = (db: Db): number | null => db.get<{ t: number | null }>('SELECT MIN(ts) t FROM traces')!.t;
+
+/**
+ * For a window that starts before the oldest raw data, the time up to which roll-ups are used (raw data
+ * after it). null when raw data covers the window, or there is no older history to use.
+ */
+export function historySplit(db: Db, from: number): number | null {
+  const until = Number(getSetting(db, 'history_until')) || 0;
+  const oldest = rawOldest(db);
+  if (!until || (oldest != null && from >= oldest - 60000)) return null;
+  if (!db.get('SELECT 1 FROM history WHERE t < ? LIMIT 1', oldest ?? until)) return null;
+  return until;
+}
+
+interface OpAcc { row: HRow; method: string | null; route: string | null; queue: string | null; last: number; spark: number[] }
+const opKey = (service: string, name: string) => `${service}\u0000${name}`;
+
+/** Requests or jobs in a window, from roll-ups before `split` and raw data after it. */
+function hybridAcc(db: Db, w: { from: number; to: number; service?: string | null; name?: string | null }, kind: string, split: number, nSpark: number) {
+  const ops = new Map<string, OpAcc>();
+  const sparkAt = (t: number) => Math.min(nSpark - 1, Math.max(0, Math.floor(((t - w.from) / (w.to - w.from)) * nSpark)));
+  const acc = (service: string, name: string) => {
+    const k = opKey(service, name);
+    let a = ops.get(k);
+    if (!a) {
+      const sp = name.indexOf(' ');
+      a = { row: emptyRow('h', 'op', 0, service, kind, name, ''), method: kind === 'http' && sp > 0 ? name.slice(0, sp) : null, route: kind === 'http' && sp > 0 ? name.slice(sp + 1) : null, queue: null, last: 0, spark: new Array(nSpark).fill(0) };
+      ops.set(k, a);
+    }
+    return a;
+  };
+  for (const r of windowRows(db, { series: 'op', kind, service: w.service, name: w.name }, w.from, Math.min(split, w.to))) {
+    const a = acc(r.service, r.name);
+    mergeInto(a.row, r);
+    a.last = Math.max(a.last, Math.min(r.t + lenOf(r), split));
+    a.spark[sparkAt(Math.max(r.t, w.from))] += r.n;
+  }
+  if (w.to > split) {
+    const cond = `${w.service ? ' AND service = ?' : ''}${w.name ? ' AND name = ?' : ''}`;
+    const args = [...(w.service ? [w.service] : []), ...(w.name ? [w.name] : [])];
+    for (const r of db.all<{ service: string; name: string; method: string | null; route: string | null; queue: string | null; duration: number; failed: number; status: number | null; ts: number; queue_wait: number | null }>(
+      `SELECT service, name, method, route, queue, duration, failed, status, ts, queue_wait FROM traces WHERE kind = ? AND ts >= ? AND ts <= ?${cond}`, kind, Math.max(split, w.from), w.to, ...args)) {
+      const a = acc(r.service, r.name);
+      const o = a.row;
+      o.n++; o.failed += r.failed; o.sum += r.duration; o.max = Math.max(o.max ?? 0, r.duration); histAdd(o.hist, r.duration);
+      const st = r.status ?? 0;
+      mergeX(o.x, { s4: st >= 400 && st < 500 ? 1 : 0, s5: st >= 500 ? 1 : 0 });
+      if (r.queue_wait != null) mergeX(o.x, { qw: histAdd({}, r.queue_wait), qwN: 1, qwSum: r.queue_wait });
+      if (r.method) a.method = r.method;
+      if (r.route) a.route = r.route;
+      if (r.queue) a.queue = r.queue;
+      a.last = Math.max(a.last, r.ts);
+      a.spark[sparkAt(r.ts)]++;
+    }
+  }
+  return ops;
+}
+
+/** The Requests / Jobs list for a window reaching past raw retention (same shape as the raw-data list). */
+export function hybridOperations(db: Db, w: { from: number; to: number; service?: string | null; name?: string | null }, kind: string, split: number) {
+  const minutes = (w.to - w.from) / 60000;
+  return [...hybridAcc(db, w, kind, split, 24).values()].filter((a) => a.row.n >= 0.5).map((a) => {
+    const s = statsOf(a.row);
+    const out: Record<string, unknown> = {
+      service: a.row.service, name: a.row.name, method: a.method, route: a.route, ...s, totalTime: Math.round(a.row.sum),
+      rpm: r1(a.row.n / minutes, 2), lastSeen: a.last, spark: a.spark.map((v) => Math.round(v)), s4xx: Math.round(a.row.x.s4 || 0), fromHistory: true,
+    };
+    if (kind === 'job') {
+      out.queue = a.queue;
+      out.queueWaitAvg = a.row.x.qwN ? r1(a.row.x.qwSum / a.row.x.qwN) : null;
+      out.queueWaitP95 = a.row.x.qw ? r1(quantile(a.row.x.qw, 95)) : null;
+    }
+    return out;
+  }).sort((a, b) => (b.calls as number) - (a.calls as number));
+}
+
+/** Chart series for a window reaching past raw retention: hourly (or coarser) buckets, same keys as raw series. */
+export function hybridSeries(db: Db, w: { from: number; to: number; service?: string | null; name?: string | null }, kind: string, split: number) {
+  const size = Math.max(HOUR, Math.ceil((w.to - w.from) / 60 / HOUR) * HOUR);
+  const start = Math.floor(w.from / size) * size;
+  const n = Math.max(1, Math.ceil((w.to - start) / size));
+  const buckets = Array.from({ length: n }, (_, i) => emptyRow('h', 'op', start + i * size, '', kind, '', ''));
+  const at = (t: number) => buckets[Math.min(n - 1, Math.max(0, Math.floor((t - start) / size)))];
+  for (const r of windowRows(db, totals({ series: 'op', kind, service: w.service, name: w.name }), w.from, Math.min(split, w.to))) mergeInto(at(Math.max(r.t, w.from)), r);
+  if (w.to > split) {
+    for (const r of db.all<{ duration: number; failed: number; status: number | null; ts: number; queue_wait: number | null }>(
+      `SELECT duration, failed, status, ts, queue_wait FROM traces WHERE kind = ? AND ts >= ? AND ts <= ?${w.service ? ' AND service = ?' : ''}${w.name ? ' AND name = ?' : ''}`, kind, Math.max(split, w.from), w.to, ...(w.service ? [w.service] : []), ...(w.name ? [w.name] : []))) {
+      const o = at(r.ts);
+      o.n++; o.failed += r.failed; o.sum += r.duration; o.max = Math.max(o.max ?? 0, r.duration); histAdd(o.hist, r.duration);
+      const st = r.status ?? 0;
+      mergeX(o.x, { s4: st >= 400 && st < 500 ? 1 : 0, s5: st >= 500 ? 1 : 0 });
+      if (r.queue_wait != null) mergeX(o.x, { qw: histAdd({}, r.queue_wait), qwN: 1, qwSum: r.queue_wait });
+    }
+  }
+  return {
+    bucketMs: size,
+    fromHistory: true,
+    points: buckets.map((b) => {
+      const s4 = Math.round(b.x.s4 || 0), s5 = Math.round(b.x.s5 || 0), count = Math.round(b.n);
+      const p: Record<string, unknown> = {
+        t: b.t, count, rpm: r1(b.n / (size / 60000), 2), failed: Math.round(b.failed), s2xx: Math.max(0, count - s4 - s5), s4xx: s4, s5xx: s5,
+        avg: b.n ? r1(b.sum / b.n) : null, p95: r1(quantile(b.hist, 95, b.max)), p50: r1(quantile(b.hist, 50, b.max)), failureRate: b.n ? r1((b.failed / b.n) * 100, 2) : 0,
+      };
+      if (kind === 'job') { p.queueWaitAvg = b.x.qwN ? r1(b.x.qwSum / b.x.qwN) : null; p.queueWaitP95 = b.x.qw ? r1(quantile(b.x.qw, 95)) : null; }
+      return p;
+    }),
+  };
+}
+
+/** Unhandled errors in the roll-ups between from and to (for windows past raw retention). */
+export function historyErrorCount(db: Db, from: number, to: number, service?: string | null): number {
+  return Math.round(windowRows(db, { series: 'err', kind: 'unhandled', service }, from, to).reduce((a, r) => a + r.n, 0));
+}
+
+export interface UsualWindow { basis: Basis; samples: number; description: string; requests: number; failureRate: number; avg: number | null; p95: number | null }
+/**
+ * The same window on earlier weeks (or, for windows up to a day, earlier days): the honest reference for
+ * "is this more or less than usual?". Only periods fully inside the kept history count.
+ */
+export function usualWindow(db: Db, f: Filter, from: number, to: number): UsualWindow | null {
+  const until = Number(getSetting(db, 'history_until')) || 0;
+  const oldest = db.get<{ t: number | null }>('SELECT MIN(t) t FROM history')!.t;
+  if (!until || oldest == null) return null;
+  const tryStep = (step: number, max: number, basis: Basis): UsualWindow | null => {
+    const samples: Stats[] = [];
+    for (let k = 1; k <= max; k++) {
+      const a = from - k * step, b = to - k * step;
+      if (a < oldest || b > until) continue;
+      const m = [...bySlot(windowRows(db, totals(f), a, b), () => 0).values()][0];
+      samples.push(m ? statsOf(m) : { calls: 0, failed: 0, failureRate: 0, avg: null, p50: null, p95: null, p99: null, max: null });
+    }
+    if (samples.length < 2) return null;
+    const med = (v: Array<number | null>) => { const x = v.filter((y): y is number => y != null); return x.length ? r1(median(x), 2) : null; };
+    return {
+      basis, samples: samples.length,
+      description: basis === 'week' ? `the same window on the last ${samples.length} weeks` : `the same window on the last ${samples.length} days`,
+      requests: Math.round(median(samples.map((s) => s.calls))), failureRate: med(samples.map((s) => s.failureRate)) ?? 0, avg: med(samples.map((s) => s.avg)), p95: med(samples.map((s) => s.p95)),
+    };
+  };
+  return tryStep(WEEK, 4, 'week') ?? (to - from <= DAY ? tryStep(DAY, 7, 'day') : null);
+}
+
 // ---------------------------------------------------------------- demo data
 
 /**
@@ -428,11 +622,7 @@ export function seedHistory(db: Db, { days = 56, now = Date.now() }: { days?: nu
   const firstVersion = new Map<string, { t: number; v: string }>();
   for (const r of src) if (r.series === 'op' && r.version && (!firstVersion.has(r.service) || r.t < firstVersion.get(r.service)!.t)) firstVersion.set(r.service, { t: r.t, v: r.version });
   const pre = (r: HRow) => !r.version || r.version === firstVersion.get(r.service)?.v;
-  const scaleHist = (h: Hist, k: number): Hist => Object.fromEntries(Object.entries(h).map(([b, c]) => [b, c * k]));
-  const scaleRow = (r: HRow, k: number): HRow => ({
-    ...r, n: r.series === 'rt' ? r.n : r.n * k, failed: r.failed * k, sum: r.series === 'rt' ? r.sum : r.sum * k, hist: scaleHist(r.hist, k),
-    x: r.series === 'rt' ? r.x : Object.fromEntries(Object.entries(r.x).map(([key, v]) => [key, typeof v === 'number' ? (key.endsWith('Max') ? v : v * k) : scaleHist(v, k)])),
-  });
+  const scaleRow = scaled;
   const merged = (rows: HRow[]) => { const m = new Map<string, HRow>(); for (const r of rows) { const k = `${r.series}\u0000${r.service}\u0000${r.kind}\u0000${r.name}`; const c = m.get(k); if (c) mergeInto(c, r); else m.set(k, mergeInto({ ...emptyRow('h', r.series, 0, r.service, r.kind, r.name, ''), version: r.series === 'op' || r.series === 'err' ? firstVersion.get(r.service)?.v ?? '' : '' }, r)); } return m; };
   const preOps = src.filter((r) => r.series === 'op' && pre(r));
   const opProfile = merged(preOps.length ? preOps : src.filter((r) => r.series === 'op'));
@@ -475,6 +665,21 @@ export function seedHistory(db: Db, { days = 56, now = Date.now() }: { days?: nu
     }
     for (const r of shape.rt) out.push({ ...r, res: 'h', t });
   }
+  out.push(...totalsOf(out));
   db.tx(() => write(db, out));
   return out.length;
+}
+
+/** Totals (calls, failures, latency percentiles) of requests or jobs in a window past raw retention. */
+export function hybridTotals(db: Db, w: { from: number; to: number; service?: string | null; name?: string | null }, kind: string, split: number): Stats & { totalTime: number; s4xx: number } {
+  const all = emptyRow('h', 'op', 0, '', kind, '', '');
+  for (const r of windowRows(db, totals({ series: 'op', kind, service: w.service, name: w.name }), w.from, Math.min(split, w.to))) mergeInto(all, r);
+  if (w.to > split) {
+    for (const r of db.all<{ duration: number; failed: number; status: number | null }>(
+      `SELECT duration, failed, status FROM traces WHERE kind = ? AND ts >= ? AND ts <= ?${w.service ? ' AND service = ?' : ''}${w.name ? ' AND name = ?' : ''}`, kind, Math.max(split, w.from), w.to, ...(w.service ? [w.service] : []), ...(w.name ? [w.name] : []))) {
+      all.n++; all.failed += r.failed; all.sum += r.duration; all.max = Math.max(all.max ?? 0, r.duration); histAdd(all.hist, r.duration);
+      if ((r.status ?? 0) >= 400 && (r.status ?? 0) < 500) mergeX(all.x, { s4: 1 });
+    }
+  }
+  return { ...statsOf(all), totalTime: Math.round(all.sum), s4xx: Math.round(all.x.s4 || 0) };
 }

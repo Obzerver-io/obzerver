@@ -1,18 +1,21 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Activity, Workflow, Search } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, ago } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, OpName, Spark, PageHeader, Empty, ShareBar } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
-import { opLink } from './Overview';
+import { opLink, HistoryNote } from './Overview';
 
 export default function Operations({ kind }: { kind: 'http' | 'job' }) {
   const win = useWin();
   const link = useLinkQS();
   const nav = useNavigate();
   const [q, setQ] = useState('');
+  const [sp] = useSearchParams();
+  const SORTS = ['calls', 'rpm', 'avg', 'p95', 'fail', 'time', 'last', 'qw', 'name', 'service'];
+  const initialSort = SORTS.includes(sp.get('sort') || '') ? sp.get('sort')! : 'calls';
   const { data, error } = useApi<any[]>(`/api/operations${win.q({ kind })}`, [win.tick, kind]);
   const ov = useApi<any>(`/api/overview${win.q()}`, [win.tick]);
   const isJob = kind === 'job';
@@ -29,6 +32,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
     <div className="flex flex-col gap-4">
       <PageHeader icon={isJob ? <Workflow size={18} className="text-brand" /> : <Activity size={18} className="text-brand" />} title={isJob ? 'Jobs' : 'Requests'}
         sub={isJob ? 'Queue consumers (BullMQ) and cron runs, with queue wait, attempts and failures.' : 'Every HTTP route, by its route template. Click a route to see its executions.'} />
+      {(data?.[0] as any)?.fromHistory && <HistoryNote note="This window reaches past the raw data, so routes come from hourly summaries (latency within ~5%). Executions and traces are only kept for the raw-data period." />}
       {series.length > 0 && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
           <ChartCard title={isJob ? 'Runs' : 'Throughput'} series={thr}><TimeChart data={series} series={thr} height={150} fmt={(v) => num(v)} /></ChartCard>
@@ -40,7 +44,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
       }>
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
-            <DataTable rows={rows} initialSort="calls" onRow={(o) => nav(link(opLink(kind, o.service, o.name)))} rowKey={(o) => o.service + o.name}
+             <DataTable key={initialSort} rows={rows} initialSort={initialSort} initialDir={initialSort === 'name' || initialSort === 'service' ? 'asc' : 'desc'} onRow={(o) => nav(link(opLink(kind, o.service, o.name)))} rowKey={(o) => o.service + o.name}
               empty={<Empty title={isJob ? 'No jobs in this window' : 'No requests in this window'}>{isJob ? 'Wrap processors with obzerver.bullmq(), obzerver.job() or obzerver.cron().' : 'Send some traffic to an instrumented app.'}</Empty>}
               cols={[
                 { key: 'name', label: isJob ? 'Job' : 'Route', sort: (o) => o.name, render: (o) => <div className="min-w-0"><OpName name={o.name} /></div> },

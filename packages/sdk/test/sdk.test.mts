@@ -191,7 +191,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(b.key, 'test-key');
     assert.equal(b.body.service.id, 'test-svc');
     assert.equal(b.body.service.version, '9.9.9');
-    assert.equal(b.body.sdk!.version, '0.8.0');
+    assert.equal(b.body.sdk!.version, '0.8.1');
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('express@5')));
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('fastify@5')));
   });

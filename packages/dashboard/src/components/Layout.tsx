@@ -1,5 +1,6 @@
 import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
+import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, X, Search, Target, Radio, Sparkles } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
@@ -116,16 +117,10 @@ export function Layout() {
             <option value="">All applications</option>
             {win.meta?.services.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
           </select>
-          {win.range === 'custom' ? (
-            <div className="flex items-center gap-1 pill !h-[30px] !px-2.5 !text-[12px]" style={{ borderColor: '#5a2340', color: '#ff9cc0' }}>
-              {time(win.from, true)} → {time(win.to, true)}
-              <button className="ml-1 hover:text-white" onClick={() => win.setRange('1h')} title="Back to live window"><X size={12} /></button>
-            </div>
-          ) : (
-            <div className="seg">
-              {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
-            </div>
-          )}
+          <div className="seg">
+            {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
+          </div>
+          <RangePicker />
           <button className={`btn ask-btn ${askOpen ? 'on' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-pressed={askOpen}>
             <Sparkles size={13} className="text-brand" />Ask Obzeri
           </button>

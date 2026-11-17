@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom';
-import { Bell, ArrowRight } from 'lucide-react';
+import { Bell, ArrowRight, History } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, delta, ago, enc } from '../lib/format';
@@ -31,10 +31,15 @@ export default function Overview() {
     { key: 'p95', label: 'p95', color: SERIES[1], type: 'line' as const },
     { key: 'avg', label: 'Average', color: SERIES[0], type: 'line' as const },
   ];
-  const d = (a: number, b: number) => (k.prev.requests >= 50 ? delta(a, b) : null);
+  // Compare with what is usual for this window (same window on earlier weeks/days); without enough
+  // history, with the previous window, but only when raw data covers it and it had enough traffic.
+  const ref = k.usual && k.usual.requests >= 50 ? k.usual : k.prev && k.prev.requests >= 50 ? k.prev : null;
+  const refTitle = ref === k.usual ? `vs usual: ${k.usual.description}` : 'vs the previous window of the same length';
+  const d = (a: number, b: number | null | undefined) => (ref && b != null ? delta(a, b) : null);
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Overview" sub={`${win.meta?.services.length || 0} application${win.meta?.services.length === 1 ? '' : 's'} reporting · drag across any chart to zoom`} />
+      <PageHeader title="Overview" sub={`${win.meta?.services.length || 0} application${win.meta?.services.length === 1 ? '' : 's'} reporting · ${ref === k.usual && ref ? `changes vs ${k.usual.description}` : ref ? 'changes vs the previous window' : 'drag across any chart to zoom'}`} />
+      {data.fromHistory && <HistoryNote note={data.fromHistory.note} />}
       {data.firing.length > 0 && (
         <div className="card px-4 py-2.5 flex items-center gap-3 cursor-pointer" style={{ borderColor: '#5a2328', background: 'rgba(208,59,59,.08)' }} onClick={() => nav(link('/alerts'))}>
           <Bell size={15} style={{ color: STATUS.crit }} />
@@ -44,10 +49,10 @@ export default function Overview() {
         </div>
       )}
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
-        <Stat label="Requests" value={num(k.requests)} sub={`${num(k.rpm)} rpm`} deltaText={d(k.requests, k.prev.requests)?.text} deltaDir={d(k.requests, k.prev.requests)?.dir} badWhen="none" spark={pts.map((p: any) => p.count)} onClick={() => nav(link('/requests'))} />
-        <Stat label="Failure rate (5xx)" value={pct(k.failureRate)} sub={`${num(k.failed)} failed · ${num(k.clientErrors)} 4xx`} deltaText={d(k.failureRate, k.prev.failureRate)?.text} deltaDir={d(k.failureRate, k.prev.failureRate)?.dir} badWhen="up" color={k.failureRate > 1 ? '#ff8a8a' : undefined} />
-        <Stat label="p95 latency" value={ms(k.p95)} sub={`p99 ${ms(k.p99)}`} deltaText={d(k.p95, k.prev.p95)?.text} deltaDir={d(k.p95, k.prev.p95)?.dir} badWhen="up" />
-        <Stat label="Average latency" value={ms(k.avg)} deltaText={d(k.avg, k.prev.avg)?.text} deltaDir={d(k.avg, k.prev.avg)?.dir} badWhen="up" />
+        <Stat label="Requests" value={num(k.requests)} sub={`${num(k.rpm)} rpm`} deltaTitle={refTitle} deltaText={d(k.requests, ref?.requests)?.text} deltaDir={d(k.requests, ref?.requests)?.dir} badWhen="none" spark={pts.map((p: any) => p.count)} onClick={() => nav(link('/requests'))} />
+        <Stat label="Failure rate (5xx)" value={pct(k.failureRate)} sub={`${num(k.failed)} failed · ${num(k.clientErrors)} 4xx`} deltaTitle={refTitle} deltaText={d(k.failureRate, ref?.failureRate)?.text} deltaDir={d(k.failureRate, ref?.failureRate)?.dir} badWhen="up" color={k.failureRate > 1 ? '#ff8a8a' : undefined} />
+        <Stat label="p95 latency" value={ms(k.p95)} sub={`p99 ${ms(k.p99)}`} deltaTitle={refTitle} deltaText={d(k.p95, ref?.p95)?.text} deltaDir={d(k.p95, ref?.p95)?.dir} badWhen="up" />
+        <Stat label="Average latency" value={ms(k.avg)} deltaTitle={refTitle} deltaText={d(k.avg, ref?.avg)?.text} deltaDir={d(k.avg, ref?.avg)?.dir} badWhen="up" />
         <Stat label="Unhandled errors" value={num(k.errors)} sub={`${data.errorGroups.length} group${data.errorGroups.length === 1 ? '' : 's'}`} onClick={() => nav(link('/errors'))} color={k.errors ? '#ff8a8a' : undefined} />
         <Stat label="Jobs" value={num(k.jobs)} sub={k.jobsFailed ? `${num(k.jobsFailed)} failed (${pct((k.jobsFailed / Math.max(1, k.jobs)) * 100)})` : 'no failures'} onClick={() => nav(link('/jobs'))} />
       </div>
@@ -56,10 +61,10 @@ export default function Overview() {
         <ChartCard title="Latency" series={latency}><TimeChart data={pts} series={latency} fmt={(v) => ms(v)} /></ChartCard>
       </div>
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <Card title="Where time goes" sub="routes by total time" pad={false}>
+        <Card title="Where time goes" sub="routes by total time" pad={false} right={<button className="btn btn-ghost h-6 text-[11.5px]" onClick={() => nav(link('/requests?sort=time'))}>All routes</button>}>
           <OpsMini rows={data.topByTime} metric={(o) => ms(o.totalTime)} onRow={(o) => nav(link(opLink('http', o.service, o.name)))} />
         </Card>
-        <Card title="Slowest routes" sub="by p95" pad={false}>
+        <Card title="Slowest routes" sub="by p95" pad={false} right={<button className="btn btn-ghost h-6 text-[11.5px]" onClick={() => nav(link('/requests?sort=p95'))}>All routes</button>}>
           <OpsMini rows={data.slowest} metric={(o) => ms(o.p95)} onRow={(o) => nav(link(opLink('http', o.service, o.name)))} />
         </Card>
         <Card title="Unhandled errors" sub="by occurrences" pad={false} right={<button className="btn btn-ghost h-6 text-[11.5px]" onClick={() => nav(link('/errors'))}>All errors</button>}>
@@ -125,4 +130,9 @@ function Onboarding() {
       <div className="text-mute text-[12.5px]">Just exploring? Run <span className="mono text-ink2">npx obzerver seed</span> to load 24 hours of demo telemetry.</div>
     </div>
   );
+}
+
+/** Shown when a window reaches past raw retention and numbers come from long-term summaries. */
+export function HistoryNote({ note }: { note: string }) {
+  return <div className="card px-4 py-2 text-[12px] text-ink2 flex items-center gap-2" style={{ borderColor: '#2b3a55', background: 'rgba(57,135,229,.06)' }}><History size={14} className="text-[#7fb2f0] shrink-0" />{note}</div>;
 }

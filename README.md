@@ -256,6 +256,8 @@ Raw telemetry is kept for `OBZERVER_RETENTION_DAYS` (7). So that Obzerver doesn'
   Ask Obzeri checks what is normal before calling something slow.
 - **Upgrading** from an earlier version: the raw data you already have (the last 7 days) is rolled up on first start, so baselines start from a week of history, not from zero. Day-of-week baselines need 3 weeks.
 - **Size**: roughly 0.3–1 MB per service per day while hourly, depending on how many routes and statements it has. After 90 days, about 1/20 of that.
+- **Any time window.** Pick a custom window (or *30d*) from the calendar button in the top bar. When a window reaches past the raw data, **Overview, Requests, Jobs and route pages** are answered from the roll-ups, plus raw data for the newest hour. A note says so. Executions, traces, logs and users exist only for the raw-data period.
+- **Changes on the Overview** (the ↑/↓ on each number) compare with **the same window on earlier weeks** (or days), not with the previous window, which may predate your data. Hover a change to see what it is compared with.
 - **Settings → Long-term history** shows the period, size and progress. The demo (`--seed`) fills 8 weeks so baselines show right away.
 
 ### Ask Obzeri
@@ -328,7 +330,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.8.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.8.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

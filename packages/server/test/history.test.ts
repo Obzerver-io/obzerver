@@ -216,3 +216,45 @@ test('the API, the dashboard data and MCP expose what is normal and the long-ter
   assert.ok(Array.isArray(errs.points));
   await srv.app.close();
 });
+
+test('windows past raw retention are answered from roll-ups plus raw data; changes compare with what is usual', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0 });
+  const db = srv.db;
+  const now = Date.now();
+  const day = (k: number) => floorHour(now) - k * DAY - 3 * HOUR;
+  // Four earlier weeks of the same traffic, then the last day raw.
+  for (let k = 1; k <= 28; k++) requests(db, { at: day(k), n: 40, ms: (i) => 100 + (i % 4) * 50 });
+  requests(db, { at: day(20), n: 10, ms: 2000, name: 'GET /report', failEvery: 2 });
+  rollup(db, now, 100000);
+  retention(db, 7);
+  // Arriving now, in the hour that is not rolled up yet.
+  requests(db, { at: floorHour(now), n: 40, ms: (i) => 100 + (i % 4) * 50, spread: Math.max(0, now - floorHour(now) - 1000) });
+
+  // 30 days: 28 rolled-up days (their raw data deleted) plus raw rows of the current hour.
+  const q = `from=${now - 30 * DAY}&to=${now}`;
+  const ops = (await srv.app.inject({ method: 'GET', url: `/api/operations?kind=http&${q}` })).json() as Json[];
+  const checkout = ops.find((o) => o.name === 'POST /checkout')!;
+  assert.equal(checkout.fromHistory, true);
+  assert.equal(checkout.calls, 28 * 40 + 40, 'roll-ups and raw data, nothing counted twice');
+  assert.deepEqual([checkout.method, checkout.route], ['POST', '/checkout']);
+  const report = ops.find((o) => o.name === 'GET /report')!;
+  assert.deepEqual([report.calls, report.failureRate], [10, 50]);
+  assert.ok(Math.abs(report.p95 - 2000) / 2000 < 0.06);
+
+  const op = (await srv.app.inject({ method: 'GET', url: `/api/operation?name=${encodeURIComponent('GET /report')}&service=shop&${q}` })).json();
+  assert.equal(op.stats.calls, 10, 'the route page counts its history too');
+  assert.ok(op.fromHistory);
+
+  const ov = (await srv.app.inject({ method: 'GET', url: `/api/overview?${q}` })).json();
+  assert.ok(ov.fromHistory);
+  assert.equal(ov.kpis.requests, 28 * 40 + 40 + 10);
+  assert.equal(ov.series.points.reduce((a: number, p: Json) => a + p.count, 0), ov.kpis.requests);
+
+  // 6 days: the window before it is older than the raw data, so it is not a comparison; the usual is.
+  const ov6 = (await srv.app.inject({ method: 'GET', url: `/api/overview?from=${now - 6 * DAY}&to=${now}` })).json();
+  assert.equal(ov6.fromHistory, undefined, 'raw data covers these 6 days');
+  assert.equal(ov6.kpis.prev, null);
+  assert.equal(ov6.kpis.usual.basis, 'week');
+  assert.equal(ov6.kpis.usual.requests, 240, 'the same 6 days on earlier weeks');
+  await srv.app.close();
+});

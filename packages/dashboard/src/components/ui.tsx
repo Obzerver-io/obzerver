@@ -46,8 +46,8 @@ export function ErrorBox({ error }: { error: Error | null }) {
   return <div className="card p-3 text-[12.5px] flex gap-2 items-center" style={{ borderColor: '#5a2328', color: '#ff9b9b' }}><AlertTriangle size={14} />{error.message}</div>;
 }
 
-export function Stat({ label, value, sub, deltaText, deltaDir, badWhen = 'up', spark, color, onClick }: {
-  label: string; value: ReactNode; sub?: ReactNode; deltaText?: string; deltaDir?: 'up' | 'down' | 'flat'; badWhen?: 'up' | 'down' | 'none'; spark?: number[]; color?: string; onClick?: () => void;
+export function Stat({ label, value, sub, deltaText, deltaDir, deltaTitle, badWhen = 'up', spark, color, onClick }: {
+  label: string; value: ReactNode; sub?: ReactNode; deltaText?: string; deltaTitle?: string; deltaDir?: 'up' | 'down' | 'flat'; badWhen?: 'up' | 'down' | 'none'; spark?: number[]; color?: string; onClick?: () => void;
 }) {
   const bad = deltaDir && deltaDir !== 'flat' && badWhen !== 'none' && deltaDir === badWhen;
   return (
@@ -55,7 +55,7 @@ export function Stat({ label, value, sub, deltaText, deltaDir, badWhen = 'up', s
       <div className="text-mute text-[11.5px] font-medium flex items-center justify-between gap-2">
         <span className="truncate">{label}</span>
         {deltaText && (
-          <span className="flex items-center gap-0.5 text-[11px]" style={{ color: deltaDir === 'flat' || badWhen === 'none' ? 'var(--color-mute)' : bad ? '#ff8a8a' : '#5fd38a' }}>
+          <span className="flex items-center gap-0.5 text-[11px]" title={deltaTitle} style={{ color: deltaDir === 'flat' || badWhen === 'none' ? 'var(--color-mute)' : bad ? '#ff8a8a' : '#5fd38a' }}>
             {deltaDir === 'up' ? <ArrowUp size={11} /> : deltaDir === 'down' ? <ArrowDown size={11} /> : null}{deltaText}
           </span>
         )}

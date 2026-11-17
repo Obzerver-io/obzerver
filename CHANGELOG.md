@@ -2,6 +2,22 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.1
+
+### Added
+- **Custom time window**:
+  - A calendar button next to the range buttons opens a picker with any from/to and presets: today, yesterday, same day last week, last 14/30/90 days.
+  - Also a **30d** range.
+- **Windows older than raw data**:
+  - Overview, Requests, Jobs and route pages answer from the long-term roll-ups, plus raw data for the newest hour. Nothing is counted twice.
+  - A note shows when this is the case.
+  - MCP `list_operations` gets the same.
+- **All routes** buttons on *Where time goes* and *Slowest routes* open Requests sorted by total time or by p95, keeping the window. Requests accepts `?sort=`.
+
+### Fixed
+- **Absurd changes on the Overview** (e.g. "+28950%" requests). Changes now compare with the same window on earlier weeks (or days), from history. The previous window is used only when raw data covers it.
+- Baselines and bands read per-service totals: about 5–10× faster on the Overview.
+
 ## v0.8.0
 
 **Long-term memory.** Obzerver now remembers how each service behaves over months, not just the last few days, so neither you nor the agent starts from zero in an incident.

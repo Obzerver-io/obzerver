@@ -8,6 +8,7 @@ export const RANGES = [
   { id: '6h', label: '6h', ms: 6 * 3600e3 },
   { id: '24h', label: '24h', ms: 86400e3 },
   { id: '7d', label: '7d', ms: 7 * 86400e3 },
+  { id: '30d', label: '30d', ms: 30 * 86400e3 },
 ];
 
 export interface Meta {

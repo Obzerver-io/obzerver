@@ -2,7 +2,7 @@
 import type { Db, Row } from './db.js';
 import type { StackFrame } from '@obzerver/node/protocol';
 import { VERSION } from './version.js';
-import { band, baseline, typical } from './history.js';
+import { band, baseline, typical, historySplit, hybridOperations, hybridSeries, hybridTotals, historyErrorCount, usualWindow, rawOldest } from './history.js';
 
 // ------------------------------------------------------------------ types
 
@@ -176,6 +176,8 @@ export function meta(db: Db) {
 }
 
 export function overview(db: Db, w: Window) {
+  const split = historySplit(db, w.from);
+  if (split != null) return overviewFromHistory(db, w, split);
   const s = scope(w);
   const http = db.all<TimedRow>(`SELECT ts, duration, failed, status FROM traces WHERE kind = 'http' AND ${s.sql}`, ...s.args);
   const ps = scope({ ...w, from: w.from - (w.to - w.from), to: w.from });
@@ -193,11 +195,16 @@ export function overview(db: Db, w: Window) {
   const firing = db.all("SELECT id, name, type, last_value, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1");
   const s4 = http.filter((r) => (r.status ?? 0) >= 400 && (r.status ?? 0) < 500).length;
   const httpSeries = series(http, w);
+  // The previous window only counts when raw data really covers it; otherwise there is nothing to compare.
+  const oldest = rawOldest(db);
+  const prevCovered = oldest != null && oldest <= w.from - (w.to - w.from) + 60000;
   return {
     kpis: {
       requests: cur.calls, rpm: round(cur.calls / minutes), failureRate: cur.failureRate, failed: cur.failed, clientErrors: s4,
       avg: cur.avg, p95: cur.p95, p99: cur.p99, errors: errorCount, users,
-      prev: { requests: pre.calls, failureRate: pre.failureRate, avg: pre.avg, p95: pre.p95 },
+      prev: prevCovered ? { requests: pre.calls, failureRate: pre.failureRate, avg: pre.avg, p95: pre.p95 } : null,
+      /** The same window on earlier weeks (or days): what is usual, from long-term history. */
+      usual: usualWindow(db, { series: 'op', kind: 'http', service: w.service }, w.from, w.to),
       jobs: jobs.length, jobsFailed: jobs.filter((j) => j.failed).length,
     },
     series: httpSeries,
@@ -214,9 +221,43 @@ export function overview(db: Db, w: Window) {
   };
 }
 
+/** The overview for a window that reaches past raw retention: roll-ups up to `split`, raw data after it. */
+function overviewFromHistory(db: Db, w: Window, split: number) {
+  const minutes = (w.to - w.from) / 60000;
+  const cur = hybridTotals(db, w, 'http', split);
+  const jobs = hybridTotals(db, w, 'job', split);
+  const ops = operations(db, w, 'http');
+  const s = scope({ ...w, from: Math.max(w.from, split) });
+  const rawErrors = w.to > split ? db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE handled = 0 AND ${s.sql}`, ...s.args)!.n : 0;
+  const httpSeries = hybridSeries(db, w, 'http', split);
+  const firing = db.all("SELECT id, name, type, last_value, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1");
+  return {
+    fromHistory: { until: split, note: 'Older than raw data: numbers come from hourly summaries (latency within ~5%). Users, logs and error details are only kept for the raw-data period.' },
+    kpis: {
+      requests: cur.calls, rpm: round(cur.calls / minutes), failureRate: cur.failureRate, failed: cur.failed, clientErrors: cur.s4xx,
+      avg: cur.avg, p95: cur.p95, p99: cur.p99, errors: historyErrorCount(db, w.from, Math.min(split, w.to), w.service) + rawErrors, users: null,
+      prev: null, usual: usualWindow(db, { series: 'op', kind: 'http', service: w.service }, w.from, w.to),
+      jobs: jobs.calls, jobsFailed: jobs.failed,
+    },
+    series: httpSeries,
+    band: band(db, { series: 'op', kind: 'http', service: w.service }, httpSeries.points.map((p) => p.t as number), httpSeries.bucketMs),
+    jobSeries: hybridSeries(db, w, 'job', split),
+    topByTime: [...ops].sort((a, b) => b.totalTime - a.totalTime).slice(0, 6),
+    slowest: ops.filter((o) => o.calls >= 3).sort((a, b) => (b.p95 ?? 0) - (a.p95 ?? 0)).slice(0, 6),
+    mostFailing: ops.filter((o) => o.failed > 0).sort((a, b) => b.failureRate - a.failureRate).slice(0, 6),
+    errorGroups: errorGroups(db, w, { handled: '0' }).slice(0, 6),
+    logCounts: {},
+    runtime: [],
+    firing,
+  };
+}
+
 // ------------------------------------------------------------------ operations
 
 export function operations(db: Db, w: Window, kind = 'http'): OperationRow[] {
+  // Older than raw retention: the long-term roll-ups answer (latency within ~5%), raw data for the rest.
+  const split = historySplit(db, w.from);
+  if (split != null) return hybridOperations(db, w, kind, split) as unknown as OperationRow[];
   const s = scope(w);
   type R = TimedRow & { service: string; name: string; method: string | null; route: string | null; queue: string | null };
   const rows = db.all<R>(`SELECT service, name, method, route, duration, failed, status, ts, queue, queue_wait FROM traces WHERE kind = ? AND ${s.sql}`, kind, ...s.args);
@@ -270,12 +311,17 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
     FROM spans s WHERE s.operation = ? AND ${ss.sql}${service ? ' AND s.service = ?' : ''} GROUP BY s.name, s.kind ORDER BY self DESC LIMIT 15`, name, ...ss.args, ...svcArgs);
   const sampled = db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces WHERE kind = ? AND name = ? AND sampled = 1 AND ${s.sql}${svcCond}`, kind, name, ...s.args, ...svcArgs)!.n || 1;
   const errors = db.all(`SELECT fingerprint, class, MAX(message) message, COUNT(*) n, MIN(handled) handled FROM errors WHERE operation = ? AND ${s.sql}${svcCond} GROUP BY fingerprint ORDER BY n DESC LIMIT 10`, name, ...s.args, ...svcArgs);
-  const opSeries = series(rows, w, kind);
   const hf = { series: 'op' as const, kind, service, name };
+  // Past raw retention, the numbers and charts come from roll-ups; executions exist only for the raw period.
+  const split = historySplit(db, w.from);
+  const hw = { from: w.from, to: w.to, service: service || null, name };
+  const opSeries = split != null ? hybridSeries(db, hw, kind, split) : series(rows, w, kind);
+  const fullStats = split != null ? hybridTotals(db, hw, kind, split) : st;
   return {
-    name, kind, service, stats: { ...st, rpm: round(st.calls / ((w.to - w.from) / 60000)) }, statuses, histogram: hist,
+    name, kind, service, stats: { ...fullStats, rpm: round(fullStats.calls / ((w.to - w.from) / 60000)) }, statuses, histogram: hist,
     series: opSeries, executions, total,
-    band: band(db, hf, opSeries.points.map((p) => p.t), opSeries.bucketMs),
+    fromHistory: split != null ? { until: split, note: 'Older than raw data: numbers and charts come from hourly summaries (latency within ~5%). Executions, status codes and the breakdown cover only the raw-data period.' } : null,
+    band: band(db, hf, opSeries.points.map((p) => p.t as number), opSeries.bucketMs),
     /** What is normal: for this hour (seasonal) and over the last 4 weeks, from long-term roll-ups. */
     usual: { thisHour: baseline(db, hf, w.to), last4Weeks: typical(db, hf, w.to) },
     breakdown: breakdown.map((b) => ({ ...b, self: round(b.self), total: round(b.total), perExec: round(b.execs / sampled), avgSelf: round(b.self / sampled) })),
