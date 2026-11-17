@@ -133,9 +133,10 @@ const TOOLS: Tool[] = [
     }),
   },
   {
-    name: 'list_issues', description: 'Tracked issues with status, severity, owner and source.',
+    name: 'list_issues', description: 'Tracked issues with status, severity, owner, source and the linked GitHub/Linear ticket.',
     inputSchema: schema({ status: { type: 'string' } }),
-    run: (db, a) => db.all(`SELECT id, title, status, severity, owner, source_type, source_ref, service, created, updated FROM issues ${a.status ? 'WHERE status = ?' : ''} ORDER BY updated DESC LIMIT 100`, ...(a.status ? [a.status] : [])),
+    run: (db, a) => db.all(`SELECT id, title, status, severity, owner, source_type, source_ref, service, created, updated, ext_provider, ext_key, ext_url, ext_state FROM issues ${a.status ? 'WHERE status = ?' : ''} ORDER BY updated DESC LIMIT 100`, ...(a.status ? [a.status] : []))
+      .map(({ ext_provider, ext_key, ext_url, ext_state, ...r }) => ({ ...r, ticket: ext_provider ? { provider: ext_provider, key: ext_key, url: ext_url, state: ext_state } : null })),
   },
   {
     name: 'verify_fix', description: 'Did a release fix this issue? Returns fixed / not_fixed / too_early / not_enough_data.',

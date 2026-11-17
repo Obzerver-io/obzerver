@@ -137,6 +137,22 @@ export class Db {
     if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
     this.raw = new DatabaseSync(file);
     this.raw.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /** Columns added after a table first shipped; added in place so existing databases keep their data. */
+  private migrate(): void {
+    const add: Record<string, Array<[string, string]>> = {
+      issues: [
+        ['ext_provider', 'TEXT'], ['ext_id', 'TEXT'], ['ext_key', 'TEXT'], ['ext_url', 'TEXT'],
+        ['ext_state', 'TEXT'], ['ext_synced', 'INTEGER'],
+      ],
+    };
+    for (const [table, cols] of Object.entries(add)) {
+      const have = new Set((this.raw.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name));
+      for (const [name, type] of cols) if (!have.has(name)) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    }
+    this.raw.exec('CREATE INDEX IF NOT EXISTS issues_ext ON issues(ext_provider, ext_id)');
   }
 
   all<T = Row>(sql: string, ...params: Param[]): T[] { return this.raw.prepare(sql).all(...clean(params)) as T[]; }

@@ -38,6 +38,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **SLOs** | Availability or latency objectives per app, route or job over a 1–90 day window: SLI, **error budget remaining**, budget burn-down, and **multiwindow burn-rate alerts** (fast 14.4× over 1h & 5m, slow 6× over 6h & 30m) created for you. |
 | **Status pages** | **Public status pages** at `/status/<slug>` (HTML) and `/api/public/status/<slug>` (JSON), with components mapped to apps/routes, live status, 90-day uptime bars and **incidents** with updates. Incidents can be posted by hand or **opened and resolved automatically** from failure rates. Internal service and route names are never exposed. |
 | **Issues** | Create an issue from an error, an execution or an alert. Each has an incident record and a **"Did a release fix this?"** check. Resolved issues go to *Verifying*, then close or reopen on their own. |
+| **GitHub & Linear** | Turn an issue into a **GitHub issue or Linear ticket** carrying the error, stack, affected users, release and a link back. Alert-opened issues can get one automatically. The two stay in step: closing the ticket starts verification here, verification posts **"Verified fixed"** on the ticket or **reopens it** with the evidence, and resolving here closes the ticket. Status syncs by polling (works behind a firewall) and by signed webhooks. |
 | **Agent hand-off** | **Copy agent prompt** on failed or slow executions gives a markdown brief with the error, source lines, top spans by self time and logs. |
 | **MCP server** | Read-only, 24 tools (`get_overview`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
 
@@ -182,8 +183,34 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run |
 | `OBZERVER_SMTP_URL` | — | `smtp://user:pass@host:587` or `smtps://…:465` for email alerts. Can also be set in **Setup & settings**; the env var wins. |
 | `OBZERVER_MAIL_FROM` | `Obzerver <alerts@…>` | Sender address for alert emails |
+| `OBZERVER_GITHUB_TOKEN`, `OBZERVER_GITHUB_REPO` | — | Connect GitHub Issues (`owner/name`) without the dashboard. Optional `OBZERVER_GITHUB_LABELS` (comma-separated) and `OBZERVER_GITHUB_API_URL` (GitHub Enterprise, e.g. `https://ghe.acme.io/api/v3`) |
+| `OBZERVER_LINEAR_API_KEY`, `OBZERVER_LINEAR_TEAM` | — | Connect Linear (team id) without the dashboard. Optional `OBZERVER_LINEAR_WEBHOOK_SECRET` |
+| `OBZERVER_TRACKER_AUTO_CREATE` | off | `github` or `linear`: issues opened by alerts get a ticket there |
+| `OBZERVER_TICKET_SYNC_SECONDS` | `120` | How often linked tickets are polled for status |
 
 CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys`, `obzerver version`.
+
+### GitHub and Linear
+
+Connect them under **Setup & settings → Issue trackers** (or with the env vars above), then use **Create in GitHub / Create in Linear** on an issue, the tracker picker in **New issue**, or auto-create for alert-opened issues.
+
+- **GitHub**: a fine-grained token with *Issues: read and write* on the repository (or a classic token with `repo`), plus `owner/name`.
+- **Linear**: a personal API key (*Settings → Security & access*), then pick the team.
+
+| Happens in the tracker | Obzerver does |
+| --- | --- |
+| Ticket closed / moved to a *completed* state | Starts verification (measurable issues) or marks resolved |
+| Ticket reopened / moved back | Reopens the issue |
+| Closed as *not planned* / *canceled* | Closes the issue without verification |
+
+| Happens in Obzerver | The ticket gets |
+| --- | --- |
+| Issue marked resolved | Closed, with a "verifying" comment |
+| Verification passes | A "✅ Verified fixed" comment |
+| Verification fails (the error came back) | Reopened (Linear: the team's first *unstarted* state), with the evidence |
+| No conclusion after 7 days | A comment asking for a manual close |
+
+Status comes back by polling every 2 minutes, so a server with no public URL still works. For instant updates, add a webhook: the URL and GitHub secret are shown in the settings card; for Linear, paste the signing secret Linear generates. Webhooks are checked by signature and never need the dashboard password. Jira is not supported yet.
 
 ### Status pages
 
@@ -232,7 +259,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.3.4`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.4.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
@@ -242,6 +269,6 @@ Every release is tagged in git, and all packages share one version number. Versi
 
 - Express and Fastify have no DI container, so service classes are found by **file name** (`*.service.ts`, `*.repository.ts`, or your own `autoInstrument` globs) instead of by Nest providers. Other classes take one `instrument(MyClass)` call. Bundled apps (one file from esbuild/webpack) need `instrument()`, since there are no separate files to match.
 - Single tenant: one installation is one project. Multiple ingest keys are supported, but teams, SSO and billing are not.
-- Not included: production "rules", custom domains for status pages, and email subscriptions to status pages.
+- Not included: Jira (GitHub and Linear are), production "rules", custom domains for status pages, and email subscriptions to status pages.
 - SQLite is fine for a few million events a day on one box. For more, put the collector behind a queue or shard by service.
 - Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `obzerver.wrap()` or `obzerver.span()`.

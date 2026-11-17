@@ -7,6 +7,8 @@ export interface Issue {
   id: number; title: string; status: IssueStatus; severity: string; owner: string | null; due: number | null; description: string | null;
   sourceType: string | null; sourceRef: string | null; service: string | null; created: number; updated: number; resolvedAt: number | null;
   fixVersion: string | null; timeline: TimelineEntry[];
+  /** The linked GitHub or Linear ticket, if any. */
+  ticket: { provider: string; id: string; key: string; url: string; state: string | null; syncedAt: number | null } | null;
 }
 
 export type FixVerdict = 'fixed' | 'not_fixed' | 'too_early' | 'not_enough_data' | 'not_found';
@@ -23,6 +25,7 @@ export function issueRow(r: Row): Issue {
     id: r.id, title: r.title, status: r.status, severity: r.severity, owner: r.owner, due: r.due, description: r.description,
     sourceType: r.source_type, sourceRef: r.source_ref, service: r.service, created: r.created, updated: r.updated,
     resolvedAt: r.resolved_at, fixVersion: r.fix_version, timeline: parseTimeline(r.timeline),
+    ticket: r.ext_provider ? { provider: r.ext_provider, id: r.ext_id, key: r.ext_key, url: r.ext_url, state: r.ext_state ?? null, syncedAt: r.ext_synced ?? null } : null,
   };
 }
 
@@ -74,16 +77,45 @@ export function verifyFix(db: Db, issueId: number | string, versionArg?: string)
   return { verdict, reason, version, since, requests: reqs.n, failures: reqs.f || 0, occurrences: occ, newErrorGroupsInRelease: newGroups, operation, fingerprint };
 }
 
-/** Background pass: issues in "verifying" close or reopen automatically. */
-export function runVerification(db: Db): void {
-  const now = Date.now();
+export interface VerificationChange { issueId: number; status: IssueStatus; reason: string }
+
+/** Background pass: issues in "verifying" close or reopen automatically. Returns what changed. */
+export function runVerification(db: Db, now = Date.now()): VerificationChange[] {
+  const changes: VerificationChange[] = [];
   for (const r of db.all("SELECT * FROM issues WHERE status = 'verifying'")) {
     const v = verifyFix(db, r.id);
     const tl = parseTimeline(r.timeline);
     let status: IssueStatus | null = null;
+    let reason = v.reason || '';
     if (v.verdict === 'fixed') { status = 'closed'; tl.push({ ts: now, text: `Verified fixed: ${v.reason}` }); }
     else if (v.verdict === 'not_fixed') { status = 'open'; tl.push({ ts: now, text: `Reopened: ${v.reason}` }); }
-    else if (now - (r.resolved_at || r.updated) > 7 * 86400e3) { status = 'unverified'; tl.push({ ts: now, text: 'No conclusion after 7 days: marked unverified.' }); }
-    if (status) db.run('UPDATE issues SET status = ?, updated = ?, timeline = ? WHERE id = ?', status, now, JSON.stringify(tl), r.id);
+    else if (now - (r.resolved_at || r.updated) > 7 * 86400e3) {
+      status = 'unverified'; reason = 'No conclusion after 7 days.';
+      tl.push({ ts: now, text: 'No conclusion after 7 days: marked unverified.' });
+    }
+    if (status) {
+      db.run('UPDATE issues SET status = ?, updated = ?, timeline = ? WHERE id = ?', status, now, JSON.stringify(tl), r.id);
+      changes.push({ issueId: r.id, status, reason });
+    }
   }
+  return changes;
+}
+
+/** Append a line to an issue's timeline. */
+export function addTimeline(db: Db, issueId: number, text: string, now = Date.now()): void {
+  const r = db.get<{ timeline: string }>('SELECT timeline FROM issues WHERE id = ?', issueId);
+  if (!r) return;
+  const tl = parseTimeline(r.timeline);
+  tl.push({ ts: now, text });
+  db.run('UPDATE issues SET timeline = ?, updated = ? WHERE id = ?', JSON.stringify(tl), now, issueId);
+}
+
+/** Mark an issue resolved: measurable ones go to "verifying", the rest to "resolved". Returns the new status. */
+export function resolveIssue(db: Db, issueId: number, note: string, now = Date.now()): IssueStatus | null {
+  const r = db.get('SELECT * FROM issues WHERE id = ?', issueId);
+  if (!r) return null;
+  const status: IssueStatus = MEASURABLE.has(r.source_type) ? 'verifying' : 'resolved';
+  db.run('UPDATE issues SET status = ?, resolved_at = ? WHERE id = ?', status, now, issueId);
+  addTimeline(db, issueId, status === 'verifying' ? `${note}; verification started` : note, now);
+  return status;
 }

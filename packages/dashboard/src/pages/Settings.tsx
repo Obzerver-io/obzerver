@@ -3,6 +3,8 @@ import { Settings as SettingsIcon, Plus, Trash2, RefreshCw, KeyRound, Bot, Mail,
 import { api, useApi } from '../lib/api';
 import { ago } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Seg, DataTable, Field, StateTag } from '../components/ui';
+import { useTrackers } from '../lib/trackers';
+import TrackerSettingsCard from './TrackerSettings';
 
 export function SetupSnippets() {
   const { data } = useApi<any>('/api/settings');
@@ -95,6 +97,7 @@ export default function SettingsPage() {
         </div>
       </Card>
       <EmailSettings email={data.email} onSaved={reload} />
+      <Trackers />
       <Card title={<span className="inline-flex items-center gap-2"><Bot size={14} />MCP server for coding agents</span>} sub="read-only: nothing can be changed over MCP"
         right={<button className="btn h-7" onClick={async () => { if (window.confirm('Rotate the MCP token? Existing agent configs stop working.')) { await api('/api/settings/mcp-token', { method: 'POST' }); reload(); } }}><RefreshCw size={13} />Rotate token</button>}>
         <div className="flex flex-col gap-3">
@@ -162,4 +165,9 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
       </div>
     </Card>
   );
+}
+
+function Trackers() {
+  const { settings, reload } = useTrackers();
+  return settings ? <TrackerSettingsCard settings={settings} onSaved={reload} /> : null;
 }

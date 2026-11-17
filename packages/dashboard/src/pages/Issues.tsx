@@ -5,6 +5,7 @@ import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ago, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Seg, Modal, Field } from '../components/ui';
+import { TicketBadge, useTrackers, PROVIDER_LABEL, type Provider } from '../lib/trackers';
 
 export const ISSUE_STATUS: Record<string, { kind: 'crit' | 'warn' | 'good' | 'neutral' | 'serious'; label: string }> = {
   open: { kind: 'crit', label: 'Open' },
@@ -39,6 +40,7 @@ export default function Issues() {
               { key: 't', label: 'Title', render: (i: any) => <div><div className="font-medium">{i.title}</div><div className="text-mute text-[11.5px]">{i.service || 'no service'}{i.sourceType ? ` · from ${i.sourceType}` : ''}</div></div> },
               { key: 's', label: 'Status', render: (i: any) => <StateTag kind={ISSUE_STATUS[i.status]?.kind || 'neutral'}>{ISSUE_STATUS[i.status]?.label || i.status}</StateTag> },
               { key: 'sev', label: 'Severity', render: (i: any) => <span className="inline-flex items-center gap-1.5 capitalize"><span className="w-2 h-2 rounded-full" style={{ background: SEVERITY[i.severity] }} />{i.severity}</span> },
+              { key: 'tk', label: 'Ticket', render: (i: any) => i.ticket ? <TicketBadge ticket={i.ticket} /> : <span className="text-mute">—</span> },
               { key: 'o', label: 'Owner', render: (i: any) => i.owner || <span className="text-mute">unassigned</span> },
               { key: 'd', label: 'Due', render: (i: any) => i.due ? <span style={{ color: i.due < Date.now() && !['closed', 'resolved'].includes(i.status) ? '#ff8a8a' : undefined }}>{time(i.due, true).split(' ').slice(0, 2).join(' ')}</span> : <span className="text-mute">—</span> },
               { key: 'u', label: 'Updated', num: true, render: (i: any) => <span className="text-mute">{ago(i.updated)}</span> },
@@ -53,6 +55,10 @@ export default function Issues() {
 function NewIssue({ onClose, onCreated }: { onClose: () => void; onCreated: (id: number) => void }) {
   const win = useWin();
   const [f, setF] = useState({ title: '', severity: 'medium', owner: '', description: '', service: '', sourceType: '', sourceRef: '' });
+  const { settings, connected } = useTrackers();
+  const [tracker, setTracker] = useState<Provider | '' | null>(null);
+  const chosen = tracker ?? (settings?.autoCreate || '');
+  const [err, setErr] = useState('');
   return (
     <Modal open onClose={onClose} title="New issue">
       <div className="flex flex-col gap-3">
@@ -64,7 +70,20 @@ function NewIssue({ onClose, onCreated }: { onClose: () => void; onCreated: (id:
           <Field label="Measurable route (optional)" hint='e.g. "POST /checkout" enables auto-verification'><input className="input" value={f.sourceRef} onChange={(e) => setF({ ...f, sourceRef: e.target.value, sourceType: e.target.value ? 'operation' : '' })} /></Field>
         </div>
         <Field label="Description"><textarea className="input" rows={4} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
-        <div className="flex justify-end gap-2"><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!f.title} onClick={async () => { const r = await api<{ id: number }>('/api/issues', { method: 'POST', json: f }); onCreated(r.id); }}>Create</button></div>
+        {connected.length > 0 && (
+          <Field label="Also create a ticket in">
+            <select className="select w-56" value={chosen} onChange={(e) => setTracker(e.target.value as Provider | '')}>
+              <option value="">Don't create a ticket</option>
+              {connected.map((p) => <option key={p} value={p}>{PROVIDER_LABEL[p]}</option>)}
+            </select>
+          </Field>
+        )}
+        {err && <div className="text-[12.5px] text-[#ff8a8a]">{err}</div>}
+        <div className="flex justify-end gap-2"><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!f.title} onClick={async () => {
+          const r = await api<{ id: number; ticketError?: string }>('/api/issues', { method: 'POST', json: { ...f, tracker: chosen || undefined } });
+          if (r.ticketError) window.alert(`Issue #${r.id} was created, but the ticket was not: ${r.ticketError}`);
+          onCreated(r.id);
+        }}>Create</button></div>
       </div>
     </Modal>
   );

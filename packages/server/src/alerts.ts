@@ -184,7 +184,7 @@ export interface Alerts {
   test(rule: Rule): Promise<Delivery[]>;
 }
 
-export function createAlerts(db: Db, { publicUrl, log }: { publicUrl?: string | null; log?: (m: string) => void } = {}): Alerts {
+export function createAlerts(db: Db, { publicUrl, log, onIssueOpened }: { publicUrl?: string | null; log?: (m: string) => void; onIssueOpened?: (issueId: number) => void } = {}): Alerts {
   const loadRules = (): Rule[] => db.all('SELECT * FROM alert_rules WHERE enabled = 1').map(toRule);
 
   async function deliver(rule: Rule, state: string, value: number | null, message: string, link: string | null): Promise<Delivery[]> {
@@ -217,8 +217,9 @@ export function createAlerts(db: Db, { publicUrl, log }: { publicUrl?: string | 
 
   function openIssue(title: string, description: string, sourceType: string, sourceRef: string, service: string | null | undefined, note: string): void {
     const now = Date.now();
-    db.run(`INSERT INTO issues(title, status, severity, description, source_type, source_ref, service, created, updated, timeline) VALUES(?, 'open', 'high', ?, ?, ?, ?, ?, ?, ?)`,
+    const r = db.run(`INSERT INTO issues(title, status, severity, description, source_type, source_ref, service, created, updated, timeline) VALUES(?, 'open', 'high', ?, ?, ?, ?, ?, ?, ?)`,
       title, description, sourceType, sourceRef, service ?? null, now, now, JSON.stringify([{ ts: now, text: note }]));
+    onIssueOpened?.(Number(r.lastId));
   }
 
   async function transition(rule: Rule, state: 'firing' | 'resolved', value: number, message: string): Promise<void> {

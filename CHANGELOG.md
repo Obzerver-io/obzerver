@@ -2,6 +2,36 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.4.0
+
+**Issues connect to GitHub and Linear.** The ticket is where the team works; Obzerver stays the part that knows whether the fix worked.
+
+### Added
+- **Issue tracker integrations** for **GitHub Issues** and **Linear** (Setup & settings → Issue trackers, or env vars):
+  - **Create a ticket** from any issue (*Create in GitHub / Linear*), when creating an issue, or automatically for issues opened by alerts (`autoCreate`).
+  - The ticket body carries the error, where it happened, occurrences and affected users, the release that introduced it, the stack trace (collapsible on GitHub), and a link back to the issue.
+  - **Two-way status:**
+    - A ticket that is closed or completed starts verification.
+    - A reopened ticket reopens the issue.
+    - Canceled or not-planned tickets close the issue without verification.
+    - Resolving the issue in Obzerver closes the ticket.
+  - **Verification reports back:**
+    - "✅ Verified fixed" when the fix holds.
+    - When the error returns, the ticket is reopened (Linear: the team's first unstarted state) with the evidence.
+    - A note after 7 days without a conclusion.
+  - Status syncs by **polling** every 2 minutes (`OBZERVER_TICKET_SYNC_SECONDS`), so it works with no public URL. **Signed webhooks** make it instant: GitHub HMAC-SHA256 with a generated secret, Linear's signing secret with replay protection. Webhooks never need the dashboard password.
+  - Settings mask tokens. Env-configured trackers are read-only in the dashboard. Repo URLs are accepted (`https://github.com/acme/shop` → `acme/shop`).
+  - `OBZERVER_GITHUB_API_URL` points at GitHub Enterprise.
+- Issues list has a **Ticket** column; the issue page has a **Ticket** card (state, sync now, unlink).
+- MCP `list_issues` includes the linked ticket.
+- Existing databases get the new issue columns through an in-place migration.
+
+### Changed
+- The background verification pass reports what changed, so trackers and other consumers can react.
+
+### Security
+- The MCP token is compared in constant time (it was a plain string comparison).
+
 ## v0.3.4
 
 **Service classes and releases with no config, as in NestJS Observe.**

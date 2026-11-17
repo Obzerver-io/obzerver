@@ -12,6 +12,11 @@ import { createIngest, type Ingest } from './ingest.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
 import { issueRow, verifyFix, runVerification, MEASURABLE, type TimelineEntry } from './issues.js';
+import {
+  PROVIDERS, TrackerError, createTicket, syncTickets, onIssueResolved, onVerification, publicTrackerSettings, saveTrackerSettings,
+  testTracker, trackerSettings, verifyGithubSignature, verifyLinearSignature, handleGithubEvent, handleLinearEvent,
+  type Provider, type TrackerSettingsInput,
+} from './trackers.js';
 import * as Q from './queries.js';
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
 import { toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
@@ -29,13 +34,15 @@ export interface ServerOptions {
   publicUrl?: string | null;
   defaultKey?: string | null;
   alertIntervalMs?: number;
+  /** How often linked GitHub/Linear tickets are polled. Default 120000 (OBZERVER_TICKET_SYNC_SECONDS). */
+  ticketSyncMs?: number;
   logger?: boolean;
   publicDir?: string;
 }
 
 export interface ServerConfig {
   port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number;
-  publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; logger: boolean; publicDir: string;
+  publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
 }
 
 export interface ObzerverServer {
@@ -51,7 +58,7 @@ type WQ = { Querystring: Q.WindowQuery & Record<string, string | undefined> };
 type IdParam = { Params: { id: string } };
 
 interface RuleBody { name?: string; type?: string; params?: RuleParams; channels?: Channel[]; enabled?: boolean; create_issue?: boolean }
-interface IssueBody { title?: string; severity?: string; owner?: string; due?: number | null; description?: string; sourceType?: string; sourceRef?: string; service?: string }
+interface IssueBody { title?: string; severity?: string; owner?: string; due?: number | null; description?: string; sourceType?: string; sourceRef?: string; service?: string; tracker?: Provider }
 interface IssuePatch { title?: string; status?: string; severity?: string; owner?: string; due?: number | null; description?: string; fixVersion?: string; comment?: string }
 
 const badRequest = (msg: string) => Object.assign(new Error(msg), { statusCode: 400 });
@@ -70,6 +77,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     publicUrl: opts.publicUrl ?? env.OBZERVER_PUBLIC_URL ?? null,
     defaultKey: opts.defaultKey ?? env.OBZERVER_DEFAULT_KEY ?? null,
     alertIntervalMs: Number(opts.alertIntervalMs ?? 30000),
+    ticketSyncMs: positive(Number(opts.ticketSyncMs ?? (Number(env.OBZERVER_TICKET_SYNC_SECONDS) * 1000)), 120000),
     logger: opts.logger ?? false,
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
   };
@@ -77,7 +85,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const db = new Db(config.dbFile);
   bootstrap(db, { defaultKey: config.defaultKey });
   const log = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
-  const alerts = createAlerts(db, { publicUrl: config.publicUrl, log });
+  // Issues opened by alerts also get a ticket when auto-create is on.
+  const autoTicket = (issueId: number) => {
+    const provider = trackerSettings(db).autoCreate;
+    if (provider) createTicket(db, issueId, provider, config.publicUrl).catch((e: Error) => log(`auto ticket #${issueId}: ${e.message}`));
+  };
+  const alerts = createAlerts(db, { publicUrl: config.publicUrl, log, onIssueOpened: autoTicket });
   const ingest = createIngest(db, { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); } });
   const mcp = mcpHandler(db);
   const secret = getSetting(db, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
@@ -95,7 +108,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   };
 
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth') || req.url.startsWith('/api/public/') || !config.password) return;
+    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth') || req.url.startsWith('/api/public/') || req.url.startsWith('/api/integrations/') || !config.password) return;
     if (!validSession(req.headers.cookie)) await reply.code(401).send({ error: 'unauthorized' });
   });
 
@@ -153,7 +166,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // ---------------------------------------------------------------- MCP
   app.post('/mcp', async (req, reply) => {
     const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    if (token !== getSetting(db, 'mcp_token')) return reply.code(401).send({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: pass the MCP token as a Bearer token' } });
+    const expected = Buffer.from(getSetting(db, 'mcp_token') || '');
+    const given = Buffer.from(token);
+    if (!expected.length || given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return reply.code(401).send({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: pass the MCP token as a Bearer token' } });
     if (Array.isArray(req.body)) {
       const out = (await Promise.all(req.body.map(mcp))).filter(Boolean);
       return out.length ? out : reply.code(202).send();
@@ -260,7 +275,17 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const r = db.run(`INSERT INTO issues(title, status, severity, owner, due, description, source_type, source_ref, service, created, updated, timeline)
       VALUES(?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, String(b.title || 'Untitled issue'), b.severity || 'medium', b.owner || null, b.due || null, b.description || null,
       b.sourceType || null, b.sourceRef || null, b.service || null, now, now, JSON.stringify([{ ts: now, text: `Created${b.sourceType ? ` from ${b.sourceType}` : ''}` }]));
-    return { id: r.lastId };
+    const id = Number(r.lastId);
+    if (b.tracker) {
+      if (!PROVIDERS.includes(b.tracker)) throw badRequest('tracker must be github or linear');
+      try {
+        const ticket = await createTicket(db, id, b.tracker, config.publicUrl);
+        return { id, ticket };
+      } catch (e) {
+        return { id, ticketError: (e as Error).message };
+      }
+    }
+    return { id };
   });
   app.patch<IdParam & { Body: IssuePatch }>('/api/issues/:id', async (req, reply) => {
     const r = db.get('SELECT * FROM issues WHERE id = ?', Number(req.params.id));
@@ -274,6 +299,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       changes.push(`${col.replace('_', ' ')} → ${v ?? '—'}`);
       db.run(`UPDATE issues SET ${col} = ? WHERE id = ?`, v, r.id);
     }
+    const resolving = (b.status === 'resolved' || b.status === 'verifying') && !['verifying', 'resolved', 'closed'].includes(r.status);
     if (b.status === 'resolved' || b.status === 'verifying') {
       const measurable = MEASURABLE.has(r.source_type);
       db.run('UPDATE issues SET status = ?, resolved_at = ? WHERE id = ?', measurable ? 'verifying' : 'resolved', Date.now(), r.id);
@@ -282,6 +308,27 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (b.comment) changes.push(`comment: ${b.comment}`);
     const timeline = changes.length ? appendTimeline(r.timeline, changes.join('; ')) : r.timeline;
     db.run('UPDATE issues SET updated = ?, timeline = ? WHERE id = ?', Date.now(), timeline, r.id);
+    if (resolving) await onIssueResolved(db, r.id, log);
+    return { ok: true };
+  });
+  // Ticket in GitHub or Linear: create and link, or pull its state now.
+  app.post<IdParam & { Body: { provider?: Provider } }>('/api/issues/:id/ticket', async (req, reply) => {
+    const provider = req.body?.provider;
+    if (!provider || !PROVIDERS.includes(provider)) return reply.code(400).send({ error: 'provider must be github or linear' });
+    try { return await createTicket(db, Number(req.params.id), provider, config.publicUrl); }
+    catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+  app.post<IdParam>('/api/issues/:id/ticket/sync', async (req, reply) => {
+    const r = db.get('SELECT ext_provider FROM issues WHERE id = ?', Number(req.params.id));
+    if (!r?.ext_provider) return reply.code(404).send({ error: 'Issue has no linked ticket' });
+    try {
+      db.run('UPDATE issues SET ext_synced = 0 WHERE id = ?', Number(req.params.id));
+      await syncTickets(db, log);
+      return issueRow(db.get('SELECT * FROM issues WHERE id = ?', Number(req.params.id))!);
+    } catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
+  });
+  app.delete<IdParam>('/api/issues/:id/ticket', async (req) => {
+    db.run('UPDATE issues SET ext_provider = NULL, ext_id = NULL, ext_key = NULL, ext_url = NULL, ext_state = NULL, ext_synced = NULL WHERE id = ?', Number(req.params.id));
     return { ok: true };
   });
   app.delete<IdParam>('/api/issues/:id', async (req) => { db.run('DELETE FROM issues WHERE id = ?', Number(req.params.id)); return { ok: true }; });
@@ -399,6 +446,41 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       return reply.code(502).send({ error: (e as Error).message });
     }
   });
+  app.get('/api/settings/trackers', async () => publicTrackerSettings(db));
+  app.put<{ Body: TrackerSettingsInput }>('/api/settings/trackers', async (req, reply) => {
+    const b = req.body || {};
+    const src = trackerSettings(db).source;
+    for (const p of PROVIDERS) if (b[p] !== undefined && src[p] === 'env') return reply.code(409).send({ error: `${p === 'github' ? 'GitHub' : 'Linear'} is configured with environment variables; change it there` });
+    try { saveTrackerSettings(db, b); return publicTrackerSettings(db); }
+    catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+  app.post<{ Params: { provider: Provider }; Body: TrackerSettingsInput }>('/api/settings/trackers/:provider/test', async (req, reply) => {
+    if (!PROVIDERS.includes(req.params.provider)) return reply.code(404).send({ error: 'unknown tracker' });
+    try { return await testTracker(db, req.params.provider, req.body || {}); }
+    catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+
+  // Webhooks from trackers: authenticated by their signature, not the dashboard password. Raw body kept for the HMAC.
+  await app.register(async (hooks) => {
+    hooks.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    hooks.post('/api/integrations/github/webhook', async (req, reply) => {
+      const raw = req.body as Buffer;
+      if (!verifyGithubSignature(trackerSettings(db).githubWebhookSecret, raw, req.headers['x-hub-signature-256'] as string | undefined)) return reply.code(401).send({ error: 'bad signature' });
+      let payload: Record<string, any>;
+      try { payload = JSON.parse(raw.toString('utf8')) as Record<string, any>; } catch { return reply.code(400).send({ error: 'invalid JSON' }); }
+      const result = handleGithubEvent(db, req.headers['x-github-event'] as string | undefined, payload);
+      return { ok: true, result };
+    });
+    hooks.post('/api/integrations/linear/webhook', async (req, reply) => {
+      const raw = req.body as Buffer;
+      if (!verifyLinearSignature(trackerSettings(db).linearWebhookSecret, raw, req.headers['linear-signature'] as string | undefined)) return reply.code(401).send({ error: 'bad signature' });
+      let payload: Record<string, any>;
+      try { payload = JSON.parse(raw.toString('utf8')) as Record<string, any>; } catch { return reply.code(400).send({ error: 'invalid JSON' }); }
+      // Linear signs a timestamp too: refuse replays older than 5 minutes.
+      if (typeof payload.webhookTimestamp === 'number' && Math.abs(Date.now() - payload.webhookTimestamp) > 5 * 60000) return reply.code(401).send({ error: 'stale webhook' });
+      return { ok: true, result: handleLinearEvent(db, payload) };
+    });
+  });
   app.post('/api/settings/mcp-token', async () => { const token = randomKey('obz_mcp'); setSetting(db, 'mcp_token', token); return { token }; });
 
   // ---------------------------------------------------------------- dashboard
@@ -431,7 +513,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, () => alerts.evaluate(), 'alerts');
-      every(60000, () => runVerification(db), 'verify');
+      every(60000, () => onVerification(db, runVerification(db), log), 'verify');
+      every(config.ticketSyncMs, () => syncTickets(db, log), 'tickets');
       every(60000, () => runAutoIncidents(db, Date.now(), log), 'status');
       every(3600e3, () => retention(db, config.retentionDays), 'retention');
       return app;

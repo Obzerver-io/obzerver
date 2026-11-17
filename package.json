@@ -1,7 +1,7 @@
 {
   "name": "obzerver",
   "private": true,
-  "version": "0.3.4",
+  "version": "0.4.0",
   "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
   "workspaces": [
@@ -14,7 +14,7 @@
   "scripts": {
     "build": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && npm run build -w @obzerver/dashboard",
     "typecheck": "tsc -p packages/sdk --noEmit && tsc -p packages/server --noEmit && tsc -p packages/dashboard --noEmit && tsc -p tsconfig.json",
-    "test": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/sdk/test/jobs.test.mts packages/sdk/test/release.test.mts packages/sdk/test/autoinstrument.test.mts packages/server/test/server.test.ts",
+    "test": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/sdk/test/jobs.test.mts packages/sdk/test/release.test.mts packages/sdk/test/autoinstrument.test.mts packages/server/test/server.test.ts packages/server/test/trackers.test.ts",
     "start": "node packages/server/dist/cli.js",
     "seed": "node packages/server/dist/cli.js seed",
     "demo": "node scripts/demo.ts",

@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { ShieldCheck } from 'lucide-react';
+import { ShieldCheck, RefreshCw, Unlink } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { time, ago } from '../lib/format';
 import { Card, Spinner, ErrorBox, StateTag, KV, CopyButton, Field } from '../components/ui';
 import { ISSUE_STATUS, SEVERITY } from './Issues';
+import { TicketBadge, useTrackers, PROVIDER_LABEL, type Provider } from '../lib/trackers';
 
 const VERDICT: Record<string, { kind: 'good' | 'crit' | 'neutral' | 'warn'; label: string }> = {
   fixed: { kind: 'good', label: 'Fixed' }, not_fixed: { kind: 'crit', label: 'Not fixed' }, too_early: { kind: 'warn', label: 'Too early to tell' }, not_enough_data: { kind: 'neutral', label: 'Not enough data' },
@@ -20,6 +21,13 @@ export default function IssueDetail() {
   const [comment, setComment] = useState('');
   const [verify, setVerify] = useState<any>(null);
   const [ver, setVer] = useState('');
+  const { connected } = useTrackers();
+  const [ticketMsg, setTicketMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ticketBusy, setTicketBusy] = useState(false);
+  const ticketAction = async (fn: () => Promise<string>) => {
+    setTicketBusy(true); setTicketMsg(null);
+    try { setTicketMsg({ ok: true, text: await fn() }); reload(); } catch (e) { setTicketMsg({ ok: false, text: (e as Error).message }); } finally { setTicketBusy(false); }
+  };
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   const patch = async (b: any) => { await api(`/api/issues/${id}`, { method: 'PATCH', json: b }); reload(); win.refresh(); };
@@ -84,6 +92,28 @@ export default function IssueDetail() {
             </form>
           </Card>
         </div>
+        <div className="flex flex-col gap-3">
+        <Card title="Ticket" sub={data.ticket ? 'kept in step with this issue' : connected.length ? 'track the work where your team works' : undefined}>
+          {data.ticket ? (
+            <div className="flex flex-col gap-2.5">
+              <div><TicketBadge ticket={data.ticket} /></div>
+              <div className="text-mute text-[11.5px]">{data.ticket.syncedAt ? `Checked ${ago(data.ticket.syncedAt)}. ` : ''}Closing it starts verification here; the result is posted on the ticket.</div>
+              <div className="flex gap-2">
+                <button className="btn h-7" disabled={ticketBusy} onClick={() => ticketAction(async () => { await api(`/api/issues/${id}/ticket/sync`, { method: 'POST' }); return 'Synced.'; })}><RefreshCw size={12} />Sync now</button>
+                <button className="btn btn-ghost h-7" disabled={ticketBusy} onClick={() => ticketAction(async () => { if (!window.confirm('Unlink the ticket? It is not deleted.')) return 'Kept.'; await api(`/api/issues/${id}/ticket`, { method: 'DELETE' }); return 'Unlinked.'; })}><Unlink size={12} />Unlink</button>
+              </div>
+            </div>
+          ) : connected.length ? (
+            <div className="flex flex-wrap gap-2">
+              {connected.map((p: Provider) => (
+                <button key={p} className="btn" disabled={ticketBusy} onClick={() => ticketAction(async () => { const t = await api<{ key: string }>(`/api/issues/${id}/ticket`, { method: 'POST', json: { provider: p } }); return `Created ${PROVIDER_LABEL[p]} ${t.key}.`; })}>Create in {PROVIDER_LABEL[p]}</button>
+              ))}
+            </div>
+          ) : (
+            <div className="text-mute text-[12.5px]">Connect GitHub or Linear in <button className="link" onClick={() => nav(link('/settings'))}>Setup &amp; settings</button> to open tickets from issues.</div>
+          )}
+          {ticketMsg && <div className="text-[12px] mt-2" style={{ color: ticketMsg.ok ? '#5fd38a' : '#ff8a8a' }}>{ticketMsg.text}</div>}
+        </Card>
         <Card title="Details">
           <div className="flex flex-col gap-3">
             <Field label="Status"><select className="select" value={data.status} onChange={(e) => patch({ status: e.target.value })}>{Object.entries(ISSUE_STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></Field>
@@ -94,6 +124,7 @@ export default function IssueDetail() {
             <button className="btn btn-ghost justify-center text-[#ff8a8a]" onClick={async () => { if (window.confirm('Delete this issue?')) { await api(`/api/issues/${id}`, { method: 'DELETE' }); nav(link('/issues')); } }}>Delete issue</button>
           </div>
         </Card>
+        </div>
       </div>
     </div>
   );
