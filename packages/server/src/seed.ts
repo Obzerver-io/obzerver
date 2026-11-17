@@ -325,7 +325,10 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     const minute = new Date(m).getUTCMinutes();
     if (minute % 15 === 0) job(m + 100, 'sync-inventory', 'cron');
     if (minute === 0) job(m + 200, 'cleanup-carts', 'cron');
-    // runtime samples every 15s
+    // runtime samples every 15s; CPU split ~78% user / 22% kernel; containers with CPU and memory limits
+    const limits = (cpuPct: number, cpuLimit: number, memLimit: number | null) => ({
+      cpuUser: (cpuPct / 100) * 15000 * 0.78, cpuSystem: (cpuPct / 100) * 15000 * 0.22, intervalMs: 15000, cores: 8, cpuLimit, heapLimit: 2096 * mb, memLimit,
+    });
     for (let s = 0; s < 60000; s += 15000) {
       const ts = m + s;
       const load = traffic(ts);
@@ -337,15 +340,18 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
           ts, cpu: 8 + load * 38 + rnd() * 6 + spike / 2, rss: (150 + load * 30 + leak + rnd() * 5) * mb, heapUsed: (70 + load * 25 + leak * 0.8 + rnd() * 6) * mb,
           heapTotal: (110 + load * 30 + leak) * mb, external: 12e6, elDelayP50: 10.2 + rnd() * 0.4, elDelayP99: 11 + load * 7 + rnd() * 3 + spike, elDelayMax: 14 + load * 20 + spike * 2,
           elu: 6 + load * 30 + rnd() * 4, gcCount: Math.round(3 + load * 10), gcMs: 4 + load * 18 + rnd() * 3, handles: 40 + Math.round(load * 30), inflight: Math.round(load * 6),
+          ...limits(8 + load * 38 + spike / 2, 2, 1536 * mb),
         });
       }
       batchFor('billing', '2.1.0', 'billing-5c2a:1').runtime.push({
         ts, cpu: 4 + load * 12 + rnd() * 3, rss: (95 + load * 10 + rnd() * 3) * mb, heapUsed: (40 + load * 8) * mb, heapTotal: 70 * mb, external: 8e6,
         elDelayP50: 10.1, elDelayP99: 10.8 + load * 3 + rnd(), elDelayMax: 12 + load * 6, elu: 3 + load * 9, gcCount: 2, gcMs: 2 + load * 4, handles: 22, inflight: Math.round(load * 2),
+        ...limits(4 + load * 12, 1, 512 * mb),
       });
       batchFor('shop-worker', '1.2.3', 'worker-1').runtime.push({
         ts, cpu: 5 + load * 20 + rnd() * 5, rss: (120 + load * 20 + (hoursIn % 4) * 6) * mb, heapUsed: (55 + load * 15) * mb, heapTotal: 90 * mb, external: 9e6,
         elDelayP50: 10.3, elDelayP99: 12 + load * 25 + rnd() * 5, elDelayMax: 20 + load * 60, elu: 5 + load * 28, gcCount: 4, gcMs: 6 + load * 10, handles: 30, inflight: 0,
+        ...limits(5 + load * 20, 1, null),
       });
     }
     // custom metrics every minute

@@ -152,6 +152,9 @@ export class Db {
   /** Columns added after a table first shipped; added in place so existing databases keep their data. */
   private migrate(): void {
     const add: Record<string, Array<[string, string]>> = {
+      runtime: [
+        ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'],
+      ],
       issues: [
         ['ext_provider', 'TEXT'], ['ext_id', 'TEXT'], ['ext_key', 'TEXT'], ['ext_url', 'TEXT'],
         ['ext_state', 'TEXT'], ['ext_synced', 'INTEGER'],

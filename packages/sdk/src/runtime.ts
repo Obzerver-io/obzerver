@@ -1,6 +1,28 @@
 import { monitorEventLoopDelay, PerformanceObserver, performance, type IntervalHistogram, type EventLoopUtilization } from 'node:perf_hooks';
+import * as os from 'node:os';
+import * as fs from 'node:fs';
+import * as v8 from 'node:v8';
 import type { AgentHooks } from './agent-types';
 import type { MetricType } from './protocol';
+
+const readNum = (file: string): string | null => { try { return fs.readFileSync(file, 'utf8').trim(); } catch { return null; } };
+
+/** The container's CPU quota in cores (cgroup v2 cpu.max or v1 cfs quota), or null without one. */
+export function cpuLimit(): number | null {
+  const v2 = readNum('/sys/fs/cgroup/cpu.max');
+  if (v2) { const [q, p] = v2.split(/\s+/); return q === 'max' ? null : Number(q) / Number(p) || null; }
+  const q = Number(readNum('/sys/fs/cgroup/cpu/cpu.cfs_quota_us'));
+  const p = Number(readNum('/sys/fs/cgroup/cpu/cpu.cfs_period_us'));
+  return q > 0 && p > 0 ? q / p : null;
+}
+
+/** The container's memory limit in bytes, or null when there is none (or it is above the machine's memory). */
+export function memLimit(): number | null {
+  const total = os.totalmem();
+  const fromNode = typeof (process as { constrainedMemory?: () => number }).constrainedMemory === 'function' ? (process as unknown as { constrainedMemory: () => number }).constrainedMemory() : 0;
+  const raw = fromNode || Number(readNum('/sys/fs/cgroup/memory.max')) || Number(readNum('/sys/fs/cgroup/memory/memory.limit_in_bytes')) || 0;
+  return raw > 0 && raw < total ? raw : null;
+}
 
 /** Samples CPU, memory, event loop delay/utilisation and GC on an interval. */
 export class RuntimeSampler {
@@ -11,6 +33,7 @@ export class RuntimeSampler {
   private gc = { count: 0, ms: 0 };
   private readonly obs: PerformanceObserver | null;
   private readonly timer: NodeJS.Timeout;
+  private readonly limits = { cores: typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length, cpu: cpuLimit(), mem: memLimit(), heap: v8.getHeapStatistics().heap_size_limit };
 
   constructor(private readonly agent: AgentHooks, intervalMs = 15000) {
     this.hist = monitorEventLoopDelay({ resolution: 10 });
@@ -49,6 +72,13 @@ export class RuntimeSampler {
       gcMs: this.gc.ms,
       handles: typeof process.getActiveResourcesInfo === 'function' ? process.getActiveResourcesInfo().length : null,
       inflight: this.agent.inflight,
+      cpuUser: cpu.user / 1000,
+      cpuSystem: cpu.system / 1000,
+      intervalMs: elapsedUs / 1000,
+      cores: this.limits.cores,
+      cpuLimit: this.limits.cpu,
+      heapLimit: this.limits.heap,
+      memLimit: this.limits.mem,
     });
     this.hist.reset();
     this.gc = { count: 0, ms: 0 };

@@ -651,6 +651,8 @@ export function runtime(db: Db, w: Window) {
     points: [...group(inst, (r) => Math.floor(r.ts / size) * size).entries()].sort((a, b) => a[0] - b[0]).map(([t, arr]) => ({
       t,
       cpu: round(pick(arr, (x) => x.cpu)),
+      cpuUtil: round(pick(arr, (x) => cpuUtilOf(x as RtRow))),
+      memUtil: round(pick(arr, (x) => memUtilOf(x as RtRow)?.pct ?? null)),
       rss: round((pick(arr, (x) => x.rss) ?? 0) / 1048576, 1),
       heapUsed: round((pick(arr, (x) => x.heap_used) ?? 0) / 1048576, 1),
       heapTotal: round((pick(arr, (x) => x.heap_total) ?? 0) / 1048576, 1),
@@ -945,4 +947,94 @@ export function agentPrompt(db: Db, id: number | string): string | null {
   }
   lines.push('', '## Task', '1. Explain the root cause, citing the spans/logs/source above.', '2. Propose a diff that fixes it.', '3. Add or update tests that would have caught it.');
   return lines.join('\n');
+}
+
+// ------------------------------------------------------------------ profiler view
+
+interface RtRow {
+  ts: number; instance: string; cpu: number | null; rss: number | null; heap_used: number | null; heap_total: number | null; el_p50: number | null; el_p99: number | null;
+  el_max: number | null; elu: number | null; gc_count: number | null; gc_ms: number | null; handles: number | null; inflight: number | null;
+  cpu_user: number | null; cpu_system: number | null; interval_ms: number | null; cores: number | null; cpu_limit: number | null; heap_limit: number | null; mem_limit: number | null;
+}
+
+/** Share of the CPUs the process may use (container quota, else logical CPUs), %; null for SDKs older than 0.8.2. */
+const cpuUtilOf = (r: RtRow): number | null => (r.cpu == null || !r.cores ? null : r.cpu / Math.min(r.cores, r.cpu_limit || r.cores));
+/** The tighter of heap vs V8's heap limit and RSS vs the container's memory limit, %. */
+function memUtilOf(r: RtRow): { pct: number; basis: 'heap' | 'container' } | null {
+  const heap = r.heap_used != null && r.heap_limit ? (r.heap_used / r.heap_limit) * 100 : null;
+  const box = r.rss != null && r.mem_limit ? (r.rss / r.mem_limit) * 100 : null;
+  if (heap == null && box == null) return null;
+  return (box ?? -1) > (heap ?? -1) ? { pct: box!, basis: 'container' } : { pct: heap!, basis: 'heap' };
+}
+const perSec = (v: number | null, ms: number | null) => (v == null || !ms ? null : (v / ms) * 1000);
+
+/**
+ * The Profiler for one application (all its instances, or one): memory, memory utilization, CPU utilization,
+ * CPU time (user/system), event loop and GC per bucket, window averages, and the previous window's averages.
+ * Several instances: memory and CPU time are summed (the app's footprint); utilizations and the event loop
+ * take the worst instance; ELU is averaged.
+ */
+export function runtimeView(db: Db, w: Window, { service, instance }: { service: string; instance?: string | null }) {
+  const load = (from: number, to: number) => db.all<RtRow>(`SELECT ts, instance, cpu, rss, heap_used, heap_total, el_p50, el_p99, el_max, elu, gc_count, gc_ms, handles, inflight,
+      cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit FROM runtime WHERE service = ?${instance ? ' AND instance = ?' : ''} AND ts >= ? AND ts <= ? ORDER BY ts`,
+  service, ...(instance ? [instance] : []), from, to);
+  const rows = load(w.from, w.to);
+  const size = bucketFor(w.from, w.to, 90);
+  const mean = (v: Array<number | null>) => { const x = v.filter((y): y is number => y != null && Number.isFinite(y)); return x.length ? x.reduce((a, b) => a + b, 0) / x.length : null; };
+  const maxOf = (v: Array<number | null>) => { const x = v.filter((y): y is number => y != null && Number.isFinite(y)); return x.length ? Math.max(...x) : null; };
+  const sumOf = (v: Array<number | null>) => { const x = v.filter((y): y is number => y != null && Number.isFinite(y)); return x.length ? x.reduce((a, b) => a + b, 0) : null; };
+  const MB = 1048576;
+
+  function bucketPoint(arr: RtRow[]) {
+    const byInst = [...group(arr, (r) => r.instance).values()];
+    const per = byInst.map((g) => {
+      const util = g.map(memUtilOf);
+      const top = util.reduce<{ pct: number; basis: 'heap' | 'container' } | null>((a, u) => (u && (!a || u.pct > a.pct) ? u : a), null);
+      return {
+        rss: mean(g.map((r) => r.rss)), heapUsed: mean(g.map((r) => r.heap_used)), heapTotal: mean(g.map((r) => r.heap_total)),
+        memUtil: mean(util.map((u) => u?.pct ?? null)), memBasis: top?.basis ?? null,
+        cpuUtil: mean(g.map(cpuUtilOf)), cpu: mean(g.map((r) => r.cpu)),
+        user: mean(g.map((r) => perSec(r.cpu_user, r.interval_ms))), system: mean(g.map((r) => perSec(r.cpu_system, r.interval_ms))),
+        elP50: mean(g.map((r) => r.el_p50)), elP99: mean(g.map((r) => r.el_p99)), elMax: maxOf(g.map((r) => r.el_max)), elu: mean(g.map((r) => r.elu)),
+        gcMs: sumOf(g.map((r) => r.gc_ms)), gcCount: sumOf(g.map((r) => r.gc_count)),
+      };
+    });
+    const worst = per.reduce<typeof per[number] | null>((a, p) => (p.memUtil != null && (!a || (a.memUtil ?? -1) < p.memUtil) ? p : a), null);
+    return {
+      rss: sumOf(per.map((p) => p.rss)), heapUsed: sumOf(per.map((p) => p.heapUsed)), heapTotal: sumOf(per.map((p) => p.heapTotal)),
+      memUtil: maxOf(per.map((p) => p.memUtil)), memBasis: worst?.memBasis ?? null,
+      cpuUtil: maxOf(per.map((p) => p.cpuUtil)), cpu: sumOf(per.map((p) => p.cpu)),
+      cpuUser: sumOf(per.map((p) => p.user)), cpuSystem: sumOf(per.map((p) => p.system)),
+      elP50: mean(per.map((p) => p.elP50)), elP99: maxOf(per.map((p) => p.elP99)), elMax: maxOf(per.map((p) => p.elMax)), elu: mean(per.map((p) => p.elu)),
+      gcMs: sumOf(per.map((p) => p.gcMs)), gcCount: sumOf(per.map((p) => p.gcCount)), instances: per.length,
+    };
+  }
+  const buckets = [...group(rows, (r) => Math.floor(r.ts / size) * size).entries()].sort((a, b) => a[0] - b[0]).map(([t, arr]) => ({ t, ...bucketPoint(arr) }));
+  const points = buckets.map((b) => ({
+    t: b.t, rss: round(b.rss != null ? b.rss / MB : null, 1), heapUsed: round(b.heapUsed != null ? b.heapUsed / MB : null, 1), heapTotal: round(b.heapTotal != null ? b.heapTotal / MB : null, 1),
+    memUtil: round(b.memUtil, 2), memBasis: b.memBasis, cpuUtil: round(b.cpuUtil, 2), cpu: round(b.cpu, 1), cpuUser: round(b.cpuUser, 2), cpuSystem: round(b.cpuSystem, 2),
+    elP50: round(b.elP50), elP99: round(b.elP99), elMax: round(b.elMax), elu: round(b.elu, 2), gcMs: round(b.gcMs), gcCount: b.gcCount, instances: b.instances,
+  }));
+  const summarize = (list: ReturnType<typeof bucketPoint>[]) => list.length ? {
+    heapUsed: round((mean(list.map((b) => b.heapUsed)) ?? 0) / MB, 1), rss: round((mean(list.map((b) => b.rss)) ?? 0) / MB, 1),
+    memUtil: round(mean(list.map((b) => b.memUtil)), 2), cpuUtil: round(mean(list.map((b) => b.cpuUtil)), 2),
+    cpuTime: round(mean(list.map((b) => (b.cpuUser != null || b.cpuSystem != null ? (b.cpuUser ?? 0) + (b.cpuSystem ?? 0) : null))), 2),
+    elP99: round(mean(list.map((b) => b.elP99))), elu: round(mean(list.map((b) => b.elu)), 2), gcMs: round(sumOf(list.map((b) => b.gcMs))),
+  } : null;
+  // The previous window counts only when raw samples cover it.
+  const prevFrom = w.from - (w.to - w.from);
+  const oldest = db.get<{ t: number | null }>('SELECT MIN(ts) t FROM runtime WHERE service = ?', service)!.t;
+  const prevRows = oldest != null && oldest <= prevFrom + size ? load(prevFrom, w.from) : [];
+  const prev = summarize([...group(prevRows, (r) => Math.floor(r.ts / size) * size).values()].map(bucketPoint));
+
+  const latest = [...group(rows, (r) => r.instance).values()].map((g) => {
+    const r = g[g.length - 1];
+    const u = memUtilOf(r);
+    return {
+      instance: r.instance, ts: r.ts, cpu: round(r.cpu), cpuUtil: round(cpuUtilOf(r), 1), rss: round((r.rss ?? 0) / MB, 1), heapUsed: round((r.heap_used ?? 0) / MB, 1), heapTotal: round((r.heap_total ?? 0) / MB, 1),
+      memUtil: round(u?.pct ?? null, 1), memBasis: u?.basis ?? null, elP99: round(r.el_p99), elu: round(r.elu, 1), gcMs: round(r.gc_ms), handles: r.handles, inflight: r.inflight,
+      cores: r.cores, cpuLimit: r.cpu_limit, heapLimitMb: r.heap_limit ? round(r.heap_limit / MB, 0) : null, memLimitMb: r.mem_limit ? round(r.mem_limit / MB, 0) : null,
+    };
+  });
+  return { service, instance: instance || null, bucketMs: size, points, summary: summarize(buckets.map(({ t: _t, ...b }) => b as ReturnType<typeof bucketPoint>)), prev, instances: latest };
 }

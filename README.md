@@ -31,7 +31,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Services** | Own time and total time per service class method, route handler and middleware, plus share of total own time. Classes exported from `*.service.ts` / `*.repository.ts` files are picked up **automatically** (`autoInstrument`); any other class takes one `instrument(MyClass)`. |
 | **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. |
 | **Users** | Per-user failure rate, activity replay grouped into sessions, common paths, roll-up by customer (email domain). |
-| **Profiler** | CPU, RSS, heap, event-loop delay p99 and utilization, and GC per instance. Click a memory or event-loop spike to rank the operations running at that moment by deviation from their baseline. |
+| **Profiler** | Per app (all instances or one): **Memory** (heap used, heap total, RSS, with GC pauses underneath), **Memory utilization** (against the tighter of the V8 heap limit and the container's memory limit), **CPU utilization** (against the container's CPU quota or the cores), **CPU time** split into user and system, and **event loop** delay and utilization. Each card shows the change since the previous period. Click a point to rank the operations running at that moment by deviation from their baseline, or shift+click to pin it and compare. |
 | **Custom metrics** | Counters, gauges and summaries with labels. |
 | **Releases** | Each `serviceVersion` compared with the previous one. Verdict is **Regression / Changed / Clean / Not enough data**, with evidence (new error groups, routes that went quiet, latency) and **what changed in the code** (queries/methods/hosts that are new, gone, more frequent or slower). |
 | **Service map** | Applications, queues, databases and external hosts drawn from real traffic. Line weight shows volume; edges turn red above 1% and 5% errors. |
@@ -330,7 +330,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.8.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.8.2`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

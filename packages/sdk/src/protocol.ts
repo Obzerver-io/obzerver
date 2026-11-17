@@ -106,6 +106,17 @@ export interface WireRuntime {
   gcMs: number;
   handles: number | null;
   inflight: number;
+  /** CPU time spent in user code / the kernel during the sample interval, ms (0.8.2+). */
+  cpuUser?: number;
+  cpuSystem?: number;
+  /** Wall-clock length of the sample interval, ms. */
+  intervalMs?: number;
+  /** Logical CPUs the process may use, and the container's CPU quota in cores when one is set. */
+  cores?: number;
+  cpuLimit?: number | null;
+  /** V8's heap size limit, and the container's memory limit when one is set (bytes). */
+  heapLimit?: number;
+  memLimit?: number | null;
 }
 
 export type MetricType = 'counter' | 'gauge' | 'summary';

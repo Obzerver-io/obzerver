@@ -111,7 +111,7 @@ const TOOLS: Tool[] = [
     run: (db, a) => Q.queries(db, win(a)).slice(0, a.limit || 30),
   },
   {
-    name: 'get_runtime', description: 'CPU, memory, event loop delay/utilisation and GC per instance.',
+    name: 'get_runtime', description: 'CPU, memory, event loop delay/utilisation and GC per instance. cpuUtil = % of the CPUs the process may use (container quota or cores); memUtil = % of the tighter of the V8 heap limit and the container memory limit (null for SDKs before 0.8.2).',
     inputSchema: schema({ ...common }),
     run: (db, a) => Q.runtime(db, win(a)).map((i) => ({ ...i, points: i.points.slice(-30) })),
   },

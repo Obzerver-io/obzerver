@@ -2,6 +2,30 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.2
+
+**Profiler redesign**, closer to how NestJS Observe presents runtime health.
+
+### Added
+- **Sections**:
+  - **Memory**: what the heap holds, and whether it gives it back.
+  - **CPU**: how much of the machine the process takes.
+  - **Event loop**: how long callbacks wait for their turn.
+- **Memory**: heap used, heap total and RSS on one chart, with GC pauses as ticks along the bottom.
+- **Memory utilization**: the tighter of *heap used ÷ V8 heap limit* and *RSS ÷ container memory limit*. The tooltip says which one.
+- **CPU utilization**: CPU ÷ the container's CPU quota (or the logical CPUs).
+- **CPU**: CPU time split into **user** and **system** (ms per second).
+- **Every card**:
+  - The change since the previous period (relative, or in percentage points for utilizations), shown only when the previous period has samples.
+  - An **AVG** badge on utilizations.
+  - A tooltip with every value. Click a point to see what ran there; **shift+click pins a point** and the tooltip then shows the difference from it.
+- An **instance picker**. With all instances, memory and CPU time are summed (the app's footprint), and utilization and event-loop delay show the busiest instance.
+- **SDK** (`@obzerver/node`): runtime samples now carry CPU user/system time, logical CPUs, the container CPU quota and memory limit (cgroup v1/v2, or `process.constrainedMemory()`), and the V8 heap limit.
+- **API**: `GET /api/runtime/view?service=&instance=`. MCP `get_runtime` adds `cpuUtil` and `memUtil`.
+
+### Notes
+- Utilization and CPU time need `@obzerver/node` 0.8.2. Older SDKs keep working; those cards then explain what is missing instead of guessing.
+
 ## v0.8.1
 
 ### Added

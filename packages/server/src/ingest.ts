@@ -31,7 +31,8 @@ export function createIngest(db: Db, { onNewErrorGroup }: { onNewErrorGroup?: (g
     groupReopen: db.prepare("UPDATE error_groups SET status = 'open', resolved_at = NULL WHERE fingerprint = ?"),
     log: db.prepare('INSERT INTO logs(ts, service, instance, level, message, logger, trace_id, span_id, attrs) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     runtime: db.prepare(`INSERT INTO runtime(ts, service, instance, cpu, rss, heap_used, heap_total, external, el_p50, el_p99, el_max, elu,
-      gc_count, gc_ms, handles, inflight) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      gc_count, gc_ms, handles, inflight, cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     metric: db.prepare('INSERT INTO metrics(ts, service, name, type, labels, value, count, sum, min, max) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
   };
 
@@ -101,7 +102,8 @@ export function createIngest(db: Db, { onNewErrorGroup }: { onNewErrorGroup?: (g
       for (const p of list(payload.runtime)) {
         if (!p) continue;
         st.runtime.run(num(p.ts) || now, service, instance, num(p.cpu), num(p.rss), num(p.heapUsed), num(p.heapTotal), num(p.external),
-          num(p.elDelayP50), num(p.elDelayP99), num(p.elDelayMax), num(p.elu), num(p.gcCount), num(p.gcMs), num(p.handles), num(p.inflight));
+          num(p.elDelayP50), num(p.elDelayP99), num(p.elDelayMax), num(p.elu), num(p.gcCount), num(p.gcMs), num(p.handles), num(p.inflight),
+          num(p.cpuUser), num(p.cpuSystem), num(p.intervalMs), num(p.cores), num(p.cpuLimit), num(p.heapLimit), num(p.memLimit));
         counts.runtime++;
       }
 

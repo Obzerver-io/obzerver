@@ -5,62 +5,77 @@ import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, OpName } from '../components/ui';
-import { TimeChart, ChartCard, SERIES, type SeriesDef } from '../components/charts';
+import { RuntimeChart, RtCard, RtSection, Trend, AvgBadge, Legend, type RtSeries } from '../components/RuntimeChart';
 import { opLink } from './Overview';
+
+const C = {
+  heapUsed: '#f0506e', heapTotal: '#b0344d', rss: '#7c7c8a',
+  memUtil: '#3fa58a', cpuUtil: '#e5484d', user: '#e5484d', system: '#f59bb0',
+  elP99: '#f0506e', elP50: '#7c7c8a', elu: '#9085e9',
+};
+const mb = (v: number) => (v >= 1024 ? `${(v / 1024).toFixed(2)} GB` : `${v.toFixed(2)} MB`);
+const p2 = (v: number) => `${v.toFixed(2)}%`;
+const UPGRADE = 'Utilization needs @obzerver/node 0.8.2 or later, which reports the V8 heap limit, the container limits and CPU time.';
 
 export default function Profiler() {
   const win = useWin();
   const link = useLinkQS();
   const nav = useNavigate();
-  const { data, error } = useApi<any[]>(`/api/runtime${win.q()}`, [win.tick]);
-  const services = [...new Set((data || []).map((i) => i.service))];
+  const list = useApi<any[]>(`/api/runtime${win.q()}`, [win.tick]);
+  const services = [...new Set((list.data || []).map((i) => i.service as string))];
   const [svc, setSvc] = useState('');
-  const [spike, setSpike] = useState<{ ts: number; rows: any[] } | null>(null);
+  const [inst, setInst] = useState('');
   const current = svc && services.includes(svc) ? svc : win.service || services[0] || '';
-  useEffect(() => setSpike(null), [current]);
-  if (error) return <ErrorBox error={error} />;
-  if (!data) return <Spinner />;
-  const insts = data.filter((i) => i.service === current).slice(0, 8);
-  // Merge instance series into one row per timestamp: { t, "<inst>:<metric>": v }
-  const merge = (metric: string) => {
-    const m = new Map<number, any>();
-    insts.forEach((i, idx) => { for (const p of i.points) { if (!m.has(p.t)) m.set(p.t, { t: p.t }); m.get(p.t)[`i${idx}`] = p[metric]; } });
-    return [...m.values()].sort((a, b) => a.t - b.t);
-  };
-  const ser: SeriesDef[] = insts.map((i, idx) => ({ key: `i${idx}`, label: i.instance, color: SERIES[idx], type: 'line' }));
-  const onSpike = async (t: number) => {
-    const rows = await api<any[]>(`/api/runtime/spike?service=${encodeURIComponent(current)}&ts=${t}&windowMs=${Math.max(60000, win.rangeMs / 90)}`);
+  const view = useApi<any>(current ? `/api/runtime/view${win.q({ service: current, instance: inst })}` : null, [win.tick, current, inst]);
+  const [spike, setSpike] = useState<{ ts: number; rows: any[] } | null>(null);
+  useEffect(() => { setSpike(null); setInst(''); }, [current]);
+  if (list.error) return <ErrorBox error={list.error} />;
+  if (!list.data) return <Spinner />;
+  const v = view.data;
+  const pts = v?.points || [];
+  const s = v?.summary;
+  const prev = v?.prev;
+  const hasUtil = pts.some((p: any) => p.memUtil != null || p.cpuUtil != null);
+  const instNames: string[] = (list.data || []).filter((i) => i.service === current).map((i) => i.instance);
+
+  const onInspect = async (t: number) => {
+    const rows = await api<any[]>(`/api/runtime/spike?service=${encodeURIComponent(current)}${inst ? `&instance=${encodeURIComponent(inst)}` : ''}&ts=${t}&windowMs=${Math.max(60000, (v?.bucketMs || 60000) / 2)}`);
     setSpike({ ts: t, rows });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
-  const charts: { title: string; metric: string; fmt: (v: number) => string; sub?: string; spike?: boolean }[] = [
-    { title: 'CPU', metric: 'cpu', fmt: (v) => pct(v, 0) },
-    { title: 'Memory (RSS)', metric: 'rss', fmt: (v) => `${num(v)} MB`, sub: 'click a spike to see what was running', spike: true },
-    { title: 'Event loop delay p99', metric: 'elP99', fmt: (v) => ms(v), sub: 'click a spike to see what was running', spike: true },
-    { title: 'Event loop utilization', metric: 'elu', fmt: (v) => pct(v, 0) },
-    { title: 'Heap used', metric: 'heapUsed', fmt: (v) => `${num(v)} MB` },
-    { title: 'Garbage collection', metric: 'gcMs', fmt: (v) => ms(v), sub: 'pause time per bucket' },
+
+  const memory: RtSeries[] = [
+    { key: 'heapUsed', label: 'Heap Used', color: C.heapUsed, kind: 'line' },
+    { key: 'heapTotal', label: 'Heap Total', color: C.heapTotal, kind: 'line' },
+    { key: 'rss', label: 'RSS', color: C.rss, kind: 'line', faint: true },
   ];
-  const latest = insts.map((i) => ({ instance: i.instance, ...i.points[i.points.length - 1] }));
+  const cpuTime: RtSeries[] = [
+    { key: 'cpuUser', label: 'User', color: C.user, kind: 'bar' },
+    { key: 'cpuSystem', label: 'System', color: C.system, kind: 'bar' },
+  ];
+  const loop: RtSeries[] = [
+    { key: 'elP99', label: 'p99', color: C.elP99, kind: 'line' },
+    { key: 'elP50', label: 'p50', color: C.elP50, kind: 'line', faint: true },
+  ];
+  const many = !inst && instNames.length > 1;
+
   return (
-    <div className="flex flex-col gap-4">
-      <PageHeader icon={<Cpu size={18} className="text-brand" />} title="Profiler" sub="Runtime health per instance: CPU, memory, event loop and GC, sampled in-process."
-        right={services.length > 0 && <select className="select" value={current} onChange={(e) => setSvc(e.target.value)}>{services.map((s) => <option key={s}>{s}</option>)}</select>} />
-      {!insts.length ? <Card><Empty title="No runtime samples in this window">The SDK samples every 15s by default (runtimeMetricsInterval).</Empty></Card> : (<>
-        <Card title="Instances" sub="latest sample" pad={false}>
-          <DataTable rows={latest} cols={[
-            { key: 'i', label: 'Instance', render: (r: any) => <span className="inline-flex items-center gap-2"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: SERIES[latest.indexOf(r)] }} /><span className="mono">{r.instance}</span></span> },
-            { key: 'cpu', label: 'CPU', num: true, render: (r: any) => pct(r.cpu, 0) },
-            { key: 'rss', label: 'RSS', num: true, render: (r: any) => `${num(r.rss)} MB` },
-            { key: 'heap', label: 'Heap', num: true, render: (r: any) => `${num(r.heapUsed)} / ${num(r.heapTotal)} MB` },
-            { key: 'el', label: 'Loop p99', num: true, render: (r: any) => ms(r.elP99) },
-            { key: 'elu', label: 'ELU', num: true, render: (r: any) => pct(r.elu, 0) },
-            { key: 'gc', label: 'GC', num: true, render: (r: any) => ms(r.gcMs) },
-            { key: 'inf', label: 'In-flight', num: true, render: (r: any) => num(r.inflight) },
-            { key: 'h', label: 'Handles', num: true, render: (r: any) => num(r.handles) },
-          ]} />
-        </Card>
+    <div className="flex flex-col gap-5">
+      <PageHeader icon={<Cpu size={18} className="text-brand" />} title="Profiler" sub={`Runtime health, sampled in-process every 15s.${many ? ` ${instNames.length} instances: memory and CPU time are summed, utilization and event-loop delay show the busiest instance.` : ''}`}
+        right={services.length > 0 && (
+          <div className="flex items-center gap-2">
+            <select className="select" value={current} onChange={(e) => setSvc(e.target.value)} aria-label="Application">{services.map((x) => <option key={x}>{x}</option>)}</select>
+            {instNames.length > 1 && (
+              <select className="select" value={inst} onChange={(e) => setInst(e.target.value)} aria-label="Instance">
+                <option value="">All instances ({instNames.length})</option>
+                {instNames.map((x) => <option key={x} value={x}>{x}</option>)}
+              </select>
+            )}
+          </div>
+        )} />
+      {!services.length ? <Card><Empty title="No runtime samples in this window">The SDK samples every 15s by default (runtimeMetricsInterval).</Empty></Card> : view.error ? <ErrorBox error={view.error} /> : !v ? <Spinner /> : (<>
         {spike && (
-          <Card title={`Running around ${time(spike.ts, true)}`} sub="operations ranked by deviation from their own baseline" right={<button className="btn btn-ghost h-6" onClick={() => setSpike(null)}>Close</button>} pad={false}>
+          <Card title={`Running around ${time(spike.ts, true)}`} sub="operations ranked by how far they moved from their own baseline" right={<button className="btn btn-ghost h-6" onClick={() => setSpike(null)}>Close</button>} pad={false}>
             <DataTable rows={spike.rows} onRow={(r: any) => nav(link(opLink('http', current, r.name)))} empty={<Empty title="Nothing ran in that window" />} cols={[
               { key: 'n', label: 'Operation', render: (r: any) => <OpName name={r.name} /> },
               { key: 'c', label: 'Calls', num: true, render: (r: any) => num(r.calls) },
@@ -71,14 +86,60 @@ export default function Profiler() {
             ]} />
           </Card>
         )}
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
-          {charts.map((c) => (
-            <ChartCard key={c.metric} title={c.title} sub={c.sub} series={ser}>
-              <TimeChart data={merge(c.metric)} series={ser} height={170} fmt={c.fmt} zoom={!c.spike} onPointClick={c.spike ? onSpike : undefined} />
-            </ChartCard>
-          ))}
-        </div>
+
+        <RtSection title="Memory" sub="what the heap holds, and whether it gives it back">
+          <RtCard title="Memory" trend={<Trend now={s?.heapUsed} prev={prev?.heapUsed} unit="pct" />} right={<Legend series={memory} />}>
+            <RuntimeChart data={pts} series={memory} fmt={(x) => mb(x)} gcKey="gcMs" onInspect={onInspect}
+              extra={(r) => r.gcCount ? <div className="text-mute py-[2px]">GC: {r.gcCount} pauses · {ms(r.gcMs)}</div> : null} />
+          </RtCard>
+          <RtCard title="Memory utilization" trend={<Trend now={s?.memUtil} prev={prev?.memUtil} unit="pp" />} right={<AvgBadge value={s?.memUtil} color={C.memUtil} fmt={p2} />}>
+            {hasUtil ? (
+              <RuntimeChart data={pts} series={[{ key: 'memUtil', label: 'Utilization', color: C.memUtil, kind: 'area' }]} fmt={p2}
+                extra={(r) => r.memBasis && <div className="text-mute py-[2px]">{r.memBasis === 'container' ? 'RSS of the container memory limit' : 'Heap used of the V8 heap limit'}</div>} />
+            ) : <Upgrade />}
+          </RtCard>
+        </RtSection>
+
+        <RtSection title="CPU" sub="how much of the machine the process takes">
+          <RtCard title="CPU utilization" trend={<Trend now={s?.cpuUtil} prev={prev?.cpuUtil} unit="pp" />} right={<AvgBadge value={s?.cpuUtil} color={C.cpuUtil} fmt={p2} />}>
+            {hasUtil ? <RuntimeChart data={pts} series={[{ key: 'cpuUtil', label: 'Utilization', color: C.cpuUtil, kind: 'area' }]} fmt={p2} onInspect={onInspect} /> : <Upgrade />}
+          </RtCard>
+          <RtCard title="CPU" trend={<Trend now={s?.cpuTime} prev={prev?.cpuTime} unit="pct" />} right={<Legend series={cpuTime} />}>
+            {pts.some((p: any) => p.cpuUser != null)
+              ? <RuntimeChart data={pts} series={cpuTime} fmt={(x) => `${x.toFixed(2)}ms`} onInspect={onInspect}
+                extra={() => <div className="text-mute py-[2px]">CPU time per second of wall clock</div>} />
+              : <Upgrade />}
+          </RtCard>
+        </RtSection>
+
+        <RtSection title="Event loop" sub="how long callbacks wait for their turn">
+          <RtCard title="Event loop delay" trend={<Trend now={s?.elP99} prev={prev?.elP99} unit="pct" />} right={<Legend series={loop} />}>
+            <RuntimeChart data={pts} series={loop} fmt={(x) => ms(x)} onInspect={onInspect} />
+          </RtCard>
+          <RtCard title="Event loop utilization" trend={<Trend now={s?.elu} prev={prev?.elu} unit="pp" />} right={<AvgBadge value={s?.elu} color={C.elu} fmt={p2} />}>
+            <RuntimeChart data={pts} series={[{ key: 'elu', label: 'Utilization', color: C.elu, kind: 'area' }]} fmt={p2} />
+          </RtCard>
+        </RtSection>
+
+        <Card title="Instances" sub="latest sample and limits" pad={false}>
+          <DataTable rows={v.instances} onRow={(r: any) => setInst(r.instance === inst ? '' : r.instance)} cols={[
+            { key: 'i', label: 'Instance', render: (r: any) => <span className="mono" style={{ color: r.instance === inst ? '#ff9cc0' : undefined }}>{r.instance}</span> },
+            { key: 'cu', label: 'CPU util', num: true, render: (r: any) => (r.cpuUtil != null ? pct(r.cpuUtil, 1) : '—') },
+            { key: 'cl', label: 'CPUs', num: true, render: (r: any) => <span className="text-ink2">{r.cpuLimit ? `${num(r.cpuLimit)} (quota)` : r.cores ?? '—'}</span> },
+            { key: 'rss', label: 'RSS', num: true, render: (r: any) => mb(r.rss) },
+            { key: 'heap', label: 'Heap used / total', num: true, render: (r: any) => `${num(r.heapUsed)} / ${num(r.heapTotal)} MB` },
+            { key: 'mu', label: 'Mem util', num: true, render: (r: any) => (r.memUtil != null ? <span title={r.memBasis === 'container' ? 'RSS of the container limit' : 'Heap of the V8 limit'}>{pct(r.memUtil, 1)}</span> : '—') },
+            { key: 'lim', label: 'Limits', num: true, render: (r: any) => <span className="text-ink2">{[r.heapLimitMb && `heap ${mb(r.heapLimitMb)}`, r.memLimitMb && `container ${mb(r.memLimitMb)}`].filter(Boolean).join(' · ') || '—'}</span> },
+            { key: 'el', label: 'Loop p99', num: true, render: (r: any) => ms(r.elP99) },
+            { key: 'inf', label: 'In-flight', num: true, render: (r: any) => num(r.inflight) },
+            { key: 'h', label: 'Handles', num: true, render: (r: any) => num(r.handles) },
+          ]} />
+        </Card>
       </>)}
     </div>
   );
+}
+
+function Upgrade() {
+  return <div className="h-[220px] flex items-center justify-center text-center text-mute text-[12px] px-8">{UPGRADE}</div>;
 }

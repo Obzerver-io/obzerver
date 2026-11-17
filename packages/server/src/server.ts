@@ -280,6 +280,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/users', async (req) => Q.users(db, w(req.query), { groupBy: req.query.groupBy }));
   app.get<WQ & IdParam>('/api/users/:id', async (req) => Q.user(db, w(req.query), req.params.id));
   app.get<WQ>('/api/runtime', async (req) => Q.runtime(db, w(req.query)));
+  app.get<WQ>('/api/runtime/view', async (req, reply) => req.query.service ? Q.runtimeView(db, w(req.query), { service: req.query.service, instance: req.query.instance || null }) : reply.code(400).send({ error: 'service required' }));
   app.get<WQ>('/api/runtime/spike', async (req) => Q.runtimeSpike(db, { service: req.query.service || '', instance: req.query.instance, ts: Number(req.query.ts), windowMs: Number(req.query.windowMs) || 60000 }));
   app.get<WQ>('/api/metrics', async (req) => Q.metricsList(db, w(req.query)));
   app.get<WQ & { Params: { name: string } }>('/api/metrics/:name', async (req) => Q.metricSeries(db, w(req.query), req.params.name));
