@@ -220,3 +220,19 @@ export function Field({ label, children, hint }: { label: string; children: Reac
     </label>
   );
 }
+
+/** Instant styled tooltip (fixed-positioned, so tables with overflow don't clip it). */
+export function HoverTip({ tip, children, className = '' }: { tip: ReactNode; children: ReactNode; className?: string }) {
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  return (
+    <span className={`cursor-help underline decoration-dotted decoration-[#55556a] underline-offset-4 ${className}`}
+      onMouseEnter={(e) => { const r = e.currentTarget.getBoundingClientRect(); setPos({ x: r.left + r.width / 2, y: r.top }); }}
+      onMouseLeave={() => setPos(null)}>
+      {children}
+      {pos && (
+        <span role="tooltip" className="mono fixed z-[100] -translate-x-1/2 -translate-y-full rounded-md border border-[#2c2c36] px-2.5 py-1.5 text-[11.5px] text-ink whitespace-nowrap shadow-2xl pointer-events-none"
+          style={{ left: pos.x, top: pos.y - 6, background: 'rgba(17,17,22,.97)' }}>{tip}</span>
+      )}
+    </span>
+  );
+}

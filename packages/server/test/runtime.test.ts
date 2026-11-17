@@ -60,3 +60,32 @@ test('the Profiler measures utilization against the tighter limit and sums an ap
   assert.equal(old.prev, null, 'nothing before this window: no comparison');
   await srv.app.close();
 });
+
+test('a release whose heap keeps climbing is a regression, with the runtime compared across the boundary', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0 });
+  const now = Date.now();
+  let seq = 0;
+  const send = (version: string, from: number, hours: number, heap: (h: number) => number, cpu: number) => {
+    const n = Math.round(hours * 60);
+    const traces = Array.from({ length: n }, (_, i) => ({
+      traceId: (++seq).toString(16).padStart(32, '0'), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http', name: 'GET /items', method: 'GET', route: '/items', path: '/items',
+      status: 200, ts: from + i * 60000, duration: 20, userId: null, failed: false, errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: false,
+    }));
+    const runtime = Array.from({ length: n }, (_, i) => ({
+      ts: from + i * 60000, cpu, rss: (200 + heap(i / 60)) * MB, heapUsed: heap(i / 60) * MB, heapTotal: 300 * MB, external: 0, elDelayP50: 10, elDelayP99: 15, elDelayMax: 20, elu: 10,
+      gcCount: 1, gcMs: 1, handles: 5, inflight: 0, cpuUser: 1, cpuSystem: 1, intervalMs: 60000, cores: 4, cpuLimit: null, heapLimit: 2000 * MB, memLimit: null,
+    }));
+    return srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: { sdk: { name: '@obzerver/node', version: '0.8.6' }, service: { id: 'api', version, instance: 'h:1' }, traces, runtime } });
+  };
+  await send('1.0.0', now - 6 * 3600e3, 3, () => 100 + Math.random(), 20);
+  await send('1.1.0', now - 3 * 3600e3, 2.9, (h) => 100 + 25 * h, 20); // +25 MB per hour
+
+  const v = (await srv.app.inject({ method: 'GET', url: '/api/releases/api/1.1.0' })).json();
+  assert.equal(v.verdict, 'regression');
+  assert.match(v.summary, /Memory leak: Heap grows 2\d(\.\d)? MB\/hour per instance since 1\.1\.0 \(1\.0\.0: /);
+  assert.ok(v.evidence.some((e: Json) => e.type === 'memory_leak'));
+  assert.ok(Math.abs(v.runtime.heapGrowth - 25) < 1);
+  assert.ok(Math.abs(v.previousRuntime.heapGrowth) < 1);
+  assert.equal(v.runtime.cpuUtil, 5, '20% of one core with 4 cores');
+  await srv.app.close();
+});

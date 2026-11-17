@@ -2,6 +2,16 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.6
+
+### Added
+- **Releases compare runtime**:
+  - Each release now also shows, per instance and against the previous release: heap used, **heap growth (MB/hour)**, RSS, CPU utilization and event-loop p99.
+  - Heap that keeps climbing after a release (at least 5 MB/hour, more than 3× the previous release, over at least an hour) is reported as a **memory leak**. The release becomes a **Regression**, even when errors did not rise.
+  - Memory, CPU and event-loop shifts are listed as evidence.
+  - MCP `get_release_verdict` and Ask Obzeri get the same.
+- **Exact deploy time**: hovering a release's "Deployed" time (and "Served from") shows the full date and time with seconds and time zone.
+
 ## v0.8.5
 
 ### Added

@@ -60,8 +60,17 @@ export interface VersionStats {
   requests: number; s5xx: number; errorRate: number | null; p95: number | null; avg: number | null; first: number | null; last: number | null; rpm: number | null;
 }
 
+/** Runtime while a version was serving, per instance: memory level and growth, CPU and event loop. */
+export interface RuntimeStats {
+  samples: number; hours: number; heapUsed: number | null; rss: number | null;
+  /** Least-squares slope of heap used over time, MB per hour, averaged across instances. */
+  heapGrowth: number | null; rssGrowth: number | null;
+  cpuUtil: number | null; cpu: number | null; elP99: number | null;
+}
+
 export interface ReleaseVerdict {
   service: string; version: string; previous: string | null; verdict: Verdict; summary: string; stats: VersionStats; previousStats?: VersionStats;
+  runtime?: RuntimeStats | null; previousRuntime?: RuntimeStats | null;
   newErrors: Row[]; evidence: { type: string; text: string }[]; changes: ReleaseChange[]; z?: number | null;
 }
 
@@ -734,6 +743,33 @@ function versionStats(db: Db, service: string, version: string | null): VersionS
   };
 }
 
+/** Runtime samples of a service while a version was serving (its first to last request). */
+function runtimeStats(db: Db, service: string, from: number | null, to: number | null): RuntimeStats | null {
+  if (from == null || to == null) return null;
+  const rows = db.all<RtRow & { instance: string }>(`SELECT ts, instance, cpu, rss, heap_used, heap_total, el_p50, el_p99, el_max, elu, gc_count, gc_ms, handles, inflight,
+    cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit FROM runtime WHERE service = ? AND ts >= ? AND ts <= ? ORDER BY ts`, service, from, to);
+  if (rows.length < 4) return null;
+  const MB = 1048576;
+  const mean = (v: Array<number | null>) => { const x = v.filter((y): y is number => y != null && Number.isFinite(y)); return x.length ? x.reduce((a, b) => a + b, 0) / x.length : null; };
+  const slope = (pts: Array<[number, number]>): number | null => {
+    if (pts.length < 10 || pts[pts.length - 1][0] - pts[0][0] < 30 * 60000) return null;
+    const mx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+    const my = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    let num = 0, den = 0;
+    for (const [x, y] of pts) { num += (x - mx) * (y - my); den += (x - mx) ** 2; }
+    return den ? (num / den) * 3600e3 / MB : null; // bytes/ms → MB/hour
+  };
+  const insts = [...group(rows, (r) => r.instance).values()];
+  const growth = (col: 'heap_used' | 'rss') => mean(insts.map((g) => slope(g.filter((r) => r[col] != null).map((r) => [r.ts, r[col] as number]))));
+  const level = (col: 'heap_used' | 'rss') => { const v = mean(insts.map((g) => mean(g.map((r) => r[col])))); return v == null ? null : round(v / MB, 1); };
+  return {
+    samples: rows.length, hours: round((to - from) / 3600e3, 1)!,
+    heapUsed: level('heap_used'), rss: level('rss'),
+    heapGrowth: round(growth('heap_used'), 2), rssGrowth: round(growth('rss'), 2),
+    cpuUtil: round(mean(rows.map(cpuUtilOf)), 1), cpu: round(mean(rows.map((r) => r.cpu)), 1), elP99: round(mean(rows.map((r) => r.el_p99))),
+  };
+}
+
 function spanProfile(db: Db, service: string, version: string) {
   const traceCount = db.get<{ n: number }>('SELECT COUNT(*) n FROM traces WHERE service = ? AND version IS ? AND sampled = 1', service, version)!.n || 1;
   const rows = db.all<{ kind: string; name: string; statement: string | null; host: string | null; calls: number; self: number }>(
@@ -807,16 +843,38 @@ function computeVerdict(db: Db, service: string, version: string): ReleaseVerdic
   }
   if (changes.some((c) => c.type === 'outbound' && c.change === 'new')) evidence.push({ type: 'outbound', text: 'New outbound hosts called' });
 
+  // Runtime across the boundary: a steady heap climb is a leak; memory, CPU and event-loop shifts are changes.
+  const rtA = runtimeStats(db, service, prev.first, prev.last);
+  const rtB = runtimeStats(db, service, cur.first, cur.last);
+  let leak: string | null = null;
+  if (rtA && rtB) {
+    const g = rtB.heapGrowth ?? 0;
+    const gPrev = rtA.heapGrowth ?? 0;
+    if (rtB.hours >= 1 && g >= 5 && g > 3 * Math.max(gPrev, 1)) {
+      leak = `Heap grows ${round(g, 1)} MB/hour per instance since ${version} (${prevV}: ${round(gPrev, 1)} MB/hour)`;
+      evidence.push({ type: 'memory_leak', text: leak });
+    } else if (rtA.heapUsed && rtB.heapUsed && rtB.heapUsed > rtA.heapUsed * 1.3 && rtB.heapUsed - rtA.heapUsed > 20) {
+      evidence.push({ type: 'memory', text: `Heap used per instance rose from ${rtA.heapUsed} MB to ${rtB.heapUsed} MB` });
+    }
+    const [ca, cb] = rtA.cpuUtil != null && rtB.cpuUtil != null ? [rtA.cpuUtil, rtB.cpuUtil] : [rtA.cpu, rtB.cpu];
+    if (ca != null && cb != null && cb > ca * 1.3 && cb - ca > 5) evidence.push({ type: 'cpu', text: `CPU ${rtA.cpuUtil != null ? 'utilization' : 'usage'} rose from ${ca}% to ${cb}%` });
+    if (rtA.elP99 && rtB.elP99 && rtB.elP99 > rtA.elP99 * 1.5 && rtB.elP99 - rtA.elP99 > 10) evidence.push({ type: 'event_loop', text: `Event-loop delay p99 rose from ${rtA.elP99}ms to ${rtB.elP99}ms` });
+  }
+
   let verdict: Verdict = 'clean';
   let summary = `5xx rate ${prev.errorRate}% → ${cur.errorRate}%, p95 ${prev.p95}ms → ${cur.p95}ms; no new error groups or behaviour changes beyond noise.`;
   if (z > 2.5 && (cur.errorRate ?? 0) - (prev.errorRate ?? 0) > 0.3) {
     verdict = 'regression';
     summary = `5xx errors rose across the release boundary: ${prev.errorRate}% (${prev.s5xx}/${prev.requests}) → ${cur.errorRate}% (${cur.s5xx}/${cur.requests}), z=${round(z, 1)}.`;
+    if (leak) summary += ` ${leak}.`;
+  } else if (leak) {
+    verdict = 'regression';
+    summary = `Memory leak: ${leak}. 5xx rate ${prev.errorRate}% → ${cur.errorRate}%.`;
   } else if (evidence.length || changes.some((c) => c.change === 'new' || c.change === 'more_frequent' || c.change === 'slower')) {
     verdict = 'changed';
     summary = `No rise in 5xx (${prev.errorRate}% → ${cur.errorRate}%), but behaviour changed: ${evidence.map((e) => e.text).join('; ') || 'calls in the code path moved beyond noise'}.`;
   }
-  return { ...base, previousStats: stripRoutes(prev), verdict, summary, evidence, changes: changes.slice(0, 40), z: round(z) };
+  return { ...base, previousStats: stripRoutes(prev), runtime: rtB, previousRuntime: rtA, verdict, summary, evidence, changes: changes.slice(0, 40), z: round(z) };
 }
 
 export function releases(db: Db, w: Window) {

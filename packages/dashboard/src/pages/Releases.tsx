@@ -5,7 +5,7 @@ import { Rocket, Database, Globe, Box } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, time, ago } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag } from '../components/ui';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, HoverTip } from '../components/ui';
 
 const VERDICT: Record<string, { kind: 'crit' | 'warn' | 'good' | 'neutral'; label: string }> = {
   regression: { kind: 'crit', label: 'Regression' },
@@ -14,6 +14,9 @@ const VERDICT: Record<string, { kind: 'crit' | 'warn' | 'good' | 'neutral'; labe
   not_enough_data: { kind: 'neutral', label: 'Not enough data' },
   baseline: { kind: 'neutral', label: 'Baseline' },
 };
+
+/** Exact time with seconds and the time zone, for tooltips. */
+const exact = (t: number | null) => (t ? new Date(t).toLocaleString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZoneName: 'short' }) : '');
 
 export default function Releases() {
   const win = useWin();
@@ -26,7 +29,7 @@ export default function Releases() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Rocket size={18} className="text-brand" />} title="Releases"
-        sub={<>Each <span className="mono">serviceVersion</span> compared with the one before it: 5xx rate, latency, new error groups, and what changed in the code path.</>} />
+        sub={<>Each <span className="mono">serviceVersion</span> compared with the one before it: 5xx rate, latency, new error groups, memory and CPU, and what changed in the code path.</>} />
       {data.length === 0 ? <Card><Empty title="No releases yet">Set serviceVersion (or OBZERVER_VERSION / GIT_SHA) so every request is tagged with the release that served it.</Empty></Card> : (
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(380px,40%)_1fr] gap-3 items-start">
           <Card pad={false}>
@@ -34,7 +37,7 @@ export default function Releases() {
               cols={[
                 { key: 'v', label: 'Release', render: (r: any) => <div className={sel && sel.service === r.service && sel.version === r.version ? 'text-brand2' : ''}><div className="mono font-medium">{r.version}</div><div className="text-mute text-[11px]">{r.service}</div></div> },
                 { key: 'verdict', label: 'Verdict', render: (r: any) => <StateTag kind={VERDICT[r.verdict]?.kind || 'neutral'}>{VERDICT[r.verdict]?.label || r.verdict}</StateTag> },
-                { key: 'f', label: 'Deployed', num: true, render: (r: any) => <span className="text-ink2">{ago(r.first)}</span> },
+                { key: 'f', label: 'Deployed', num: true, render: (r: any) => <HoverTip tip={exact(r.first)} className="text-ink2">{ago(r.first)}</HoverTip> },
                 { key: 'n', label: 'Requests', num: true, render: (r: any) => num(r.requests) },
               ]} />
           </Card>
@@ -68,7 +71,22 @@ function ReleaseDetail({ service, version }: { service: string; version: string 
               <tr><td className="text-mute">5xx rate</td><td className="num">{pct(a.errorRate)}</td><td className="num" style={{ color: b.errorRate > a.errorRate * 1.5 && b.errorRate > 0.3 ? '#ff8a8a' : undefined }}>{pct(b.errorRate)}</td></tr>
               <tr><td className="text-mute">p95</td><td className="num">{ms(a.p95)}</td><td className="num" style={{ color: b.p95 > a.p95 * 1.3 ? '#ffb38a' : undefined }}>{ms(b.p95)}</td></tr>
               <tr><td className="text-mute">Average</td><td className="num">{ms(a.avg)}</td><td className="num">{ms(b.avg)}</td></tr>
-              <tr><td className="text-mute">Served</td><td className="num text-[11.5px]">{time(a.first, true)}</td><td className="num text-[11.5px]">{time(b.first, true)}</td></tr>
+              <tr><td className="text-mute">Served from</td><td className="num text-[11.5px]"><HoverTip tip={exact(a.first)}>{time(a.first, true)}</HoverTip></td><td className="num text-[11.5px]"><HoverTip tip={exact(b.first)}>{time(b.first, true)}</HoverTip></td></tr>
+              {(data.runtime || data.previousRuntime) && (() => {
+                const ra = data.previousRuntime || {};
+                const rb = data.runtime || {};
+                const worse = (x: number | null, y: number | null, rel: number, abs: number) => x != null && y != null && y > x * rel && y - x > abs;
+                const mbh = (v: number | null) => (v == null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(1)} MB/h`);
+                const leak = data.evidence?.some((e: any) => e.type === 'memory_leak');
+                return (<>
+                  <tr><td colSpan={3} className="!pt-4 text-[10.5px] uppercase tracking-[.08em] text-mute">Runtime, per instance</td></tr>
+                  <tr><td className="text-mute">Heap used</td><td className="num">{ra.heapUsed != null ? `${num(ra.heapUsed)} MB` : '—'}</td><td className="num" style={{ color: worse(ra.heapUsed, rb.heapUsed, 1.3, 20) ? '#ffb38a' : undefined }}>{rb.heapUsed != null ? `${num(rb.heapUsed)} MB` : '—'}</td></tr>
+                  <tr><td className="text-mute" title="Least-squares slope of heap used over the time each version served">Heap growth</td><td className="num">{mbh(ra.heapGrowth)}</td><td className="num" style={{ color: leak ? '#ff8a8a' : undefined }}>{mbh(rb.heapGrowth)}</td></tr>
+                  <tr><td className="text-mute">RSS</td><td className="num">{ra.rss != null ? `${num(ra.rss)} MB` : '—'}</td><td className="num">{rb.rss != null ? `${num(rb.rss)} MB` : '—'}</td></tr>
+                  <tr><td className="text-mute">{rb.cpuUtil != null ? 'CPU utilization' : 'CPU'}</td><td className="num">{pct(ra.cpuUtil ?? ra.cpu)}</td><td className="num" style={{ color: worse(ra.cpuUtil ?? ra.cpu, rb.cpuUtil ?? rb.cpu, 1.3, 5) ? '#ffb38a' : undefined }}>{pct(rb.cpuUtil ?? rb.cpu)}</td></tr>
+                  <tr><td className="text-mute">Event loop p99</td><td className="num">{ms(ra.elP99)}</td><td className="num" style={{ color: worse(ra.elP99, rb.elP99, 1.5, 10) ? '#ffb38a' : undefined }}>{ms(rb.elP99)}</td></tr>
+                </>);
+              })()}
             </tbody>
           </table>
         )}

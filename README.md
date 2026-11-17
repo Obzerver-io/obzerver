@@ -33,7 +33,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Users** | Per-user failure rate, activity replay grouped into sessions, common paths, roll-up by customer (email domain). |
 | **Profiler** | Per app (all instances or one): **Memory** (heap used, heap total, RSS, with GC pauses underneath), **Memory utilization** (against the tighter of the V8 heap limit and the container's memory limit), **CPU utilization** (against the container's CPU quota or the cores), **CPU time** split into user and system, and **event loop** delay and utilization. Release deploys are marked on every chart. Each card shows the change since the previous period. Click a point to rank the operations running at that moment by deviation from their baseline, or shift+click to pin it and compare. |
 | **Custom metrics** | Counters, gauges and summaries with labels. |
-| **Releases** | Each `serviceVersion` compared with the previous one. Verdict is **Regression / Changed / Clean / Not enough data**, with evidence (new error groups, routes that went quiet, latency) and **what changed in the code** (queries/methods/hosts that are new, gone, more frequent or slower). |
+| **Releases** | Each `serviceVersion` compared with the previous one. Verdict is **Regression / Changed / Clean / Not enough data**, with evidence (new error groups, routes that went quiet, latency, **memory leaks**: heap growing MB/hour since the release, memory, CPU and event-loop shifts) and **what changed in the code** (queries/methods/hosts that are new, gone, more frequent or slower). |
 | **Service map** | Applications, queues, databases and external hosts drawn from real traffic. Line weight shows volume; edges turn red above 1% and 5% errors. |
 | **Alerts** | Request error rate, p95/avg latency, throughput, job failure rate and queue wait, telemetry/job silence, log patterns, new error groups, event loop, memory, CPU and custom metrics. Each rule uses a fixed threshold **or anomaly detection**. Notifications go to in-app, Slack, a webhook or **email (SMTP)**, with mute schedules, an option to auto-open issues, and a history with per-channel delivery. Starter rules are created on first run. |
 | **SLOs** | Availability or latency objectives per app, route or job over a 1–90 day window: SLI, **error budget remaining**, budget burn-down, and **multiwindow burn-rate alerts** (fast 14.4× over 1h & 5m, slow 6× over 6h & 30m) created for you. |
@@ -330,7 +330,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.8.5`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.8.6`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
