@@ -56,6 +56,8 @@ export default function Profiler() {
     if (!auto) document.getElementById('what-ran')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   const onInspect = (t: number) => { void inspect(t); };
+  // Releases of this app that first reported inside the window, marked on every chart.
+  const releases = (win.meta?.versions || []).filter((r) => r.service === current && r.first >= win.from && r.first <= win.to).map((r) => ({ t: r.first, version: r.version }));
 
   // One colour per instance, the same in the table and in the charts that compare instances.
   const byInst: any[] = v?.byInstance || [];
@@ -131,12 +133,12 @@ export default function Profiler() {
 
         <RtSection title="Memory" sub="heap and resident size over time, with garbage collection">
           <RtCard title="Memory" trend={<Trend now={s?.heapUsed} prev={prev?.heapUsed} unit="pct" />} right={<Legend series={[...memory, { key: 'gc', label: 'GC pauses', color: '#8a8a98', kind: 'bar' }]} />}>
-            <RuntimeChart data={pts} series={memory} fmt={(x) => mb(x)} yFmt={mbAxis} gcKey="gcMs" onInspect={onInspect}
+            <RuntimeChart releases={releases} data={pts} series={memory} fmt={(x) => mb(x)} yFmt={mbAxis} gcKey="gcMs" onInspect={onInspect}
               extra={(r) => r.gcCount ? <div className="text-mute py-[2px]">GC: {r.gcCount} pauses · {ms(r.gcMs)}</div> : null} />
           </RtCard>
           <RtCard title="Memory utilization" trend={<Trend now={s?.memUtil} prev={prev?.memUtil} unit="pp" />} right={<>{compare && <Legend series={instSeries} />}<AvgBadge value={s?.memUtil} color={C.memUtil} fmt={p2} /></>}>
             {hasUtil ? (
-              <RuntimeChart data={compare ? perInst('memUtil') : pts} series={compare ? instSeries : [{ key: 'memUtil', label: 'Utilization', color: C.memUtil, kind: 'area' }]} fmt={p2} yFmt={pAxis}
+              <RuntimeChart releases={releases} data={compare ? perInst('memUtil') : pts} series={compare ? instSeries : [{ key: 'memUtil', label: 'Utilization', color: C.memUtil, kind: 'area' }]} fmt={p2} yFmt={pAxis}
                 extra={(r) => r.memBasis && <div className="text-mute py-[2px]">{r.memBasis === 'container' ? 'RSS of the container memory limit' : 'Heap used of the V8 heap limit'}</div>} />
             ) : <Upgrade />}
           </RtCard>
@@ -144,11 +146,11 @@ export default function Profiler() {
 
         <RtSection title="CPU" sub="share of the available CPU, and where the time goes">
           <RtCard title="CPU utilization" trend={<Trend now={s?.cpuUtil} prev={prev?.cpuUtil} unit="pp" />} right={<>{compare && <Legend series={instSeries} />}<AvgBadge value={s?.cpuUtil} color={C.cpuUtil} fmt={p2} /></>}>
-            {hasUtil ? <RuntimeChart data={compare ? perInst('cpuUtil') : pts} series={compare ? instSeries : [{ key: 'cpuUtil', label: 'Utilization', color: C.cpuUtil, kind: 'area' }]} fmt={p2} yFmt={pAxis} onInspect={onInspect} /> : <Upgrade />}
+            {hasUtil ? <RuntimeChart releases={releases} data={compare ? perInst('cpuUtil') : pts} series={compare ? instSeries : [{ key: 'cpuUtil', label: 'Utilization', color: C.cpuUtil, kind: 'area' }]} fmt={p2} yFmt={pAxis} onInspect={onInspect} /> : <Upgrade />}
           </RtCard>
           <RtCard title="CPU" trend={<Trend now={s?.cpuTime} prev={prev?.cpuTime} unit="pct" />} right={<Legend series={cpuTime} />}>
             {pts.some((p: any) => p.cpuUser != null)
-              ? <RuntimeChart data={pts} series={cpuTime} fmt={(x) => `${x.toFixed(2)}ms`} yFmt={(x) => `${Math.round(x)}ms`} onInspect={onInspect}
+              ? <RuntimeChart releases={releases} data={pts} series={cpuTime} fmt={(x) => `${x.toFixed(2)}ms`} yFmt={(x) => `${Math.round(x)}ms`} onInspect={onInspect}
                 extra={() => <div className="text-mute py-[2px]">CPU time per second of wall clock</div>} />
               : <Upgrade />}
           </RtCard>
@@ -156,10 +158,10 @@ export default function Profiler() {
 
         <RtSection title="Event loop" sub="queueing delay and how busy the loop is">
           <RtCard title={compare ? 'Event loop delay p99' : 'Event loop delay'} trend={<Trend now={s?.elP99} prev={prev?.elP99} unit="pct" />} right={<Legend series={compare ? instSeries : loop} />}>
-            <RuntimeChart data={compare ? perInst('elP99') : pts} series={compare ? instSeries : loop} fmt={(x) => ms(x)} yFmt={(x) => `${Math.round(x)}ms`} onInspect={onInspect} />
+            <RuntimeChart releases={releases} data={compare ? perInst('elP99') : pts} series={compare ? instSeries : loop} fmt={(x) => ms(x)} yFmt={(x) => `${Math.round(x)}ms`} onInspect={onInspect} />
           </RtCard>
           <RtCard title="Event loop utilization" trend={<Trend now={s?.elu} prev={prev?.elu} unit="pp" />} right={<>{compare && <Legend series={instSeries} />}<AvgBadge value={s?.elu} color={C.elu} fmt={p2} /></>}>
-            <RuntimeChart data={compare ? perInst('elu') : pts} series={compare ? instSeries : [{ key: 'elu', label: 'Utilization', color: C.elu, kind: 'area' }]} fmt={p2} yFmt={pAxis} />
+            <RuntimeChart releases={releases} data={compare ? perInst('elu') : pts} series={compare ? instSeries : [{ key: 'elu', label: 'Utilization', color: C.elu, kind: 'area' }]} fmt={p2} yFmt={pAxis} />
           </RtCard>
         </RtSection>
 

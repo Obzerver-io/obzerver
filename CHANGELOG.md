@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.5
+
+### Added
+- **Releases on the Profiler**:
+  - Every chart marks when a release of the app first reported: a dashed line labelled with the version.
+  - Hovering that point says "Release 1.5.0 deployed HH:mm".
+  - A leak or CPU jump that starts at a deploy is visible at a glance.
+
+### Fixed
+- The last time label on Profiler charts was cut off on day-long windows.
+
 ## v0.8.4
 
 ### Changed

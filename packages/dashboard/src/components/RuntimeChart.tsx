@@ -111,8 +111,10 @@ function TipBox({ active, payload, label, series, fmt, pinned, hint, extra }: an
  * with every value. Click a point to see what ran there (when `onInspect` is given); shift+click pins a
  * point and the tooltip then shows the difference from it. `gcKey` draws GC pauses as ticks along the bottom.
  */
-export function RuntimeChart({ data, series, fmt, yFmt, height = 240, yMax, onInspect, gcKey, extra }: {
+export function RuntimeChart({ data, series, fmt, yFmt, height = 240, yMax, onInspect, gcKey, extra, releases = [] }: {
   data: any[]; series: RtSeries[]; fmt: (v: number, key?: string) => string; yFmt?: (v: number) => string; height?: number; yMax?: number;
+  /** Releases to mark: a dashed line with the version where each one first reported. */
+  releases?: { t: number; version: string }[];
   onInspect?: (t: number) => void; gcKey?: string; extra?: (row: any) => ReactNode;
 }) {
   const shift = useRef(false);
@@ -121,12 +123,17 @@ export function RuntimeChart({ data, series, fmt, yFmt, height = 240, yMax, onIn
   const gcMax = gcKey ? Math.max(1, ...data.map((d) => d[gcKey] || 0)) : 1;
   const hasBars = series.some((s) => s.kind === 'bar');
   const span = data.length > 1 ? data[data.length - 1].t - data[0].t : 3600e3;
+  // Snap each release to the bucket it falls in (bar charts use a category axis, which needs an exact bucket).
+  const step = data.length > 1 ? data[1].t - data[0].t : span;
+  const marks = releases.filter((r) => r.t >= data[0].t && r.t <= data[data.length - 1].t + step)
+    .map((r) => ({ ...r, at: data.reduce((best, d) => (d.t <= r.t && d.t > best ? d.t : best), data[0].t) }));
+  const releaseAt = (t: number) => marks.filter((m) => m.at === t);
   const hint = onInspect ? 'Click to see what ran here · shift+click to pin and compare' : 'Shift+click to pin and compare';
   return (
     <div className="relative select-none" onMouseDownCapture={(e) => { shift.current = e.shiftKey; }}>
       <div style={{ height }}>
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={data} margin={{ top: 8, right: 30, bottom: 0, left: 0 }} barGap={2} barCategoryGap="30%"
+          <ComposedChart data={data} margin={{ top: 8, right: 44, bottom: 0, left: 0 }} barGap={2} barCategoryGap="30%"
             onClick={(e: any) => {
               if (!e || e.activeLabel == null) return;
               const row = data.find((d) => d.t === e.activeLabel);
@@ -149,13 +156,20 @@ export function RuntimeChart({ data, series, fmt, yFmt, height = 240, yMax, onIn
             <YAxis yAxisId="v" width={64} tickLine={false} axisLine={false} tickCount={5} tick={{ fill: '#6f6f7d', fontSize: 10.5, fontFamily: 'var(--font-mono)' }}
               tickFormatter={(v: number) => (yFmt ?? fmt)(v)} domain={[0, yMax ?? 'auto']} allowDecimals />
             {gcKey && <YAxis yAxisId="gc" hide domain={[0, gcMax * 6]} />}
-            <Tooltip content={<TipBox series={series} fmt={fmt} pinned={pinned} hint={hint} extra={extra} />} cursor={{ stroke: '#ffffff', strokeOpacity: 0.18, strokeDasharray: '3 3' }} isAnimationActive={false} />
+            <Tooltip content={<TipBox series={series} fmt={fmt} pinned={pinned} hint={hint} extra={(row: any) => (<>
+              {releaseAt(row.t).map((m) => <div key={m.version} className="py-[2px]" style={{ color: '#ff6b9d' }}>Release {m.version} deployed {new Date(m.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</div>)}
+              {extra?.(row)}
+            </>)} />} cursor={{ stroke: '#ffffff', strokeOpacity: 0.18, strokeDasharray: '3 3' }} isAnimationActive={false} />
             {gcKey && <Bar yAxisId="gc" dataKey={gcKey} fill="#8a8a98" fillOpacity={0.55} barSize={1.5} isAnimationActive={false} />}
             {series.map((s) => s.kind === 'bar'
               ? <Bar key={s.key} yAxisId="v" dataKey={s.key} fill={`url(#g-${s.key})`} barSize={3} radius={[2, 2, 0, 0]} isAnimationActive={false} />
               : s.kind === 'area'
                 ? <Area key={s.key} yAxisId="v" type="monotone" dataKey={s.key} stroke={s.color} strokeWidth={1.6} fill={`url(#g-${s.key})`} dot={false} activeDot={{ r: 4, fill: s.color, stroke: '#121217', strokeWidth: 2 }} isAnimationActive={false} connectNulls />
                 : <Line key={s.key} yAxisId="v" type="monotone" dataKey={s.key} stroke={s.color} strokeOpacity={s.faint ? 0.55 : 1} strokeWidth={s.faint ? 1.3 : 1.6} dot={false} activeDot={{ r: 4, fill: s.color, stroke: '#121217', strokeWidth: 2 }} isAnimationActive={false} connectNulls />)}
+            {marks.map((m) => (
+              <ReferenceLine key={`${m.version}${m.t}`} yAxisId="v" x={m.at} stroke="#ff6b9d" strokeDasharray="3 3" strokeOpacity={0.85}
+                label={{ value: m.version, position: 'insideTopLeft', fill: '#ff6b9d', fontSize: 10.5, fontFamily: 'var(--font-mono)' }} />
+            ))}
             {pinned && <ReferenceLine yAxisId="v" x={pinned.t} stroke="#ff9cc0" strokeDasharray="4 3" strokeOpacity={0.8} />}
           </ComposedChart>
         </ResponsiveContainer>
