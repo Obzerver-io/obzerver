@@ -1,14 +1,20 @@
 import { ExternalLink } from 'lucide-react';
 import { useApi } from './api';
 
-export type Provider = 'github' | 'linear';
-export const PROVIDER_LABEL: Record<Provider, string> = { github: 'GitHub', linear: 'Linear' };
+export type Provider = 'github' | 'linear' | 'clickup' | 'trello';
+export const PROVIDERS: Provider[] = ['github', 'linear', 'clickup', 'trello'];
+export const PROVIDER_LABEL: Record<Provider, string> = { github: 'GitHub', linear: 'Linear', clickup: 'ClickUp', trello: 'Trello' };
 
 export interface Ticket { provider: Provider; id: string; key: string; url: string; state: 'open' | 'closed' | 'canceled' | null; syncedAt: number | null }
 
 export interface TrackerSettings {
   github: { repo: string; labels: string[]; token: string; source: 'env' | 'settings' } | null;
   linear: { teamId: string; teamName: string | null; apiKey: string; source: 'env' | 'settings' } | null;
+  clickup: { listId: string; listName: string | null; token: string; source: 'env' | 'settings' } | null;
+  trello: {
+    boardId: string; boardName: string | null; listId: string; listName: string | null; doneListId: string; doneListName: string | null;
+    apiKey: string; token: string; source: 'env' | 'settings';
+  } | null;
   autoCreate: Provider | null;
   webhooks: { github: { path: string; secret: string }; linear: { path: string; secretSet: boolean } };
 }
@@ -16,7 +22,7 @@ export interface TrackerSettings {
 /** Connected trackers (for "Create in …" buttons). */
 export function useTrackers(deps: unknown[] = []) {
   const { data, reload } = useApi<TrackerSettings>('/api/settings/trackers', deps);
-  const connected = (['github', 'linear'] as Provider[]).filter((p) => data?.[p]);
+  const connected = PROVIDERS.filter((p) => data?.[p]);
   return { settings: data, connected, reload };
 }
 

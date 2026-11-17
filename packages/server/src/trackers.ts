@@ -11,16 +11,25 @@ import crypto from 'node:crypto';
 import { getSetting, setSetting, type Db, type Row } from './db.js';
 import { addTimeline, issueRow, resolveIssue, type Issue, type IssueStatus, type VerificationChange } from './issues.js';
 
-export type Provider = 'github' | 'linear';
-export const PROVIDERS: readonly Provider[] = ['github', 'linear'];
-export const PROVIDER_LABEL: Record<Provider, string> = { github: 'GitHub', linear: 'Linear' };
+export type Provider = 'github' | 'linear' | 'clickup' | 'trello';
+export const PROVIDERS: readonly Provider[] = ['github', 'linear', 'clickup', 'trello'];
+export const PROVIDER_LABEL: Record<Provider, string> = { github: 'GitHub', linear: 'Linear', clickup: 'ClickUp', trello: 'Trello' };
 
 export interface GithubConfig { token: string; repo: string; labels: string[] }
 export interface LinearConfig { apiKey: string; teamId: string; teamName?: string }
+/** Tasks are created in one ClickUp list; "closed"/"done" type statuses count as closed. */
+export interface ClickupConfig { token: string; listId: string; listName?: string }
+/** Cards are created in one list; moving a card to the done list closes it. */
+export interface TrelloConfig {
+  apiKey: string; token: string; boardId: string; boardName?: string;
+  listId: string; listName?: string; doneListId: string; doneListName?: string;
+}
 
 export interface TrackerSettings {
   github: GithubConfig | null;
   linear: LinearConfig | null;
+  clickup: ClickupConfig | null;
+  trello: TrelloConfig | null;
   /** Where issues opened by alerts also get a ticket. */
   autoCreate: Provider | null;
   /** Shared secret GitHub signs webhooks with (generated here). */
@@ -41,6 +50,8 @@ export class TrackerError extends Error {
 const env = (k: string): string | undefined => process.env[k]?.trim() || undefined;
 const GITHUB_API = () => (env('OBZERVER_GITHUB_API_URL') || 'https://api.github.com').replace(/\/$/, '');
 const LINEAR_API = () => env('OBZERVER_LINEAR_API_URL') || 'https://api.linear.app/graphql';
+const CLICKUP_API = () => (env('OBZERVER_CLICKUP_API_URL') || 'https://api.clickup.com/api/v2').replace(/\/$/, '');
+const TRELLO_API = () => (env('OBZERVER_TRELLO_API_URL') || 'https://api.trello.com/1').replace(/\/$/, '');
 
 // ---------------------------------------------------------------- settings
 
@@ -48,7 +59,10 @@ function stored(db: Db): Partial<TrackerSettings> {
   try { return JSON.parse(getSetting(db, 'trackers') || '{}') as Partial<TrackerSettings>; } catch { return {}; }
 }
 
-/** Effective settings: env vars (OBZERVER_GITHUB_TOKEN + _REPO, OBZERVER_LINEAR_API_KEY + _TEAM) win per provider. */
+/**
+ * Effective settings: env vars win per provider. GitHub: OBZERVER_GITHUB_TOKEN + _REPO. Linear: OBZERVER_LINEAR_API_KEY + _TEAM.
+ * ClickUp: OBZERVER_CLICKUP_TOKEN + _LIST. Trello: OBZERVER_TRELLO_KEY + _TOKEN + _LIST + _DONE_LIST (+ _BOARD).
+ */
 export function trackerSettings(db: Db): TrackerSettings & { source: Record<Provider, 'env' | 'settings' | null> } {
   const s = stored(db);
   const ghEnv = env('OBZERVER_GITHUB_TOKEN') && env('OBZERVER_GITHUB_REPO')
@@ -56,6 +70,12 @@ export function trackerSettings(db: Db): TrackerSettings & { source: Record<Prov
     : null;
   const lnEnv = env('OBZERVER_LINEAR_API_KEY') && env('OBZERVER_LINEAR_TEAM')
     ? { apiKey: env('OBZERVER_LINEAR_API_KEY')!, teamId: env('OBZERVER_LINEAR_TEAM')! }
+    : null;
+  const cuEnv = env('OBZERVER_CLICKUP_TOKEN') && env('OBZERVER_CLICKUP_LIST')
+    ? { token: env('OBZERVER_CLICKUP_TOKEN')!, listId: normalizeClickupList(env('OBZERVER_CLICKUP_LIST')!) }
+    : null;
+  const trEnv = env('OBZERVER_TRELLO_KEY') && env('OBZERVER_TRELLO_TOKEN') && env('OBZERVER_TRELLO_LIST') && env('OBZERVER_TRELLO_DONE_LIST')
+    ? { apiKey: env('OBZERVER_TRELLO_KEY')!, token: env('OBZERVER_TRELLO_TOKEN')!, boardId: normalizeTrelloBoard(env('OBZERVER_TRELLO_BOARD') || ''), listId: env('OBZERVER_TRELLO_LIST')!, doneListId: env('OBZERVER_TRELLO_DONE_LIST')! }
     : null;
   let githubWebhookSecret = s.githubWebhookSecret || '';
   if (!githubWebhookSecret) {
@@ -66,10 +86,15 @@ export function trackerSettings(db: Db): TrackerSettings & { source: Record<Prov
   return {
     github: ghEnv || s.github || null,
     linear: lnEnv || s.linear || null,
+    clickup: cuEnv || s.clickup || null,
+    trello: trEnv || s.trello || null,
     autoCreate: (autoEnv && PROVIDERS.includes(autoEnv) ? autoEnv : s.autoCreate) || null,
     githubWebhookSecret,
     linearWebhookSecret: env('OBZERVER_LINEAR_WEBHOOK_SECRET') || s.linearWebhookSecret || '',
-    source: { github: ghEnv ? 'env' : s.github ? 'settings' : null, linear: lnEnv ? 'env' : s.linear ? 'settings' : null },
+    source: {
+      github: ghEnv ? 'env' : s.github ? 'settings' : null, linear: lnEnv ? 'env' : s.linear ? 'settings' : null,
+      clickup: cuEnv ? 'env' : s.clickup ? 'settings' : null, trello: trEnv ? 'env' : s.trello ? 'settings' : null,
+    },
   };
 }
 
@@ -77,7 +102,14 @@ export function trackerSettings(db: Db): TrackerSettings & { source: Record<Prov
 export const normalizeRepo = (repo: string): string =>
   repo.trim().replace(/^https?:\/\/github\.com\//, '').replace(/^git@github\.com:/, '').replace(/\.git$/, '').replace(/\/$/, '');
 
-export const mask = (secret: string): string => (secret.length > 8 ? `${secret.slice(0, 4)}••••${secret.slice(-4)}` : '••••');
+/** "https://app.clickup.com/9012/v/li/901234567" → "901234567". */
+export const normalizeClickupList = (v: string): string => (/\/li\/([\w-]+)/.exec(v)?.[1] ?? v.trim());
+
+/** "https://trello.com/b/AbCd1234/my-board" → "AbCd1234". */
+export const normalizeTrelloBoard = (v: string): string => (/trello\.com\/b\/([\w-]+)/.exec(v)?.[1] ?? v.trim());
+
+/** Never reveals more than the last 4 characters, and nothing of short secrets. */
+export const mask = (secret: string): string => (secret.length >= 16 ? `••••${secret.slice(-4)}` : '••••');
 
 /** Settings for the dashboard: secrets masked. */
 export function publicTrackerSettings(db: Db) {
@@ -85,6 +117,11 @@ export function publicTrackerSettings(db: Db) {
   return {
     github: s.github ? { repo: s.github.repo, labels: s.github.labels, token: mask(s.github.token), source: s.source.github } : null,
     linear: s.linear ? { teamId: s.linear.teamId, teamName: s.linear.teamName ?? null, apiKey: mask(s.linear.apiKey), source: s.source.linear } : null,
+    clickup: s.clickup ? { listId: s.clickup.listId, listName: s.clickup.listName ?? null, token: mask(s.clickup.token), source: s.source.clickup } : null,
+    trello: s.trello ? {
+      boardId: s.trello.boardId, boardName: s.trello.boardName ?? null, listId: s.trello.listId, listName: s.trello.listName ?? null,
+      doneListId: s.trello.doneListId, doneListName: s.trello.doneListName ?? null, apiKey: mask(s.trello.apiKey), token: mask(s.trello.token), source: s.source.trello,
+    } : null,
     autoCreate: s.autoCreate,
     webhooks: {
       github: { path: '/api/integrations/github/webhook', secret: s.githubWebhookSecret },
@@ -96,6 +133,8 @@ export function publicTrackerSettings(db: Db) {
 export interface TrackerSettingsInput {
   github?: { token?: string; repo?: string; labels?: string[] | string } | null;
   linear?: { apiKey?: string; teamId?: string; teamName?: string } | null;
+  clickup?: { token?: string; listId?: string; listName?: string } | null;
+  trello?: { apiKey?: string; token?: string; boardId?: string; boardName?: string; listId?: string; listName?: string; doneListId?: string; doneListName?: string } | null;
   autoCreate?: Provider | null;
   linearWebhookSecret?: string;
 }
@@ -122,8 +161,30 @@ export function saveTrackerSettings(db: Db, input: TrackerSettingsInput): void {
     if (!teamId) throw new TrackerError('Pick a Linear team', 400);
     next.linear = { apiKey, teamId, teamName: input.linear.teamName ?? cur.linear?.teamName };
   }
+  if (input.clickup === null) next.clickup = null;
+  else if (input.clickup) {
+    const token = keep(input.clickup.token, cur.clickup?.token);
+    if (!token) throw new TrackerError('A ClickUp API token is required', 400);
+    const listId = normalizeClickupList(input.clickup.listId ?? cur.clickup?.listId ?? '');
+    if (!listId) throw new TrackerError('Enter the ClickUp list for new tasks', 400);
+    next.clickup = { token, listId, listName: input.clickup.listName ?? cur.clickup?.listName };
+  }
+  if (input.trello === null) next.trello = null;
+  else if (input.trello) {
+    const t = input.trello, c = cur.trello;
+    const apiKey = keep(t.apiKey, c?.apiKey), token = keep(t.token, c?.token);
+    if (!apiKey || !token) throw new TrackerError('A Trello API key and token are required', 400);
+    const boardId = normalizeTrelloBoard(t.boardId ?? c?.boardId ?? '');
+    const listId = (t.listId ?? c?.listId ?? '').trim(), doneListId = (t.doneListId ?? c?.doneListId ?? '').trim();
+    if (!boardId || !listId || !doneListId) throw new TrackerError('Pick a board, a list for new cards and a done list', 400);
+    if (listId === doneListId) throw new TrackerError('The done list must be different from the list for new cards', 400);
+    next.trello = {
+      apiKey, token, boardId, boardName: t.boardName ?? c?.boardName, listId, listName: t.listName ?? c?.listName,
+      doneListId, doneListName: t.doneListName ?? c?.doneListName,
+    };
+  }
   if (input.autoCreate !== undefined) {
-    if (input.autoCreate !== null && !PROVIDERS.includes(input.autoCreate)) throw new TrackerError('autoCreate must be github, linear or null', 400);
+    if (input.autoCreate !== null && !PROVIDERS.includes(input.autoCreate)) throw new TrackerError(`autoCreate must be one of ${PROVIDERS.join(', ')} or null`, 400);
     next.autoCreate = input.autoCreate;
   }
   if (input.linearWebhookSecret !== undefined) next.linearWebhookSecret = keep(input.linearWebhookSecret, cur.linearWebhookSecret);
@@ -132,9 +193,18 @@ export function saveTrackerSettings(db: Db, input: TrackerSettingsInput): void {
 
 // ---------------------------------------------------------------- clients
 
+export interface TestResult {
+  ok: true; detail: string;
+  teams?: Array<{ id: string; key: string; name: string }>;
+  boards?: Array<{ id: string; name: string }>;
+  lists?: Array<{ id: string; name: string }>;
+  /** The resolved name of the configured list, when there is one. */
+  listName?: string;
+}
+
 interface Client {
-  /** Check the credentials; Linear also lists the teams to pick from. */
-  test(): Promise<{ ok: true; detail: string; teams?: Array<{ id: string; key: string; name: string }> }>;
+  /** Check the credentials, and list what to pick from (Linear teams, Trello boards and lists). */
+  test(): Promise<TestResult>;
   create(title: string, body: string): Promise<Ticket>;
   get(id: string): Promise<Ticket>;
   comment(id: string, body: string): Promise<void>;
@@ -242,15 +312,92 @@ export function linearClient(cfg: LinearConfig): Client {
   };
 }
 
+export function clickupClient(cfg: ClickupConfig): Client {
+  const base = CLICKUP_API();
+  const headers = { authorization: cfg.token, 'content-type': 'application/json' };
+  const call = (method: string, p: string, body?: unknown) =>
+    http(`${base}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), label: 'ClickUp' }) as Promise<Row>;
+  type Status = { status: string; type: string; orderindex: number };
+  const closedTypes = new Set(['closed', 'done']);
+  const toTicket = (t: Row): Ticket => ({
+    provider: 'clickup', id: String(t.id), key: t.custom_id || `#${t.id}`, url: t.url,
+    state: closedTypes.has(t.status?.type) ? 'closed' : 'open', stateName: t.status?.status || 'unknown',
+  });
+  // Status names are per list: pick the first of the wanted type by order.
+  const statusOf = async (types: string[]): Promise<string> => {
+    const list = await call('GET', `/list/${cfg.listId}`);
+    const statuses = (list.statuses || []) as Status[];
+    for (const t of types) {
+      const s = statuses.filter((x) => x.type === t).sort((a, b) => Number(a.orderindex) - Number(b.orderindex))[0];
+      if (s) return s.status;
+    }
+    throw new TrackerError(`The ClickUp list has no ${types.join('/')} status`, 400);
+  };
+  return {
+    async test() {
+      const me = await call('GET', '/user');
+      if (!cfg.listId) return { ok: true, detail: `Connected as ${me.user?.username || 'ClickUp user'}` };
+      const list = await call('GET', `/list/${cfg.listId}`);
+      return { ok: true, detail: `Connected as ${me.user?.username || 'ClickUp user'} · list "${list.name}"`, listName: list.name };
+    },
+    async create(title, body) {
+      return toTicket(await call('POST', `/list/${cfg.listId}/task`, { name: title, markdown_content: body, description: body }));
+    },
+    async get(id) { return toTicket(await call('GET', `/task/${id}`)); },
+    async comment(id, body) { await call('POST', `/task/${id}/comment`, { comment_text: body, notify_all: false }); },
+    async close(id) { await call('PUT', `/task/${id}`, { status: await statusOf(['closed', 'done']) }); },
+    async reopen(id) { await call('PUT', `/task/${id}`, { status: await statusOf(['open', 'custom']) }); },
+  };
+}
+
+export function trelloClient(cfg: TrelloConfig): Client {
+  const base = TRELLO_API();
+  const auth = `key=${encodeURIComponent(cfg.apiKey)}&token=${encodeURIComponent(cfg.token)}`;
+  const call = (method: string, p: string, body?: unknown) =>
+    http(`${base}${p}${p.includes('?') ? '&' : '?'}${auth}`, {
+      method, headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body), label: 'Trello',
+    }) as Promise<Row>;
+  const toTicket = (c: Row): Ticket => {
+    const done = c.idList === cfg.doneListId;
+    return {
+      provider: 'trello', id: String(c.id), key: `#${c.idShort}`, url: c.shortUrl || c.url,
+      // A card archived anywhere but the done list was dropped, not finished.
+      state: done ? 'closed' : c.closed ? 'canceled' : 'open',
+      stateName: done ? (cfg.doneListName || 'Done') : c.closed ? 'Archived' : (c.idList === cfg.listId ? (cfg.listName || 'Open') : 'In progress'),
+    };
+  };
+  const fields = 'fields=idList,closed,shortUrl,url,idShort';
+  return {
+    async test() {
+      const me = await call('GET', '/members/me?fields=fullName,username');
+      const who = me.fullName || me.username || 'Trello user';
+      if (!cfg.boardId) {
+        const boards = await call('GET', '/members/me/boards?fields=name&filter=open') as unknown as Array<{ id: string; name: string }>;
+        return { ok: true, detail: `Connected as ${who}. Pick a board.`, boards: boards.map((b) => ({ id: b.id, name: b.name })) };
+      }
+      const board = await call('GET', `/boards/${cfg.boardId}?fields=name&lists=open`);
+      return { ok: true, detail: `Connected as ${who} · board "${board.name}"`, lists: (board.lists || []).map((l: Row) => ({ id: l.id, name: l.name })) };
+    },
+    async create(title, body) { return toTicket(await call('POST', `/cards?${fields}`, { idList: cfg.listId, name: title, desc: body })); },
+    async get(id) { return toTicket(await call('GET', `/cards/${id}?${fields}`)); },
+    async comment(id, body) { await call('POST', `/cards/${id}/actions/comments`, { text: body }); },
+    async close(id) { await call('PUT', `/cards/${id}`, { idList: cfg.doneListId, closed: false }); },
+    async reopen(id) { await call('PUT', `/cards/${id}`, { idList: cfg.listId, closed: false }); },
+  };
+}
+
 export function clientFor(db: Db, provider: Provider): Client {
   const s = trackerSettings(db);
   if (provider === 'github' && s.github) return githubClient(s.github);
   if (provider === 'linear' && s.linear) return linearClient(s.linear);
+  if (provider === 'clickup' && s.clickup) return clickupClient(s.clickup);
+  if (provider === 'trello' && s.trello) return trelloClient(s.trello);
   throw new TrackerError(`${PROVIDER_LABEL[provider]} is not connected (Integrations → ${PROVIDER_LABEL[provider]})`, 400);
 }
 
 /** Test connection with unsaved values (masked secrets fall back to the stored ones). */
-export async function testTracker(db: Db, provider: Provider, input: TrackerSettingsInput): Promise<Awaited<ReturnType<Client['test']>>> {
+export async function testTracker(db: Db, provider: Provider, input: TrackerSettingsInput): Promise<TestResult> {
   const cur = trackerSettings(db);
   const pick = (v: string | undefined, old: string | undefined) => (v && !v.includes('••••') ? v.trim() : old || '');
   if (provider === 'github') {
@@ -259,9 +406,21 @@ export async function testTracker(db: Db, provider: Provider, input: TrackerSett
     if (!token || !repo) throw new TrackerError('Enter a token and a repository', 400);
     return githubClient({ token, repo, labels: [] }).test();
   }
-  const apiKey = pick(input.linear?.apiKey, cur.linear?.apiKey);
-  if (!apiKey) throw new TrackerError('Enter a Linear API key', 400);
-  return linearClient({ apiKey, teamId: input.linear?.teamId || cur.linear?.teamId || '' }).test();
+  if (provider === 'linear') {
+    const apiKey = pick(input.linear?.apiKey, cur.linear?.apiKey);
+    if (!apiKey) throw new TrackerError('Enter a Linear API key', 400);
+    return linearClient({ apiKey, teamId: input.linear?.teamId || cur.linear?.teamId || '' }).test();
+  }
+  if (provider === 'clickup') {
+    const token = pick(input.clickup?.token, cur.clickup?.token);
+    if (!token) throw new TrackerError('Enter a ClickUp API token', 400);
+    return clickupClient({ token, listId: normalizeClickupList(input.clickup?.listId ?? cur.clickup?.listId ?? '') }).test();
+  }
+  const apiKey = pick(input.trello?.apiKey, cur.trello?.apiKey);
+  const token = pick(input.trello?.token, cur.trello?.token);
+  if (!apiKey || !token) throw new TrackerError('Enter a Trello API key and token', 400);
+  const boardId = normalizeTrelloBoard(input.trello?.boardId ?? cur.trello?.boardId ?? '');
+  return trelloClient({ apiKey, token, boardId, listId: '', doneListId: '' }).test();
 }
 
 // ---------------------------------------------------------------- ticket body

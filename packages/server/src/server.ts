@@ -13,7 +13,7 @@ import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
 import { issueRow, verifyFix, runVerification, MEASURABLE, type TimelineEntry } from './issues.js';
 import {
-  PROVIDERS, TrackerError, createTicket, syncTickets, onIssueResolved, onVerification, publicTrackerSettings, saveTrackerSettings,
+  PROVIDERS, PROVIDER_LABEL, TrackerError, createTicket, syncTickets, onIssueResolved, onVerification, publicTrackerSettings, saveTrackerSettings,
   testTracker, trackerSettings, verifyGithubSignature, verifyLinearSignature, handleGithubEvent, handleLinearEvent,
   type Provider, type TrackerSettingsInput,
 } from './trackers.js';
@@ -277,7 +277,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       b.sourceType || null, b.sourceRef || null, b.service || null, now, now, JSON.stringify([{ ts: now, text: `Created${b.sourceType ? ` from ${b.sourceType}` : ''}` }]));
     const id = Number(r.lastId);
     if (b.tracker) {
-      if (!PROVIDERS.includes(b.tracker)) throw badRequest('tracker must be github or linear');
+      if (!PROVIDERS.includes(b.tracker)) throw badRequest(`tracker must be one of ${PROVIDERS.join(', ')}`);
       try {
         const ticket = await createTicket(db, id, b.tracker, config.publicUrl);
         return { id, ticket };
@@ -314,7 +314,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // Ticket in GitHub or Linear: create and link, or pull its state now.
   app.post<IdParam & { Body: { provider?: Provider } }>('/api/issues/:id/ticket', async (req, reply) => {
     const provider = req.body?.provider;
-    if (!provider || !PROVIDERS.includes(provider)) return reply.code(400).send({ error: 'provider must be github or linear' });
+    if (!provider || !PROVIDERS.includes(provider)) return reply.code(400).send({ error: `provider must be one of ${PROVIDERS.join(', ')}` });
     try { return await createTicket(db, Number(req.params.id), provider, config.publicUrl); }
     catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
   });
@@ -450,7 +450,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.put<{ Body: TrackerSettingsInput }>('/api/settings/trackers', async (req, reply) => {
     const b = req.body || {};
     const src = trackerSettings(db).source;
-    for (const p of PROVIDERS) if (b[p] !== undefined && src[p] === 'env') return reply.code(409).send({ error: `${p === 'github' ? 'GitHub' : 'Linear'} is configured with environment variables; change it there` });
+    for (const p of PROVIDERS) if (b[p] !== undefined && src[p] === 'env') return reply.code(409).send({ error: `${PROVIDER_LABEL[p]} is configured with environment variables; change it there` });
     try { saveTrackerSettings(db, b); return publicTrackerSettings(db); }
     catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
   });

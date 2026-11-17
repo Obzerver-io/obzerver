@@ -4,10 +4,10 @@ import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Field, StateTag, DataTable, Empty } from '../components/ui';
-import { useTrackers, type TrackerSettings } from '../lib/trackers';
-import { GithubForm, LinearForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
+import { useTrackers, type TrackerSettings, type Provider } from '../lib/trackers';
+import { GithubForm, LinearForm, ClickupForm, TrelloForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
 
-type Id = 'github' | 'linear' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp';
+type Id = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp';
 type Kind = 'good' | 'neutral' | 'warn';
 interface Item { id: Id; name: string; mono: string; color: string; blurb: string; soon?: boolean }
 
@@ -15,6 +15,8 @@ const GROUPS: Array<{ title: string; sub: string; items: Item[] }> = [
   { title: 'Issue trackers', sub: 'turn issues into tickets; closing a ticket starts fix verification here', items: [
     { id: 'github', name: 'GitHub Issues', mono: 'GH', color: '#8b949e', blurb: 'Create GitHub issues with the error, stack and affected users. Status syncs both ways.' },
     { id: 'linear', name: 'Linear', mono: 'L', color: '#7c83f7', blurb: 'Create Linear tickets in a team. Done starts verification; a failed fix moves the ticket back.' },
+    { id: 'clickup', name: 'ClickUp', mono: 'CU', color: '#7b68ee', blurb: 'Create ClickUp tasks in a list. A closed status starts verification; a failed fix moves the task back to open.' },
+    { id: 'trello', name: 'Trello', mono: 'T', color: '#0c66e4', blurb: 'Create Trello cards on a board. Moving a card to your done list starts verification.' },
     { id: 'jira', name: 'Jira', mono: 'J', color: '#3b82f6', blurb: 'Jira Cloud tickets with the same two-way sync.', soon: true },
   ] },
   { title: 'Notifications', sub: 'where alert rules and SLO burn alerts send messages', items: [
@@ -43,6 +45,8 @@ function status(id: Id, c: Ctx): { kind: Kind; text: string } {
   switch (id) {
     case 'github': return c.trackers?.github ? { kind: 'good', text: `Connected · ${c.trackers.github.repo}` } : { kind: 'neutral', text: 'Not connected' };
     case 'linear': return c.trackers?.linear ? { kind: 'good', text: `Connected · ${c.trackers.linear.teamName || 'team'}` } : { kind: 'neutral', text: 'Not connected' };
+    case 'clickup': return c.trackers?.clickup ? { kind: 'good', text: `Connected · ${c.trackers.clickup.listName || 'list'}` } : { kind: 'neutral', text: 'Not connected' };
+    case 'trello': return c.trackers?.trello ? { kind: 'good', text: `Connected · ${c.trackers.trello.boardName || 'board'}` } : { kind: 'neutral', text: 'Not connected' };
     case 'jira': return { kind: 'neutral', text: 'Coming soon' };
     case 'email': return c.settings?.email?.configured ? { kind: 'good', text: `Configured${c.settings.email.source === 'env' ? ' via env' : ''}` } : { kind: 'neutral', text: 'Not configured' };
     case 'slack': case 'webhook': {
@@ -112,6 +116,8 @@ function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
       </div>
       {item.id === 'github' && <TrackerDetail provider="github" ctx={ctx} />}
       {item.id === 'linear' && <TrackerDetail provider="linear" ctx={ctx} />}
+      {item.id === 'clickup' && <TrackerDetail provider="clickup" ctx={ctx} />}
+      {item.id === 'trello' && <TrackerDetail provider="trello" ctx={ctx} />}
       {item.id === 'email' && <EmailDetail ctx={ctx} />}
       {(item.id === 'slack' || item.id === 'webhook') && <ChannelDetail type={item.id} ctx={ctx} />}
       {item.id === 'mcp' && <McpDetail ctx={ctx} />}
@@ -121,24 +127,27 @@ function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
 
 // ---------------------------------------------------------------- issue trackers
 
-function TrackerDetail({ provider, ctx }: { provider: 'github' | 'linear'; ctx: Ctx }) {
+function TrackerDetail({ provider, ctx }: { provider: Provider; ctx: Ctx }) {
   const t = ctx.trackers!;
   const connected = !!t[provider];
+  const key = `${provider}:${JSON.stringify(t[provider])}`;
+  const webhook = provider === 'github' || provider === 'linear';
   return (
     <>
       <Card title="Connection">
-        {provider === 'github'
-          ? <GithubForm key={`github:${JSON.stringify(t.github)}`} settings={t} onSaved={ctx.reload} />
-          : <LinearForm key={`linear:${JSON.stringify(t.linear)}`} settings={t} onSaved={ctx.reload} />}
+        {provider === 'github' && <GithubForm key={key} settings={t} onSaved={ctx.reload} />}
+        {provider === 'linear' && <LinearForm key={key} settings={t} onSaved={ctx.reload} />}
+        {provider === 'clickup' && <ClickupForm key={key} settings={t} onSaved={ctx.reload} />}
+        {provider === 'trello' && <TrelloForm key={key} settings={t} onSaved={ctx.reload} />}
       </Card>
       {connected && (
         <>
           <Card title="Automation"><AutoCreateToggle provider={provider} settings={t} onSaved={ctx.reload} /></Card>
-          <Card title="Status sync" sub="optional webhook for instant updates">
+          <Card title="Status sync" sub={webhook ? 'optional webhook for instant updates' : 'by polling'}>
             <div className="flex flex-col gap-4">
-              <SyncExplainer />
-              <div className="border-t border-line" />
-              {provider === 'github' ? <GithubWebhook settings={t} /> : <LinearWebhook settings={t} onSaved={ctx.reload} />}
+              <SyncExplainer provider={provider} webhook={webhook} />
+              {provider === 'github' && <><div className="border-t border-line" /><GithubWebhook settings={t} /></>}
+              {provider === 'linear' && <><div className="border-t border-line" /><LinearWebhook settings={t} onSaved={ctx.reload} /></>}
             </div>
           </Card>
         </>

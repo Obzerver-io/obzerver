@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { createServer } from '../dist/server.js';
 import { runVerification } from '../dist/issues.js';
-import { onVerification, syncTickets } from '../dist/trackers.js';
+import { onVerification, syncTickets, mask } from '../dist/trackers.js';
 
 type Json = Record<string, any>;
 
@@ -70,12 +70,77 @@ const linear = http.createServer((req, res) => {
   });
 });
 
+// ---------------------------------------------------------------- fake ClickUp (REST v2)
+const CU_STATUSES = [
+  { status: 'to do', type: 'open', orderindex: 0 }, { status: 'in progress', type: 'custom', orderindex: 1 },
+  { status: 'complete', type: 'closed', orderindex: 2 },
+];
+interface CuTask { id: string; name: string; description: string; status: typeof CU_STATUSES[number]; comments: string[] }
+const cu = { tasks: [] as CuTask[] };
+const cuView = (t: CuTask) => ({ id: t.id, custom_id: null, url: `https://app.clickup.com/t/${t.id}`, status: { status: t.status.status, type: t.status.type } });
+const clickup = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (c) => { raw += c; }).on('end', () => {
+    const send = (status: number, body: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (req.headers.authorization !== 'pk_clickup') return send(401, { err: 'Token invalid', ECODE: 'OAUTH_025' });
+    const body = raw ? JSON.parse(raw) as Json : {};
+    const url = req.url!;
+    if (url === '/user') return send(200, { user: { username: 'kfir' } });
+    if (url === '/list/901') return send(200, { id: '901', name: 'Bugs', statuses: CU_STATUSES });
+    if (url === '/list/901/task' && req.method === 'POST') {
+      const t: CuTask = { id: `86c${cu.tasks.length + 1}`, name: body.name, description: body.markdown_content, status: CU_STATUSES[0], comments: [] };
+      cu.tasks.push(t);
+      return send(200, cuView(t));
+    }
+    const m = /^\/task\/(\w+)(\/comment)?$/.exec(url);
+    const t = m && cu.tasks.find((x) => x.id === m[1]);
+    if (!t) return send(404, { err: 'Not found' });
+    if (m![2]) { t.comments.push(body.comment_text); return send(200, { id: 1 }); }
+    if (req.method === 'PUT') { const st = CU_STATUSES.find((x) => x.status === body.status); if (!st) return send(400, { err: 'Status not found' }); t.status = st; }
+    return send(200, cuView(t));
+  });
+});
+
+// ---------------------------------------------------------------- fake Trello
+interface TrCard { id: string; idShort: number; name: string; desc: string; idList: string; closed: boolean; comments: string[] }
+const tr = { cards: [] as TrCard[] };
+const trView = (c: TrCard) => ({ id: c.id, idShort: c.idShort, idList: c.idList, closed: c.closed, shortUrl: `https://trello.com/c/${c.id}` });
+const trello = http.createServer((req, res) => {
+  let raw = '';
+  req.on('data', (c) => { raw += c; }).on('end', () => {
+    const u = new URL(req.url!, 'http://x');
+    const send = (status: number, body: unknown) => { res.writeHead(status, { 'content-type': typeof body === 'string' ? 'text/plain' : 'application/json' }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+    if (u.searchParams.get('key') !== 'tr_key' || u.searchParams.get('token') !== 'tr_token') return send(401, 'invalid key');
+    const body = raw ? JSON.parse(raw) as Json : {};
+    const p = u.pathname;
+    if (p === '/members/me') return send(200, { fullName: 'Kfir', username: 'kfir' });
+    if (p === '/members/me/boards') return send(200, [{ id: 'board1', name: 'Shop' }]);
+    if (p === '/boards/board1' || p === '/boards/AbCd1234') return send(200, { id: 'board1', name: 'Shop', lists: [{ id: 'l-todo', name: 'To do' }, { id: 'l-doing', name: 'Doing' }, { id: 'l-done', name: 'Done' }] });
+    if (p === '/cards' && req.method === 'POST') {
+      const c: TrCard = { id: `card${tr.cards.length + 1}`, idShort: tr.cards.length + 1, name: body.name, desc: body.desc, idList: body.idList, closed: false, comments: [] };
+      tr.cards.push(c);
+      return send(200, trView(c));
+    }
+    const m = /^\/cards\/(\w+)(\/actions\/comments)?$/.exec(p);
+    const c = m && tr.cards.find((x) => x.id === m[1]);
+    if (!c) return send(404, 'The requested resource was not found.');
+    if (m![2]) { c.comments.push(body.text); return send(200, { id: 'a1' }); }
+    if (req.method === 'PUT') { if (body.idList) c.idList = body.idList; if (body.closed !== undefined) c.closed = body.closed; }
+    return send(200, trView(c));
+  });
+});
+
 const listen = (s: http.Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
 before(async () => {
   process.env.OBZERVER_GITHUB_API_URL = `http://127.0.0.1:${await listen(github)}`;
   process.env.OBZERVER_LINEAR_API_URL = `http://127.0.0.1:${await listen(linear)}/graphql`;
+  process.env.OBZERVER_CLICKUP_API_URL = `http://127.0.0.1:${await listen(clickup)}`;
+  process.env.OBZERVER_TRELLO_API_URL = `http://127.0.0.1:${await listen(trello)}`;
 });
-after(() => { github.close(); linear.close(); delete process.env.OBZERVER_GITHUB_API_URL; delete process.env.OBZERVER_LINEAR_API_URL; });
+after(() => {
+  github.close(); linear.close(); clickup.close(); trello.close();
+  for (const k of ['GITHUB', 'LINEAR', 'CLICKUP', 'TRELLO']) delete process.env[`OBZERVER_${k}_API_URL`];
+});
 
 // ---------------------------------------------------------------- telemetry helpers
 let seq = 0;
@@ -257,6 +322,90 @@ test('Linear: teams, create, webhook and poll sync, workflow states', async (t) 
   });
 
   await srv.app.close();
+});
+
+test('ClickUp: list from a URL, statuses by type, close and reopen', async (t) => {
+  const { srv, req } = await harness();
+  const db = srv.db;
+  srv.ingest(traffic(Date.now() - 20 * 60000, 4, 'fp-cu', 'POST /refund'));
+
+  await t.test('connect: bad token refused, list resolved from its URL', async () => {
+    assert.match((await req('POST', '/api/settings/trackers/clickup/test', { clickup: { token: 'nope' } })).json().error, /401/);
+    const ok = (await req('POST', '/api/settings/trackers/clickup/test', { clickup: { token: 'pk_clickup', listId: 'https://app.clickup.com/9012/v/li/901' } })).json();
+    assert.deepEqual([ok.detail, ok.listName], ['Connected as kfir · list "Bugs"', 'Bugs']);
+    const saved = (await req('PUT', '/api/settings/trackers', { clickup: { token: 'pk_clickup', listId: 'https://app.clickup.com/9012/v/li/901', listName: 'Bugs' } })).json();
+    assert.deepEqual([saved.clickup.listId, saved.clickup.listName, saved.clickup.token], ['901', 'Bugs', '••••']);
+  });
+
+  let id = 0;
+  await t.test('task created in the list; Complete starts verification; a failed fix reopens it to "to do"', async () => {
+    id = (await req('POST', '/api/issues', { title: 'Refund crash', sourceType: 'error', sourceRef: 'fp-cu', service: 'shop', tracker: 'clickup' })).json().id;
+    const task = cu.tasks[0];
+    assert.equal(task.name, 'Refund crash');
+    assert.ok(task.description.includes('**Stack trace**') && !task.description.includes('<details>'));
+    task.status = CU_STATUSES[2];
+    await syncTickets(db);
+    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'verifying');
+    srv.ingest(traffic(Date.now() + 1000, 1, 'fp-cu', 'POST /refund'));
+    await onVerification(db, runVerification(db, Date.now() + 5000).filter((c) => c.issueId === id));
+    assert.equal(task.status.status, 'to do', 'first open-type status');
+    assert.match(task.comments.at(-1)!, /Reopened by Obzerver/);
+  });
+
+  await t.test('resolving here moves the task to the closed-type status', async () => {
+    await req('PATCH', `/api/issues/${id}`, { status: 'resolved' });
+    assert.equal(cu.tasks[0].status.status, 'complete');
+  });
+  await srv.app.close();
+});
+
+test('Trello: board and lists, done list closes, archived elsewhere cancels', async (t) => {
+  const { srv, req } = await harness();
+  const db = srv.db;
+  srv.ingest(traffic(Date.now() - 20 * 60000, 4, 'fp-tr', 'POST /cart'));
+
+  await t.test('connect: boards first, then the board\'s lists; done list must differ', async () => {
+    assert.match((await req('POST', '/api/settings/trackers/trello/test', { trello: { apiKey: 'tr_key', token: 'bad' } })).json().error, /401.*invalid key/);
+    const boards = (await req('POST', '/api/settings/trackers/trello/test', { trello: { apiKey: 'tr_key', token: 'tr_token' } })).json();
+    assert.deepEqual(boards.boards, [{ id: 'board1', name: 'Shop' }]);
+    const lists = (await req('POST', '/api/settings/trackers/trello/test', { trello: { apiKey: 'tr_key', token: 'tr_token', boardId: 'https://trello.com/b/AbCd1234/shop' } })).json();
+    assert.deepEqual(lists.lists.map((l: Json) => l.name), ['To do', 'Doing', 'Done']);
+    assert.equal((await req('PUT', '/api/settings/trackers', { trello: { apiKey: 'tr_key', token: 'tr_token', boardId: 'board1', listId: 'l-todo', doneListId: 'l-todo' } })).status, 400);
+    const saved = (await req('PUT', '/api/settings/trackers', { trello: { apiKey: 'tr_key', token: 'tr_token', boardId: 'board1', boardName: 'Shop', listId: 'l-todo', listName: 'To do', doneListId: 'l-done', doneListName: 'Done' } })).json();
+    assert.deepEqual([saved.trello.boardName, saved.trello.doneListName, saved.trello.apiKey, saved.trello.token], ['Shop', 'Done', '••••', '••••']);
+  });
+
+  await t.test('card in "To do"; moving it to Done starts verification; a clean release comments', async () => {
+    const { id, ticket } = (await req('POST', '/api/issues', { title: 'Cart total wrong', sourceType: 'error', sourceRef: 'fp-tr', service: 'shop', tracker: 'trello' })).json();
+    assert.deepEqual([ticket.key, ticket.state], ['#1', 'open']);
+    const card = tr.cards[0];
+    assert.equal(card.idList, 'l-todo');
+    card.idList = 'l-doing';
+    await syncTickets(db);
+    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'open', 'moving between work lists changes nothing');
+    card.idList = 'l-done';
+    await syncTickets(db);
+    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'verifying');
+    srv.ingest(traffic(Date.now() + 1000, 35, null, 'POST /cart'));
+    await onVerification(db, runVerification(db, Date.now() + 5000).filter((c) => c.issueId === id));
+    assert.match(card.comments.at(-1)!, /Verified fixed by Obzerver/);
+    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'closed');
+  });
+
+  await t.test('a card archived outside the done list closes the issue without verification', async () => {
+    const { id } = (await req('POST', '/api/issues', { title: 'Dropped idea', sourceType: 'error', sourceRef: 'fp-tr', service: 'shop', tracker: 'trello' })).json();
+    tr.cards.at(-1)!.closed = true;
+    await syncTickets(db);
+    const issue = (await req('GET', `/api/issues/${id}`)).json();
+    assert.deepEqual([issue.status, issue.ticket.state], ['closed', 'canceled']);
+  });
+  await srv.app.close();
+});
+
+test('secrets are masked to at most their last 4 characters', () => {
+  assert.equal(mask('pk_clickup'), '••••', 'short secrets show nothing');
+  assert.equal(mask('github_pat_11ABCDEFG0123456789xyz'), '••••9xyz');
+  assert.ok(!mask('lin_api_0123456789abcdefghij').includes('lin_'), 'no prefix revealed');
 });
 
 test('env-configured trackers are read-only; webhooks bypass the dashboard password', async () => {

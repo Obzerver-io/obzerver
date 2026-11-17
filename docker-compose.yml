@@ -26,11 +26,17 @@ services:
       # Email alerts: smtp://user:pass@host:587 or smtps://user:pass@host:465
       OBZERVER_SMTP_URL: ${OBZERVER_SMTP_URL:-}
       OBZERVER_MAIL_FROM: ${OBZERVER_MAIL_FROM:-}
-      # GitHub / Linear tickets from issues (or connect them in Setup & settings)
+      # GitHub / Linear / ClickUp / Trello tickets from issues (or connect them in Integrations)
       OBZERVER_GITHUB_TOKEN: ${OBZERVER_GITHUB_TOKEN:-}
       OBZERVER_GITHUB_REPO: ${OBZERVER_GITHUB_REPO:-}
       OBZERVER_LINEAR_API_KEY: ${OBZERVER_LINEAR_API_KEY:-}
       OBZERVER_LINEAR_TEAM: ${OBZERVER_LINEAR_TEAM:-}
+      OBZERVER_CLICKUP_TOKEN: ${OBZERVER_CLICKUP_TOKEN:-}
+      OBZERVER_CLICKUP_LIST: ${OBZERVER_CLICKUP_LIST:-}
+      OBZERVER_TRELLO_KEY: ${OBZERVER_TRELLO_KEY:-}
+      OBZERVER_TRELLO_TOKEN: ${OBZERVER_TRELLO_TOKEN:-}
+      OBZERVER_TRELLO_LIST: ${OBZERVER_TRELLO_LIST:-}
+      OBZERVER_TRELLO_DONE_LIST: ${OBZERVER_TRELLO_DONE_LIST:-}
       OBZERVER_TRACKER_AUTO_CREATE: ${OBZERVER_TRACKER_AUTO_CREATE:-}
       # Fix the first ingest key instead of generating a random one.
       OBZERVER_DEFAULT_KEY: ${OBZERVER_DEFAULT_KEY:-}

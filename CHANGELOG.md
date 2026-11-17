@@ -2,6 +2,27 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.5.0
+
+**ClickUp and Trello join GitHub and Linear.** Each works the same way: create a ticket from an issue (or automatically for alert-opened issues), with two-way status and verification results posted back.
+
+### Added
+- **ClickUp**:
+  - Tasks are created in a list (paste its URL or id) with the full telemetry context in markdown.
+  - A task moved to a status of type *closed* or *done* starts verification.
+  - A failed fix moves the task back to the list's first *open* status, with a comment showing the evidence.
+  - Resolving the issue here moves the task to the first *closed* status.
+- **Trello**:
+  - Connect with an API key and token, then pick the board, the list for new cards and a **done list**. The done list is preselected when a list is called Done.
+  - A card moved to the done list starts verification. Moving between work lists changes nothing.
+  - A card archived outside the done list closes the issue without verification.
+  - A failed fix moves the card back to the new-cards list.
+- Both sync by polling (`OBZERVER_TICKET_SYNC_SECONDS`). Env configuration: `OBZERVER_CLICKUP_TOKEN` + `_LIST`, `OBZERVER_TRELLO_KEY` + `_TOKEN` + `_LIST` + `_DONE_LIST`. `OBZERVER_TRACKER_AUTO_CREATE` accepts `clickup` and `trello`.
+- Integrations has **ClickUp** and **Trello** tiles and pages. "Create in …" buttons and the New issue picker list every connected tracker.
+
+### Security
+- Masked secrets in settings responses showed the first and last 4 characters, which revealed most of a short token. They now show at most the last 4 characters, and nothing for secrets shorter than 16.
+
 ## v0.4.1
 
 **A dedicated Integrations page.**

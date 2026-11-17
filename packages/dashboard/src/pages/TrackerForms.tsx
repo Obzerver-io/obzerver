@@ -6,6 +6,8 @@ import { PROVIDER_LABEL, type Provider, type TrackerSettings } from '../lib/trac
 
 type Msg = { ok: boolean; text: string } | null;
 
+const NOUN: Record<Provider, string> = { github: 'issue', linear: 'ticket', clickup: 'task', trello: 'card' };
+
 /** Use this tracker for issues opened by alerts (one tracker at a time). */
 export function AutoCreateToggle({ provider, settings, onSaved }: { provider: Provider; settings: TrackerSettings; onSaved: () => void }) {
   const { msg, busy, run } = useAction();
@@ -16,9 +18,9 @@ export function AutoCreateToggle({ provider, settings, onSaved }: { provider: Pr
       <label className="inline-flex items-center gap-2 text-[13px] cursor-pointer">
         <input type="checkbox" checked={on} disabled={busy || !settings[provider]} onChange={(e) => run(async () => {
           await api('/api/settings/trackers', { method: 'PUT', json: { autoCreate: e.target.checked ? provider : null } }); onSaved();
-          return e.target.checked ? `Alert-opened issues now get a ${PROVIDER_LABEL[provider]} ticket.` : 'Turned off.';
+          return e.target.checked ? `Alert-opened issues now get a ${PROVIDER_LABEL[provider]} ${NOUN[provider]}.` : 'Turned off.';
         })} />
-        Open a {PROVIDER_LABEL[provider]} ticket automatically for issues created by alerts
+        Open a {PROVIDER_LABEL[provider]} {NOUN[provider]} automatically for issues created by alerts
       </label>
       {other && !on && <div className="text-mute text-[12px] ml-6">Currently on for {other}; turning it on here switches it.</div>}
       <Note msg={msg} />
@@ -26,12 +28,20 @@ export function AutoCreateToggle({ provider, settings, onSaved }: { provider: Pr
   );
 }
 
+const CLOSE_WORDS: Record<Provider, { done: string; cancel: string }> = {
+  github: { done: 'Closed (completed) issues', cancel: 'Issues closed as not planned' },
+  linear: { done: 'Tickets moved to a completed state', cancel: 'Canceled tickets' },
+  clickup: { done: 'Tasks moved to a closed or done status', cancel: '' },
+  trello: { done: 'Cards moved to the done list', cancel: 'Cards archived outside the done list' },
+};
+
 /** How status gets back from the tracker. */
-export function SyncExplainer() {
+export function SyncExplainer({ provider, webhook }: { provider: Provider; webhook: boolean }) {
+  const w = CLOSE_WORDS[provider];
   return (
     <div className="text-[12.5px] text-ink2 flex flex-col gap-1.5">
-      <div>Linked tickets are checked every 2 minutes, so this works even when Obzerver is not reachable from the internet. A webhook makes it instant.</div>
-      <div>Closed or Done tickets start fix verification here. Reopened tickets reopen the issue. Canceled or not-planned tickets close it without verification. Verification results are posted back on the ticket.</div>
+      <div>Linked tickets are checked every 2 minutes, so this works even when Obzerver is not reachable from the internet.{webhook ? ' A webhook makes it instant.' : ''}</div>
+      <div>{w.done} start fix verification here. Reopened ones reopen the issue.{w.cancel ? ` ${w.cancel} close it without verification.` : ''} Verification results are posted back as a comment.</div>
     </div>
   );
 }
@@ -124,6 +134,112 @@ function ProviderHead({ status, action, children }: { p: Provider; status?: Reac
       {(status || action) && <div className="flex items-center gap-2">{status}<span className="flex-1" />{action}</div>}
       {children}
     </div>
+  );
+}
+
+export function ClickupForm({ settings, onSaved }: { settings: TrackerSettings; onSaved: () => void }) {
+  const c = settings.clickup;
+  const [token, setToken] = useState(c?.token || '');
+  const [list, setList] = useState(c?.listId || '');
+  const [listName, setListName] = useState(c?.listName || '');
+  const { msg, busy, run } = useAction();
+  if (c?.source === 'env') {
+    return <ProviderHead p="clickup" status={<StateTag kind="good">connected via env</StateTag>}>
+      <div className="text-ink2 text-[12.5px]">Set by <span className="mono">OBZERVER_CLICKUP_TOKEN</span> and <span className="mono">OBZERVER_CLICKUP_LIST</span> = <span className="mono">{c.listId}</span>. Change the environment variables to update it.</div>
+    </ProviderHead>;
+  }
+  const body = { clickup: { token, listId: list, listName } };
+  return (
+    <ProviderHead p="clickup" status={c ? <span className="text-ink2 text-[12.5px]">Creating tasks in list <span className="text-ink">{c.listName || c.listId}</span></span> : null}
+      action={c && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!window.confirm('Disconnect ClickUp? Linked tasks stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { clickup: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
+      <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr] gap-3">
+        <Field label="API token" hint="ClickUp → avatar → Settings → Apps → API Token (starts with pk_)">
+          <input className="input mono" type="password" autoComplete="off" placeholder="pk_…" value={token} onChange={(e) => setToken(e.target.value)} />
+        </Field>
+        <Field label="List" hint="paste the list's URL (…/v/li/901234567) or its id; new tasks go here">
+          <input className="input mono" placeholder="https://app.clickup.com/…/v/li/…" value={list} onChange={(e) => { setList(e.target.value); setListName(''); }} />
+        </Field>
+      </div>
+      <div className="flex items-center gap-2">
+        <button className="btn" disabled={busy || !token} onClick={() => run(async () => { const r = await api<{ detail: string; listName?: string }>('/api/settings/trackers/clickup/test', { method: 'POST', json: body }); if (r.listName) setListName(r.listName); return r.detail; })}><PlugZap size={13} />Test</button>
+        <button className="btn btn-primary" disabled={busy || !token || !list} onClick={() => run(async () => {
+          const r = await api<{ listName?: string }>('/api/settings/trackers/clickup/test', { method: 'POST', json: body });
+          await api('/api/settings/trackers', { method: 'PUT', json: { clickup: { token, listId: list, listName: r.listName || listName } } }); onSaved(); return 'Saved.';
+        })}>Save</button>
+        <Note msg={msg} />
+      </div>
+    </ProviderHead>
+  );
+}
+
+export function TrelloForm({ settings, onSaved }: { settings: TrackerSettings; onSaved: () => void }) {
+  const t = settings.trello;
+  const [apiKey, setApiKey] = useState(t?.apiKey || '');
+  const [token, setToken] = useState(t?.token || '');
+  const [boards, setBoards] = useState<Array<{ id: string; name: string }>>(t ? [{ id: t.boardId, name: t.boardName || t.boardId }] : []);
+  const [boardId, setBoardId] = useState(t?.boardId || '');
+  const [lists, setLists] = useState<Array<{ id: string; name: string }>>(t ? [{ id: t.listId, name: t.listName || t.listId }, { id: t.doneListId, name: t.doneListName || t.doneListId }] : []);
+  const [listId, setListId] = useState(t?.listId || '');
+  const [doneListId, setDoneListId] = useState(t?.doneListId || '');
+  const { msg, busy, run } = useAction();
+  if (t?.source === 'env') {
+    return <ProviderHead p="trello" status={<StateTag kind="good">connected via env</StateTag>}>
+      <div className="text-ink2 text-[12.5px]">Set by <span className="mono">OBZERVER_TRELLO_KEY</span>, <span className="mono">_TOKEN</span>, <span className="mono">_LIST</span> and <span className="mono">_DONE_LIST</span>. Change the environment variables to update it.</div>
+    </ProviderHead>;
+  }
+  const loadLists = (board: string) => run(async () => {
+    const r = await api<{ detail: string; lists: Array<{ id: string; name: string }> }>('/api/settings/trackers/trello/test', { method: 'POST', json: { trello: { apiKey, token, boardId: board } } });
+    setLists(r.lists);
+    const done = r.lists.find((l) => /done|complete|closed/i.test(l.name));
+    setListId(r.lists[0]?.id || ''); setDoneListId(done?.id || r.lists.at(-1)?.id || '');
+    return `${r.detail}. Pick the lists.`;
+  });
+  const name = (arr: Array<{ id: string; name: string }>, id: string) => arr.find((x) => x.id === id)?.name;
+  return (
+    <ProviderHead p="trello" status={t ? <span className="text-ink2 text-[12.5px]">Creating cards in <span className="text-ink">{t.boardName || 'board'} → {t.listName || 'list'}</span>, done list <span className="text-ink">{t.doneListName || '—'}</span></span> : null}
+      action={t && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!window.confirm('Disconnect Trello? Linked cards stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { trello: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
+      <div className="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-3 items-end">
+        <Field label="API key" hint={<>From a Power-Up at <span className="mono">trello.com/power-ups/admin</span> → API key</>}>
+          <input className="input mono" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+        </Field>
+        <Field label="Token" hint="generated from the same page (Token link next to the key)">
+          <input className="input mono" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+        </Field>
+        <button className="btn mb-[18px]" disabled={busy || !apiKey || !token} onClick={() => run(async () => {
+          const r = await api<{ detail: string; boards: Array<{ id: string; name: string }> }>('/api/settings/trackers/trello/test', { method: 'POST', json: { trello: { apiKey, token } } });
+          setBoards(r.boards); return r.detail;
+        })}><PlugZap size={13} />Connect</button>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <Field label="Board">
+          <select className="select" value={boardId} disabled={!boards.length} onChange={(e) => { setBoardId(e.target.value); if (e.target.value) loadLists(e.target.value); }}>
+            <option value="">{boards.length ? 'Pick a board' : 'Connect first'}</option>
+            {boards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </select>
+        </Field>
+        <Field label="New cards go to">
+          <select className="select" value={listId} disabled={!lists.length} onChange={(e) => setListId(e.target.value)}>
+            {!lists.length && <option value="">Pick a board first</option>}
+            {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+          </select>
+        </Field>
+        <Field label="Done list" hint="moving a card here starts verification">
+          <select className="select" value={doneListId} disabled={!lists.length} onChange={(e) => setDoneListId(e.target.value)}>
+            {!lists.length && <option value="">Pick a board first</option>}
+            {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+          </select>
+        </Field>
+      </div>
+      <div className="flex items-center gap-2">
+        <button className="btn btn-primary" disabled={busy || !apiKey || !token || !boardId || !listId || !doneListId} onClick={() => run(async () => {
+          await api('/api/settings/trackers', { method: 'PUT', json: { trello: {
+            apiKey, token, boardId, boardName: name(boards, boardId), listId, listName: name(lists, listId), doneListId, doneListName: name(lists, doneListId),
+          } } });
+          onSaved(); return 'Saved.';
+        })}>Save</button>
+        <Note msg={msg} />
+      </div>
+    </ProviderHead>
   );
 }
 
