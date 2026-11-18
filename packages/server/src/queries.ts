@@ -2,6 +2,7 @@
 import type { Db, Row } from './db.js';
 import type { StackFrame } from '@obzerver/node/protocol';
 import { VERSION } from './version.js';
+import { openSecretCount, secretGroups } from './secrets.js';
 import { band, baseline, typical, historySplit, hybridOperations, hybridSeries, hybridTotals, historyErrorCount, usualWindow, rawOldest } from './history.js';
 
 // ------------------------------------------------------------------ types
@@ -181,7 +182,7 @@ export function meta(db: Db) {
   const counts = db.get<{ traces: number; errors: number; logs: number }>('SELECT (SELECT COUNT(*) FROM traces) traces, (SELECT COUNT(*) FROM errors) errors, (SELECT COUNT(*) FROM logs) logs')!;
   const unreadAlerts = db.get<{ n: number }>('SELECT COUNT(*) n FROM alert_events WHERE read = 0 AND state = ?', 'firing')!.n;
   const openIssues = db.get<{ n: number }>("SELECT COUNT(*) n FROM issues WHERE status NOT IN ('closed','resolved')")!.n;
-  return { version: VERSION, services, versions, counts, unreadAlerts, openIssues, now: Date.now() };
+  return { version: VERSION, services, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), now: Date.now() };
 }
 
 export function overview(db: Db, w: Window) {
@@ -229,6 +230,8 @@ export function overview(db: Db, w: Window) {
     logCounts: Object.fromEntries(logCounts.map((l) => [l.level, l.n])),
     runtime: runtimeRows.map((r) => ({ service: r.service as string, instance: r.instance as string, cpu: round(r.cpu), rss: r.rss as number, elP99: round(r.el_p99), elu: round(r.elu), ts: r.ts as number })),
     firing,
+    /** Secrets that reached logs in this window, and places still to fix. */
+    secrets: secretSummary(db, w),
   };
 }
 
@@ -262,7 +265,15 @@ function overviewFromHistory(db: Db, w: Window, split: number) {
     logCounts: {},
     runtime: [],
     firing,
+    /** Secrets that reached logs in this window, and places still to fix. */
+    secrets: secretSummary(db, w),
   };
+}
+
+function secretSummary(db: Db, w: Window) {
+  const groups = secretGroups(db, { from: w.from, to: w.to, service: w.service });
+  const open = groups.filter((g) => g.status === 'open');
+  return { open: open.length, inWindow: groups.reduce((a, g) => a + g.inWindow, 0), top: open.slice(0, 3) };
 }
 
 // ------------------------------------------------------------------ operations

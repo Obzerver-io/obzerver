@@ -2,7 +2,7 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, X, Search, Target, Radio, Sparkles } from 'lucide-react';
+import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, X, Search, Target, Radio, Sparkles, ShieldAlert } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { time } from '../lib/format';
 import { useEffect, useState } from 'react';
@@ -17,6 +17,7 @@ const NAV = [
   ] },
   { title: 'Diagnose', items: [
     { to: '/errors', label: 'Errors', Icon: Bug },
+    { to: '/secrets', label: 'Secrets in logs', Icon: ShieldAlert, badge: 'secrets' },
     { to: '/logs', label: 'Logs', Icon: ScrollText },
     { to: '/services', label: 'Services', Icon: Boxes },
     { to: '/queries', label: 'Queries', Icon: Database },
@@ -60,7 +61,7 @@ export function Layout() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0 };
+  const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, secrets: win.meta?.openSecrets || 0 };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); document.getElementById('global-search')?.focus(); }
@@ -89,7 +90,7 @@ export function Layout() {
                   {({ isActive }) => (<>
                     <it.Icon size={15} style={{ color: isActive ? '#ff3d7f' : undefined }} />
                     <span className="flex-1">{it.label}</span>
-                    {it.badge && badges[it.badge] > 0 && <span className="text-[10px] font-semibold px-1.5 rounded-full" style={{ background: it.badge === 'alerts' ? '#d03b3b' : '#2a2a36', color: '#fff' }}>{badges[it.badge]}</span>}
+                    {it.badge && badges[it.badge] > 0 && <span className="text-[10px] font-semibold px-1.5 rounded-full" style={{ background: it.badge === 'alerts' || it.badge === 'secrets' ? '#d03b3b' : '#2a2a36', color: '#fff' }}>{badges[it.badge]}</span>}
                   </>)}
                 </NavLink>
               ))}

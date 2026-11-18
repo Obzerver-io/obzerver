@@ -380,7 +380,9 @@ export class Agent implements AgentHooks {
   }
 
   makeErrorEvent(err: unknown, trace: Trace | null, { status, unhandled, route }: { status?: number | null; unhandled: boolean; route?: string | null }): WireError {
-    const ev = buildError(err, { cwd: this.cwd, redactor: this.redactor, sourceOptions: this.options.sourceContext, handled: !unhandled });
+    const found = new Set<string>();
+    const ev = buildError(err, { cwd: this.cwd, redactor: this.watching(found), sourceOptions: this.options.sourceContext, handled: !unhandled });
+    if (found.size) this.reportSecrets(found, 'error', { logger: null, level: 'error', operation: route || trace?.name || null, traceId: trace ? trace.traceId : null, sample: ev.message });
     return {
       ...ev,
       handled: !unhandled,
@@ -417,7 +419,7 @@ export class Agent implements AgentHooks {
     let out: WireSpan[] = trace.spans.map((s) => ({
       id: s.id, parentId: s.parentId, name: s.name, kind: s.kind,
       start: +(s.start - t0).toFixed(3), duration: +(s.end! - s.start).toFixed(3), self: +selfOf(s).toFixed(3),
-      attrs: Object.keys(s.attrs).length ? s.attrs : undefined, error: s.error || undefined,
+      attrs: Object.keys(s.attrs).length ? this.redactor.value(s.attrs) : undefined, error: s.error ? this.redactor.string(s.error) : undefined,
     }));
     const sc = this.options.spanCollapse;
     if (sc) {
@@ -527,11 +529,39 @@ export class Agent implements AgentHooks {
     const store = als.getStore();
     const t = store?.trace;
     if (t) t.logs++;
+    const found = new Set<string>();
+    const text = this.redactor.string(String(message), (r) => found.add(r)).slice(0, 8000);
+    const cleanAttrs = attrs ? this.redactor.value(attrs, (r) => found.add(r)) : undefined;
     this.transport.push('logs', {
-      ts: Date.now(), level, message: this.redactor.string(String(message)).slice(0, 8000), logger: logger || null,
+      ts: Date.now(), level, message: text, logger: logger || null,
       traceId: t ? t.traceId : null, spanId: store?.span ? store.span.id : null,
-      attrs: attrs ? this.redactor.value(attrs) : undefined,
+      attrs: cleanAttrs,
     });
+    if (found.size) this.reportSecrets(found, 'log', { logger: logger || null, level, operation: t ? t.name : null, traceId: t ? t.traceId : null, sample: text });
+  }
+
+  /** The agent's redactor, also collecting which secret rules matched. */
+  private watching(found: Set<string>): Redactor {
+    return { string: (x, f) => this.redactor.string(x, (r) => { found.add(r); f?.(r); }), value: (v, f) => this.redactor.value(v, (r) => { found.add(r); f?.(r); }) };
+  }
+
+  private readonly secretSeen = new Map<string, { at: number; pending: number }>();
+  /**
+   * A secret was about to leave the process in a log line or an error message. It is already redacted;
+   * report that it happened, and where, so the code that logs it can be fixed. Each place is reported at
+   * most once a minute; repeats in between are counted into the next report.
+   */
+  reportSecrets(rules: Set<string>, source: 'log' | 'error', where: { logger: string | null; level: string | null; operation: string | null; traceId: string | null; sample: string }): void {
+    if (!this.transport) return;
+    const now = Date.now();
+    for (const rule of rules) {
+      const key = `${source}|${rule}|${where.logger}|${where.operation}`;
+      const seen = this.secretSeen.get(key);
+      if (seen && now - seen.at < 60000) { seen.pending++; continue; }
+      this.secretSeen.set(key, { at: now, pending: 0 });
+      if (this.secretSeen.size > 500) this.secretSeen.delete(this.secretSeen.keys().next().value as string);
+      this.transport.push('secrets', { ts: now, source, rule, ...where, sample: where.sample.slice(0, 300), count: 1 + (seen?.pending ?? 0) });
+    }
   }
 
   captureError(err: unknown, extra: { handled?: boolean; operation?: string; standalone?: boolean } = {}): void {

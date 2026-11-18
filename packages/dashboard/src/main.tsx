@@ -12,6 +12,7 @@ import Operation from './pages/Operation';
 import Execution from './pages/Execution';
 import Traces from './pages/Traces';
 import Errors from './pages/Errors';
+import Secrets from './pages/Secrets';
 import ErrorGroup from './pages/ErrorGroup';
 import Logs from './pages/Logs';
 import Services from './pages/Services';
@@ -90,6 +91,7 @@ function App() {
             <Route path="traces/:traceId" element={<TraceRedirect />} />
             <Route path="map" element={<ServiceMap />} />
             <Route path="errors" element={<Errors />} />
+            <Route path="secrets" element={<Secrets />} />
             <Route path="errors/:fp" element={<ErrorGroup />} />
             <Route path="logs" element={<Logs />} />
             <Route path="services" element={<Services />} />

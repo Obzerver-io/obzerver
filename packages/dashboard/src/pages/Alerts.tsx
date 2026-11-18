@@ -20,6 +20,7 @@ const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'te
   job_silence: [{ key: 'windowMin', label: 'Silence tolerance (minutes)', type: 'number' }],
   log_pattern: [{ key: 'pattern', label: 'Message contains', type: 'text' }, { key: 'levels', label: 'Levels', type: 'levels' }, { key: 'logger', label: 'Logger / context', type: 'text' }, { key: 'threshold', label: 'Fire above N lines', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   new_error_group: [],
+  secret_leak: [],
   event_loop_delay: [{ key: 'threshold', label: 'p99 delay (ms)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   memory: [{ key: 'threshold', label: 'RSS (MB)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   cpu: [{ key: 'threshold', label: 'CPU (%)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
@@ -52,7 +53,7 @@ export default function Alerts() {
           cols={[
             { key: 's', label: 'State', render: (r) => !r.enabled ? <StateTag kind="neutral">disabled</StateTag> : r.state === 'firing' ? <StateTag kind="crit">firing</StateTag> : <StateTag kind="good">ok</StateTag> },
             { key: 'n', label: 'Rule', render: (r) => <div><div className="font-medium">{r.name}</div><div className="text-mute text-[11.5px]">{types[r.type]?.family} · {types[r.type]?.label}{r.params.mode === 'anomaly' ? ' · anomaly' : r.params.threshold != null && r.type !== 'silence' ? ` ${r.params.op || '>'} ${r.params.threshold}${unit(r.type)}` : ''}{r.params.windowMin ? ` over ${r.params.windowMin}m` : ''}{r.params.service ? ` · ${r.params.service}` : ''}{r.params.route ? ` ${r.params.route}` : ''}</div></div> },
-            { key: 'v', label: 'Current', num: true, render: (r) => r.type === 'new_error_group' ? <span className="text-mute">event</span> : r.last_value != null ? `${num(Math.round(r.last_value * 100) / 100)}${unit(r.type) ? ` ${unit(r.type)}` : ''}` : '—' },
+            { key: 'v', label: 'Current', num: true, render: (r) => r.type === 'new_error_group' || r.type === 'secret_leak' ? <span className="text-mute">event</span> : r.last_value != null ? `${num(Math.round(r.last_value * 100) / 100)}${unit(r.type) ? ` ${unit(r.type)}` : ''}` : '—' },
             { key: 'c', label: 'Channels', render: (r) => <div className="flex gap-1">{r.channels.map((c: any, i: number) => <span key={i} className="pill">{c.type}</span>)}{r.create_issue && <span className="pill">issue</span>}</div> },
             { key: 'ch', label: 'Last change', num: true, render: (r) => <span className="text-mute">{ago(r.last_change)}</span> },
             { key: 'a', label: '', render: (r) => (

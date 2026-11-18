@@ -43,7 +43,8 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Agent hand-off** | **Copy agent prompt** on failed or slow executions gives a markdown brief with the error, source lines, top spans by self time and logs. |
 | **Ask Obzeri** | A chat panel in the dashboard (**Ask Obzeri** in the top bar, ⌘I). Ask in plain language, in any language: *"Which endpoint spends the most time in the database?"*, *"Did the Redis timeouts cause the checkout errors?"*. The model answers only by calling the same read-only tools as the MCP server, and every answer shows its **data sources, time range, evidence, links to traces and executions, and a confidence level**, all checked by the server before you see them. Anthropic or any OpenAI-compatible endpoint (including a local model). |
 | **History & baselines** | Every hour, raw telemetry is rolled up into compact summaries kept for **13 months** (raw data is kept for days). From them Obzerver knows **what is normal for each route, job, database and host at this hour of the week**: charts show the normal range, routes and executions say "usually 180 ms at this hour", anomaly alerts stop firing on the daily 09:00 rush, and the assistant and MCP clients get `get_baseline` and `get_history` ("which version was most stable this month?"). |
-| **MCP server** | Read-only, 26 tools (`get_overview`, `get_baseline`, `get_history`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
+| **Secrets in logs** | When a password, token, API key, private key or card number reaches a log line or an error message, it is **redacted before it leaves your process** (and again on the server, as a safety net). Obzerver then raises a **critical alert and issue** naming the place in your code: service, route or job, and logger. The value is never stored. |
+| **MCP server** | Read-only, 27 tools (`get_overview`, `list_secret_leaks`, `get_baseline`, `get_history`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
 
 ## Quick start
 
@@ -162,7 +163,7 @@ What the image does:
 | `forwardLogs` | `true` | Forward console output |
 | `spanCollapse` | `{ threshold: 20, keepSlowest: 3 }` | `false` keeps every span |
 | `sourceContext` | `{ linesOfContext: 5, maxFrames: 5 }` | Source lines on in-app frames |
-| `redaction` | on | Built-in key and pattern redaction (auth headers, cookies, bearer/JWT, AWS keys, PEM, card numbers) plus your own `keys` and `patterns` |
+| `redaction` | on | Built-in key and pattern redaction (passwords in `key=value`, `key: value` and JSON form, connection-string passwords, auth headers, cookies, bearer/JWT, AWS, GitHub, Stripe, Slack and Google keys, PEM private keys, card numbers with a Luhn check) plus your own `keys` and `patterns`. Secrets found in logs and error messages are also reported (rule and place, never the value): see *Secrets in logs* |
 | `http.ignore` | `['/favicon.ico']` | Strings, regexes, `{ method, path }` or predicates |
 | `http.getUserId` | `req.user.id`/`sub` | Users view |
 | `http.capture` | headers on failure | `{ headers: [...], body: true \| { maxBytes }, slowerThanMs: 2000 }` |
@@ -236,6 +237,33 @@ One Obzerver server can hold several **projects**: products, clients or teams th
 ### Status pages
 
 Create a page under **Respond → Status pages**, add components (an app, optionally narrowed to a route or job, with an optional latency limit) and publish it. The public page is served at `https://<your-obzerver>/status/<slug>` and as JSON at `/api/public/status/<slug>` (CORS-enabled, no password even if `OBZERVER_PASSWORD` is set). A component is *degraded*, *partial outage* or *major outage* based on the lower bound of a 95% confidence interval on its failure rate over the last 10 minutes, so a handful of errors on low traffic doesn't flip it to an outage.
+
+### Secrets in logs
+
+A `console.log(req.body)` in a login handler, or an error message that includes a connection string, quietly puts secrets into logs. Obzerver catches it on both sides:
+
+- **In your process (SDK):**
+  - Log lines (message and attributes), error messages and stacks, and span details are redacted before they are sent.
+  - The SDK also reports *that* it redacted something: which rule and where (route or job, logger, level, trace), never the value.
+  - Each place is reported at most once a minute, with a count.
+- **On the server:** everything that arrives is scanned again (older SDKs, `redaction: false`, text that slipped past) and redacted before storage.
+- **Rules:**
+  - Passwords as `password=…`, `password: …` or JSON.
+  - Passwords inside connection strings (`postgres://user:pass@…`).
+  - Bearer tokens and JWTs.
+  - AWS, GitHub, Stripe, Slack and Google keys, `client_secret`/`api_key`/`access_token` values, and PEM private keys.
+  - Card numbers, which must pass a card prefix and a Luhn check, so timestamps and ids don't count.
+  - Placeholders (`***`, `null`, `${PASSWORD}`, `[REDACTED]`) are ignored.
+- **When a new place leaks:**
+  - A **critical issue** is opened (and reopened if it comes back after being marked fixed). It can be sent to GitHub, Linear, ClickUp or Trello like any issue.
+  - The built-in **Secret leaked into logs** alert fires at once, on every channel you give it. It is created in every project and can be edited or disabled.
+- **Dashboard:**
+  - A red banner on the Overview, and a red badge on **Diagnose → Secrets in logs**.
+  - Each place with a redacted example, every occurrence with its trace, and *Mark fixed* / *Ignore*.
+- **API:**
+  - `GET /api/secrets`, `GET/POST /api/secrets/:fingerprint`.
+  - MCP `list_secret_leaks`.
+- **Retention:** findings are kept for at least 90 days whatever the raw-data retention, as evidence for the fix.
 
 ### Long-term history and baselines
 
@@ -330,7 +358,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.8.7`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.8.8`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

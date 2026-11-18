@@ -18,6 +18,7 @@ export interface Meta {
   counts: { traces: number; errors: number; logs: number };
   unreadAlerts: number;
   openIssues: number;
+  openSecrets?: number;
 }
 
 interface Ctx {

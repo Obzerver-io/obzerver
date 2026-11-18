@@ -144,6 +144,22 @@ export interface ServiceInfo {
   frameworks?: string[];
 }
 
+export interface WireSecret {
+  ts: number;
+  /** Where it was about to leak: a log line or an error message. */
+  source: 'log' | 'error';
+  rule: string;
+  logger: string | null;
+  level: string | null;
+  /** The route or job running at the time, when there was one. */
+  operation: string | null;
+  traceId: string | null;
+  /** The text as stored, with the secret already replaced. */
+  sample: string;
+  /** Occurrences folded into this report (the SDK reports each place at most once a minute). */
+  count: number;
+}
+
 export interface IngestPayload {
   sdk?: { name: string; version: string };
   service: ServiceInfo;
@@ -152,11 +168,13 @@ export interface IngestPayload {
   traces?: WireTrace[];
   errors?: WireError[];
   logs?: WireLog[];
+  /** Secrets that were found (and redacted) in logs or error messages: which rule and where, never the value. */
+  secrets?: WireSecret[];
   runtime?: WireRuntime[];
   metrics?: WireMetric[];
 }
 
-export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics';
+export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets';
 
 export interface QueueItems {
   traces: WireTrace;
@@ -164,4 +182,5 @@ export interface QueueItems {
   logs: WireLog;
   runtime: WireRuntime;
   metrics: WireMetric;
+  secrets: WireSecret;
 }

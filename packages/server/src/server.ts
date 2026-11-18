@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
+import { openSecretCount, secretFindings, secretGroups } from './secrets.js';
 import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
 import { Db, getSetting, setSetting, randomKey, retention, type Row } from './db.js';
 import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
@@ -111,7 +112,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const ingests = new Map<string, Ingest>();
   const ingestFor = (slug: string): Ingest => {
     let i = ingests.get(slug);
-    if (!i) { i = createIngest(projects.db(slug), { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); } }); ingests.set(slug, i); }
+    if (!i) { i = createIngest(projects.db(slug), { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); }, onSecret: (e) => { void alerts.onSecretLeak(e); } }); ingests.set(slug, i); }
     return i;
   };
   const ingest: Ingest = (payload) => projects.run(DEFAULT_PROJECT, () => ingestFor(DEFAULT_PROJECT)(payload));
@@ -242,6 +243,21 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: 'not found' });
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/meta', async () => Q.meta(db));
+  // Secret leaks: places in the code that log secrets (redacted), and their findings.
+  app.get<WQ>('/api/secrets', async (req) => {
+    const ww = w(req.query);
+    return { groups: secretGroups(db, { from: ww.from, to: ww.to, service: ww.service, status: req.query.status || null }), open: openSecretCount(db) };
+  });
+  app.get<{ Params: { fp: string } }>('/api/secrets/:fp', async (req, reply) => {
+    const g = secretGroups(db, { from: 0, to: Date.now() }).find((x) => x.fingerprint === req.params.fp);
+    return g ? { ...g, findings: secretFindings(db, g.fingerprint) } : reply.code(404).send({ error: 'not found' });
+  });
+  app.post<{ Params: { fp: string }; Body: { status?: string } }>('/api/secrets/:fp', async (req, reply) => {
+    const status = req.body?.status;
+    if (status !== 'open' && status !== 'resolved' && status !== 'ignored') return reply.code(400).send({ error: 'status must be open, resolved or ignored' });
+    const r = db.run('UPDATE secret_groups SET status = ?, resolved_at = ? WHERE fingerprint = ?', status, status === 'open' ? null : Date.now(), req.params.fp);
+    return r.changes ? { ok: true } : reply.code(404).send({ error: 'not found' });
+  });
   app.get<WQ>('/api/overview', async (req) => Q.overview(db, w(req.query)));
   app.get<WQ>('/api/operations', async (req) => Q.operations(db, w(req.query), req.query.kind || 'http'));
   app.get<WQ>('/api/operation', async (req, reply) => {

@@ -1,6 +1,7 @@
 import { withProject } from './projects.js';
 import { percentile } from './queries.js';
 import { baseline, type Baseline } from './history.js';
+import { describeLeak, type SecretGroupEvent } from './secrets.js';
 import type { Db, Row } from './db.js';
 import type { NewErrorGroup } from './ingest.js';
 import { alertEmail, parseRecipients, sendMail } from './mailer.js';
@@ -8,7 +9,8 @@ import { BURN_ALERTS, burnRate, toSlo, type BurnSpeed } from './slos.js';
 
 export type RuleType =
   | 'error_rate' | 'p95_latency' | 'avg_latency' | 'throughput' | 'job_failure_rate' | 'job_queue_wait'
-  | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric' | 'slo_burn';
+  | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric' | 'slo_burn'
+  | 'secret_leak';
 
 export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family: string }> = {
   error_rate: { label: 'Request error rate (5xx %)', unit: '%', family: 'Request' },
@@ -26,6 +28,7 @@ export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family:
   cpu: { label: 'CPU', unit: '%', family: 'Runtime' },
   custom_metric: { label: 'Custom metric', unit: '', family: 'Custom' },
   slo_burn: { label: 'SLO burn rate', unit: '×', family: 'SLO' },
+  secret_leak: { label: 'Secret leaked into logs', unit: '', family: 'Security' },
 };
 
 export const isRuleType = (t: unknown): t is RuleType => typeof t === 'string' && t in RULE_TYPES;
@@ -177,6 +180,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
       return { value: Math.min(long.rate, short.rate), n: long.total };
     }
     case 'new_error_group':
+    case 'secret_leak':
       return null;
   }
 }
@@ -200,6 +204,7 @@ function inMute(rule: Rule, now = new Date()): boolean {
 export interface Alerts {
   evaluate(now?: number): Promise<void>;
   onNewErrorGroup(g: NewErrorGroup): Promise<void>;
+  onSecretLeak(e: SecretGroupEvent): Promise<void>;
   test(rule: Rule): Promise<Delivery[]>;
 }
 
@@ -257,7 +262,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb }: 
 
   async function evaluate(now = Date.now()): Promise<void> {
     for (const rule of loadRules()) {
-      if (rule.type === 'new_error_group') continue;
+      if (rule.type === 'new_error_group' || rule.type === 'secret_leak') continue;
       try {
         const p = rule.params;
         const m = measure(db, rule.type, p, now);
@@ -309,9 +314,42 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb }: 
     }
   }
 
+  /**
+   * A secret reached a log line or an error message (already redacted). Always opens (or reopens) a
+   * critical issue, whatever the alert rules say, and notifies every enabled "secret leaked" rule at once.
+   */
+  async function onSecretLeak(e: SecretGroupEvent): Promise<void> {
+    const what = describeLeak(e);
+    const msg = `${e.kind === 'reopened' ? 'Leaked again after being marked fixed' : 'Leaked'}: ${what}${e.version ? ` — version ${e.version}` : ''}. `
+      + `It was redacted ${e.detectedBy === 'sdk' ? 'by the SDK before leaving the process' : 'by the server before being stored'}; fix the code that logs it, and rotate the secret if it may have been exposed elsewhere.`;
+    const link = publicUrl ? withProject(`${publicUrl}/secrets?fp=${e.fingerprint}`) : null;
+    const now = Date.now();
+    const g = db.get<{ issue_id: number | null }>('SELECT issue_id FROM secret_groups WHERE fingerprint = ?', e.fingerprint);
+    const issue = g?.issue_id ? db.get<{ id: number; status: string; timeline: string }>('SELECT id, status, timeline FROM issues WHERE id = ?', g.issue_id) : null;
+    if (issue) {
+      const tl = (() => { try { return JSON.parse(issue.timeline || '[]'); } catch { return []; } })();
+      tl.push({ ts: now, text: msg });
+      db.run("UPDATE issues SET status = CASE WHEN status IN ('resolved', 'closed') THEN 'open' ELSE status END, updated = ?, timeline = ? WHERE id = ?", now, JSON.stringify(tl), issue.id);
+    } else {
+      const r = db.run(`INSERT INTO issues(title, status, severity, description, source_type, source_ref, service, created, updated, timeline) VALUES(?, 'open', 'critical', ?, 'secret', ?, ?, ?, ?, ?)`,
+        `Secret leak: ${what}`.slice(0, 200), `${msg}\n\nExample (redacted): ${e.sample}`, e.fingerprint, e.service, now, now, JSON.stringify([{ ts: now, text: 'Opened automatically: a secret reached the logs' }]));
+      db.run('UPDATE secret_groups SET issue_id = ? WHERE fingerprint = ?', Number(r.lastId), e.fingerprint);
+      onIssueOpened?.(Number(r.lastId));
+    }
+    for (const rule of loadRules().filter((r) => r.type === 'secret_leak')) {
+      if ((rule.params.service && rule.params.service !== e.service) || inMute(rule)) continue;
+      const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, 'firing', e.count, msg, '[]');
+      db.run("UPDATE alert_rules SET last_change = ?, last_eval = ?, last_value = ? WHERE id = ?", now, now, e.count, rule.id);
+      const deliveries = await deliver(rule, 'firing', e.count, msg, link);
+      db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
+    }
+    log?.(`secret leak: ${what}`);
+  }
+
   return {
     evaluate,
     onNewErrorGroup,
+    onSecretLeak,
     test: (rule) => deliver(rule, 'test', 0, `Test notification for "${rule.name}"`, publicUrl ?? null),
   };
 }

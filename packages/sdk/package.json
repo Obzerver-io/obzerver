@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.8.7",
+  "version": "0.8.8",
   "description": "Zero-config observability SDK for Express and Fastify",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -17,6 +17,10 @@
       "types": "./dist/protocol.d.ts",
       "default": "./dist/protocol.js"
     },
+    "./secrets": {
+      "types": "./dist/secrets.d.ts",
+      "default": "./dist/secrets.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -26,7 +30,7 @@
   ],
   "scripts": {
     "build": "tsc -p .",
-    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts",
+    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [

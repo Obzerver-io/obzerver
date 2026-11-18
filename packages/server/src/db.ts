@@ -120,6 +120,19 @@ CREATE TABLE IF NOT EXISTS incidents (
 );
 CREATE INDEX IF NOT EXISTS incidents_page ON incidents(page_id, created);
 
+-- Secrets that reached logs or error messages (see secrets.ts). Only the rule and where, never the value.
+CREATE TABLE IF NOT EXISTS secret_groups (
+  fingerprint TEXT PRIMARY KEY, service TEXT NOT NULL, source TEXT NOT NULL, rule TEXT NOT NULL, logger TEXT, operation TEXT,
+  first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open',
+  resolved_at INTEGER, issue_id INTEGER, detected_by TEXT, first_version TEXT, last_sample TEXT, last_trace_id TEXT
+);
+CREATE TABLE IF NOT EXISTS secret_findings (
+  id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, ts INTEGER NOT NULL, service TEXT, version TEXT, instance TEXT, level TEXT,
+  trace_id TEXT, sample TEXT, count INTEGER NOT NULL DEFAULT 1, detected_by TEXT
+);
+CREATE INDEX IF NOT EXISTS secret_findings_ts ON secret_findings(ts);
+CREATE INDEX IF NOT EXISTS secret_findings_fp ON secret_findings(fingerprint, ts);
+
 -- Long-term roll-ups (see history.ts): hourly rows ('h'), merged into daily rows ('d') as they age.
 CREATE TABLE IF NOT EXISTS history (
   res TEXT NOT NULL, series TEXT NOT NULL, t INTEGER NOT NULL, service TEXT NOT NULL, kind TEXT NOT NULL,
@@ -218,11 +231,21 @@ export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null }
     add('Slow p95 latency', 'p95_latency', { mode: 'threshold', windowMin: 10, threshold: 1500, op: '>', minRequests: 20 });
     setSetting(db, 'starter_alerts', '1');
   }
+  // Every project, including ones created before 0.8.8, gets the secret-leak alert once (it can be edited or disabled).
+  if (!getSetting(db, 'secret_alert')) {
+    if (!db.get("SELECT 1 FROM alert_rules WHERE type = 'secret_leak'")) {
+      db.run('INSERT INTO alert_rules(name, type, params, channels, created, builtin, create_issue) VALUES(?, ?, ?, ?, ?, 1, 0)',
+        'Secret leaked into logs', 'secret_leak', '{}', '[{"type":"inapp"}]', Date.now());
+    }
+    setSetting(db, 'secret_alert', '1');
+  }
 }
 
 export function retention(db: Db, days: number): void {
   const cutoff = Date.now() - days * 86400000;
   db.tx(() => {
     for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events']) db.run(`DELETE FROM ${t} WHERE ts < ?`, cutoff);
+    // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.
+    db.run('DELETE FROM secret_findings WHERE ts < ?', Math.min(cutoff, Date.now() - 90 * 86400000));
   });
 }

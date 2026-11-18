@@ -1,0 +1,114 @@
+import { useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ShieldAlert, ShieldCheck, ExternalLink } from 'lucide-react';
+import { api, useApi } from '../lib/api';
+import { useWin, useLinkQS } from '../lib/ctx';
+import { num, ago, time } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, StateTag, OpName, HoverTip } from '../components/ui';
+
+const exact = (t: number) => new Date(t).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZoneName: 'short' });
+
+/** Where secrets reached logs or error messages: each place to fix, how often, and a redacted example. */
+export default function Secrets() {
+  const win = useWin();
+  const link = useLinkQS();
+  const nav = useNavigate();
+  const [sp, setSp] = useSearchParams();
+  const [status, setStatus] = useState<'open' | 'resolved' | 'ignored' | ''>('open');
+  const { data, error, reload } = useApi<{ groups: any[]; open: number }>(`/api/secrets${win.q({ status })}`, [win.tick, status]);
+  const selected = sp.get('fp');
+  const detail = useApi<any>(selected ? `/api/secrets/${selected}` : null, [selected, win.tick]);
+  const select = (fp: string | null) => setSp((cur) => { const n = new URLSearchParams(cur); if (fp) n.set('fp', fp); else n.delete('fp'); return n; }, { replace: true });
+  const setGroupStatus = async (fp: string, s: string) => {
+    await api(`/api/secrets/${fp}`, { method: 'POST', json: { status: s } });
+    reload(); detail.reload();
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader icon={<ShieldAlert size={18} style={{ color: '#ff6b6b' }} />} title="Secrets in logs"
+        sub="Passwords, tokens, API keys, private keys and card numbers that reached a log line or an error message. They are redacted before storage (the value is never kept); each row is a place in your code that logs one." />
+
+      {data && data.open > 0 && (
+        <div className="rounded-xl border px-4 py-3 flex items-start gap-3" style={{ borderColor: '#6b2330', background: 'rgba(208,59,59,.10)' }}>
+          <ShieldAlert size={18} className="shrink-0 mt-0.5" style={{ color: '#ff6b6b' }} />
+          <div className="text-[13px] leading-relaxed">
+            <b style={{ color: '#ffb0b0' }}>{data.open} place{data.open === 1 ? '' : 's'} in your code log{data.open === 1 ? 's' : ''} secrets.</b>{' '}
+            <span className="text-ink2">Fix the log line, then mark it resolved. If a secret may have been exposed before it was redacted (other log sinks, stdout, a log shipper), rotate it.</span>
+          </div>
+        </div>
+      )}
+
+      {selected && (
+        <Card title={detail.data ? <span className="inline-flex items-center gap-2"><span style={{ color: '#ff9b9b' }}>{detail.data.label}</span><span className="text-mute font-normal">in {detail.data.source === 'error' ? 'an error message' : 'logs'}</span></span> : 'Leak'}
+          right={<button className="btn btn-ghost h-6" onClick={() => select(null)}>Close</button>}>
+          {detail.error ? <ErrorBox error={detail.error} /> : !detail.data ? <Spinner /> : (
+            <div className="flex flex-col gap-4 text-[12.5px]">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div><div className="text-mute">Where</div><div className="font-medium">{detail.data.service}</div><div className="text-ink2">{detail.data.operation ? <OpName name={detail.data.operation} /> : 'outside a request or job'}</div></div>
+                <div><div className="text-mute">Logger</div><div className="font-medium mono">{detail.data.logger || '—'}</div><div className="text-mute">{detail.data.detectedBy === 'sdk' ? 'Redacted by the SDK, in the process' : 'Redacted by the server, before storage'}</div></div>
+                <div><div className="text-mute">Seen</div><div className="font-medium">{num(detail.data.count)} times</div><div className="text-ink2">first <HoverTip tip={exact(detail.data.firstSeen)}>{ago(detail.data.firstSeen)}</HoverTip>{detail.data.firstVersion ? ` in ${detail.data.firstVersion}` : ''} · last <HoverTip tip={exact(detail.data.lastSeen)}>{ago(detail.data.lastSeen)}</HoverTip></div></div>
+                <div className="flex flex-col items-start gap-1.5">
+                  <div className="text-mute">Status</div>
+                  <div className="flex gap-1.5">
+                    {detail.data.status !== 'resolved' && <button className="btn h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'resolved')}><ShieldCheck size={13} />Mark fixed</button>}
+                    {detail.data.status === 'open' && <button className="btn btn-ghost h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'ignored')}>Ignore</button>}
+                    {detail.data.status !== 'open' && <button className="btn btn-ghost h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'open')}>Reopen</button>}
+                    {detail.data.issueId && <button className="btn btn-ghost h-7" onClick={() => nav(link(`/issues/${detail.data.issueId}`))}><ExternalLink size={12} />Issue #{detail.data.issueId}</button>}
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div className="text-mute mb-1">Example, as stored</div>
+                <pre className="mono text-[12px] whitespace-pre-wrap break-all rounded-md border border-line px-3 py-2" style={{ background: '#101016' }}>{highlight(detail.data.sample || '')}</pre>
+              </div>
+              <div>
+                <div className="text-mute mb-1">Recent occurrences</div>
+                <DataTable rows={detail.data.findings} rowKey={(f: any) => `${f.ts}${f.traceId}`} onRow={(f: any) => f.traceId && nav(link(`/traces/${f.traceId}`))} cols={[
+                  { key: 't', label: 'Time', render: (f: any) => <HoverTip tip={exact(f.ts)}>{time(f.ts, true)}</HoverTip> },
+                  { key: 'v', label: 'Version', render: (f: any) => <span className="mono">{f.version || '—'}</span> },
+                  { key: 'i', label: 'Instance', render: (f: any) => <span className="mono text-ink2">{f.instance || '—'}</span> },
+                  { key: 'c', label: 'Count', num: true, render: (f: any) => num(f.count) },
+                  { key: 's', label: 'Text (redacted)', render: (f: any) => <span className="mono text-[11.5px] text-ink2 truncate inline-block max-w-[520px] align-bottom">{highlight(f.sample || '')}</span> },
+                  { key: 'tr', label: 'Trace', render: (f: any) => (f.traceId ? <span className="mono text-[11.5px]" style={{ color: '#ff9cc0' }}>{f.traceId.slice(0, 8)}…</span> : <span className="text-mute">—</span>) },
+                ]} />
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
+
+      <Card pad={false} title={<Seg value={status} onChange={setStatus} options={[{ id: 'open', label: 'To fix' }, { id: 'resolved', label: 'Fixed' }, { id: 'ignored', label: 'Ignored' }, { id: '', label: 'All' }]} />}>
+        <div className="pt-2">
+          {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
+            <DataTable rows={data.groups} initialSort="last" rowKey={(g: any) => g.fingerprint} onRow={(g: any) => select(g.fingerprint)}
+              empty={<Empty title={status === 'open' ? 'No secrets in your logs' : 'Nothing here'} icon={<ShieldCheck size={20} className="text-[#3fb68b]" />}>
+                The SDK redacts passwords, tokens, keys and card numbers before logs leave your process, and the server checks again on arrival. Anything that gets through shows up here with a critical alert.
+              </Empty>}
+              cols={[
+                { key: 'r', label: 'What leaked', sort: (g: any) => g.label, render: (g: any) => (
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium" style={{ color: g.status === 'open' ? '#ff9b9b' : undefined }}>{g.label}</span>
+                    {g.status !== 'open' && <StateTag kind={g.status === 'resolved' ? 'good' : 'neutral'}>{g.status === 'resolved' ? 'fixed' : g.status}</StateTag>}
+                  </div>
+                ) },
+                { key: 's', label: 'In', render: (g: any) => <span className="text-ink2">{g.source === 'error' ? 'error message' : 'log line'}</span> },
+                { key: 'w', label: 'Where', sort: (g: any) => `${g.service} ${g.operation}`, render: (g: any) => <div className="min-w-0"><div>{g.service}</div><div className="text-mute text-[11.5px]">{g.operation ? <OpName name={g.operation} /> : 'outside a request or job'}{g.logger ? ` · ${g.logger}` : ''}</div></div> },
+                { key: 'ex', label: 'Example (redacted)', render: (g: any) => <span className="mono text-[11.5px] text-ink2 truncate inline-block max-w-[380px] align-bottom">{highlight(g.sample || '')}</span> },
+                { key: 'win', label: 'In window', num: true, sort: (g: any) => g.inWindow, render: (g: any) => num(g.inWindow) },
+                { key: 'c', label: 'Total', num: true, sort: (g: any) => g.count, render: (g: any) => num(g.count) },
+                { key: 'first', label: 'First seen', sort: (g: any) => g.firstSeen, render: (g: any) => <span className="text-ink2"><HoverTip tip={exact(g.firstSeen)}>{ago(g.firstSeen)}</HoverTip>{g.firstVersion ? <span className="text-mute"> · {g.firstVersion}</span> : ''}</span> },
+                { key: 'last', label: 'Last seen', sort: (g: any) => g.lastSeen, render: (g: any) => <HoverTip tip={exact(g.lastSeen)} className="text-ink2">{ago(g.lastSeen)}</HoverTip> },
+              ]} />
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}
+
+/** Shows [REDACTED] as a red tag inside the stored text. */
+function highlight(text: string) {
+  const parts = text.split('[REDACTED]');
+  return parts.map((p, i) => <span key={i}>{p}{i < parts.length - 1 && <span className="rounded px-1 mx-px" style={{ background: 'rgba(208,59,59,.22)', color: '#ff9b9b' }}>[REDACTED]</span>}</span>);
+}

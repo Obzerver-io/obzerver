@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom';
-import { Bell, ArrowRight, History } from 'lucide-react';
+import { Bell, ArrowRight, History, ShieldAlert } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, delta, ago, enc } from '../lib/format';
@@ -40,6 +40,16 @@ export default function Overview() {
     <div className="flex flex-col gap-4">
       <PageHeader title="Overview" sub={`${win.meta?.services.length || 0} application${win.meta?.services.length === 1 ? '' : 's'} reporting · ${ref === k.usual && ref ? `changes vs ${k.usual.description}` : ref ? 'changes vs the previous window' : 'drag across any chart to zoom'}`} />
       {data.fromHistory && <HistoryNote note={data.fromHistory.note} />}
+      {data.secrets?.open > 0 && (
+        <button className="text-left rounded-xl border px-4 py-3 flex items-center gap-3 hover:brightness-110" style={{ borderColor: '#6b2330', background: 'rgba(208,59,59,.12)' }} onClick={() => nav(link('/secrets'))}>
+          <ShieldAlert size={20} className="shrink-0" style={{ color: '#ff6b6b' }} />
+          <div className="min-w-0 flex-1 text-[13px]">
+            <div><b style={{ color: '#ffb0b0' }}>Secrets are reaching your logs</b> <span className="text-ink2">· {data.secrets.open} place{data.secrets.open === 1 ? '' : 's'} to fix{data.secrets.inWindow ? ` · ${num(data.secrets.inWindow)} in this window` : ''} · redacted before storage</span></div>
+            <div className="text-ink2 truncate text-[12px] mt-0.5">{data.secrets.top.map((g: any) => `${g.label} in ${g.source === 'error' ? 'error messages' : 'logs'} of ${g.service}${g.operation ? ` at ${g.operation}` : ''}`).join(' · ')}</div>
+          </div>
+          <span className="btn h-7 shrink-0">Review</span>
+        </button>
+      )}
       {data.firing.length > 0 && (
         <div className="card px-4 py-2.5 flex items-center gap-3 cursor-pointer" style={{ borderColor: '#5a2328', background: 'rgba(208,59,59,.08)' }} onClick={() => nav(link('/alerts'))}>
           <Bell size={15} style={{ color: STATUS.crit }} />

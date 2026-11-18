@@ -5,6 +5,7 @@ import type { Db } from './db.js';
 import { VERSION } from './version.js';
 import { listSlos } from './slos.js';
 import { pageView, toPage } from './status.js';
+import { secretGroups } from './secrets.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 
 const PROTOCOL = '2025-06-18';
@@ -161,6 +162,12 @@ const TOOLS: Tool[] = [
     name: 'get_service_map', description: 'Services, queues, databases and external hosts with call volumes and error rates.',
     inputSchema: schema({ ...common }),
     run: (db, a) => Q.serviceMap(db, win(a)),
+  },
+  {
+    name: 'list_secret_leaks',
+    description: 'Places where a secret (password, token, API key, private key, card number, connection-string password) reached a log line or an error message. The secret itself is never stored: each place has the rule that matched, the service, route/job and logger, a redacted example, how often it happened in the window and overall, and status (open = still to fix, resolved, ignored). Detected by the SDK before the data left the process, or by the server as a safety net.',
+    inputSchema: schema({ minutes: common.minutes, service: common.service, status: { type: 'string', enum: ['open', 'resolved', 'ignored'] } }),
+    run: (db, a) => { const ww = win(a); return secretGroups(db, { from: ww.from, to: ww.to, service: ww.service, status: (a.status as string) || null }); },
   },
   {
     name: 'get_baseline',

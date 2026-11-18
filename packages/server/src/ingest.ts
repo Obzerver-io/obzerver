@@ -1,5 +1,6 @@
 import type { IngestPayload } from '@obzerver/node/protocol';
 import type { Db } from './db.js';
+import { recordFinding, scanText, type SecretGroupEvent } from './secrets.js';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown, max = 2000): string | null => (v == null ? null : String(v).slice(0, max));
@@ -10,7 +11,7 @@ export interface IngestCounts { traces: number; spans: number; errors: number; l
 export type Ingest = (payload: IngestPayload) => IngestCounts;
 
 /** Validates and stores one SDK batch in a single transaction. */
-export function createIngest(db: Db, { onNewErrorGroup }: { onNewErrorGroup?: (g: NewErrorGroup) => void } = {}): Ingest {
+export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewErrorGroup?: (g: NewErrorGroup) => void; onSecret?: (e: SecretGroupEvent) => void } = {}): Ingest {
   const st = {
     upsertService: db.prepare(`INSERT INTO services(id, first_seen, last_seen, environment, sdk, node, frameworks, instances)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?)
@@ -45,6 +46,20 @@ export function createIngest(db: Db, { onNewErrorGroup }: { onNewErrorGroup?: (g
     const newGroups: NewErrorGroup[] = [];
     const counts: IngestCounts = { traces: 0, spans: 0, errors: 0, logs: 0, runtime: 0, metrics: 0 };
     const list = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
+    const secretEvents: SecretGroupEvent[] = [];
+    // Which route or job a log line belongs to: from this batch, else from what is already stored.
+    const traceNames = new Map<string, string>();
+    for (const t of list(payload.traces)) if (t && typeof t.traceId === 'string' && t.name) traceNames.set(t.traceId, String(t.name).slice(0, 300));
+    const operationOf = (traceId: unknown): string | null => {
+      if (typeof traceId !== 'string' || !traceId) return null;
+      const known = traceNames.get(traceId);
+      if (known) return known;
+      return db.get<{ name: string }>('SELECT name FROM traces WHERE trace_id = ? LIMIT 1', traceId)?.name ?? null;
+    };
+    const found = (f: Omit<Parameters<typeof recordFinding>[1], 'service' | 'version' | 'instance'>) => {
+      const e = recordFinding(db, { ...f, service, version, instance });
+      if (e) secretEvents.push(e);
+    };
 
     db.tx(() => {
       const existing = db.get<{ instances: string | null }>('SELECT instances FROM services WHERE id = ?', service);
@@ -80,8 +95,15 @@ export function createIngest(db: Db, { onNewErrorGroup }: { onNewErrorGroup?: (g
         if (!e || !e.fingerprint) continue;
         const ts = num(e.ts) || now;
         const handled = e.handled ? 1 : 0;
-        st.error.run(ts, service, version, instance, str(e.traceId, 64), str(e.fingerprint, 32), str(e.class, 200), str(e.message, 2000),
-          str(e.stack, 8000), json(e.frames), handled, num(e.httpStatus ?? e.status), str(e.operation, 300), str(e.kind, 20), str(e.userId, 200), str(e.code, 100));
+        // Safety net: a secret in an error message is redacted before it is stored, and reported.
+        const msg = scanText(str(e.message, 2000));
+        const stack = scanText(str(e.stack, 8000));
+        e.message = msg.text ?? e.message;
+        for (const rule of new Set([...msg.rules, ...stack.rules])) {
+          found({ ts, source: 'error', rule, logger: null, level: 'error', operation: str(e.operation, 300), traceId: str(e.traceId, 64), sample: msg.text || stack.text || '', count: 1, detectedBy: 'server' });
+        }
+        st.error.run(ts, service, version, instance, str(e.traceId, 64), str(e.fingerprint, 32), str(e.class, 200), msg.text,
+          stack.text, json(e.frames), handled, num(e.httpStatus ?? e.status), str(e.operation, 300), str(e.kind, 20), str(e.userId, 200), str(e.code, 100));
         counts.errors++;
         const g = db.get<{ status: string; resolved_at: number | null }>('SELECT status, resolved_at FROM error_groups WHERE fingerprint = ?', e.fingerprint);
         if (!g) {
@@ -95,8 +117,25 @@ export function createIngest(db: Db, { onNewErrorGroup }: { onNewErrorGroup?: (g
 
       for (const l of list(payload.logs)) {
         if (!l) continue;
-        st.log.run(num(l.ts) || now, service, instance, str(l.level, 10) || 'info', str(l.message, 8000) || '', str(l.logger, 100), str(l.traceId, 64), str(l.spanId, 32), json(l.attrs));
+        const ts = num(l.ts) || now;
+        const msg = scanText(str(l.message, 8000) || '');
+        const attrs = scanText(json(l.attrs));
+        st.log.run(ts, service, instance, str(l.level, 10) || 'info', msg.text || '', str(l.logger, 100), str(l.traceId, 64), str(l.spanId, 32), attrs.text);
         counts.logs++;
+        for (const rule of new Set([...msg.rules, ...attrs.rules])) {
+          found({ ts, source: 'log', rule, logger: str(l.logger, 100), level: str(l.level, 10), operation: operationOf(l.traceId), traceId: str(l.traceId, 64), sample: msg.text || '', count: 1, detectedBy: 'server' });
+        }
+      }
+
+      // Secrets the SDK already redacted, and reports so the code that logs them gets fixed.
+      for (const x of list(payload.secrets)) {
+        if (!x || !x.rule) continue;
+        found({
+          ts: num(x.ts) || now, source: x.source === 'error' ? 'error' : 'log', rule: str(x.rule, 40)!, logger: str(x.logger, 100), level: str(x.level, 10),
+          // The trace's final name (route template) beats what the SDK knew mid-request.
+          operation: operationOf(x.traceId) ?? str(x.operation, 300), traceId: str(x.traceId, 64), sample: scanText(str(x.sample, 300)).text || '',
+          count: Math.max(1, Math.min(1e6, num(x.count) || 1)), detectedBy: 'sdk',
+        });
       }
 
       for (const p of list(payload.runtime)) {
@@ -114,6 +153,7 @@ export function createIngest(db: Db, { onNewErrorGroup }: { onNewErrorGroup?: (g
       }
     });
     if (onNewErrorGroup) for (const g of newGroups) { try { onNewErrorGroup(g); } catch { /* alerting must not break ingest */ } }
+    if (onSecret) for (const e of secretEvents) { try { onSecret(e); } catch { /* alerting must not break ingest */ } }
     return counts;
   };
 }

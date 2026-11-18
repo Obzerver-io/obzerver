@@ -2,6 +2,38 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.8
+
+**Secrets in logs.** A password, token or key that reaches a log line or an error message is redacted on both sides, and raises a critical alert and issue that names the place in the code.
+
+### Added
+- **SDK** (`@obzerver/node`):
+  - Reports every secret it redacts in a log line or an error message: rule, route or job, logger, level, trace, and a redacted example. Never the value. Each place is reported at most once a minute, with a count.
+  - New rules:
+    - Passwords in `key: value` and JSON form.
+    - Connection-string passwords.
+    - GitHub, Stripe, Slack and Google keys.
+    - `client_secret`, `access_token` and similar values.
+  - Card numbers now need a card prefix and a Luhn check. Placeholders are ignored.
+  - Shared detector exported as `@obzerver/node/secrets`.
+- **Server**:
+  - Scans logs (message and attributes) and errors (message and stack) on arrival and redacts before storage, as a safety net for older SDKs or `redaction: false`.
+  - Groups leaks by place (service, source, rule, logger, route or job).
+  - A new place opens a **critical issue** and fires the new **Secret leaked into logs** alert at once. The alert is added to every project, and can be edited or disabled.
+  - A place marked fixed that leaks again is reopened and alerts again. Ignored places stay quiet.
+- **Dashboard**:
+  - **Diagnose → Secrets in logs**, with a red badge.
+  - A red banner on the Overview.
+  - For each place: a redacted example, occurrences with traces, *Mark fixed* / *Ignore*, and a link to the issue.
+- **API and MCP**:
+  - `GET /api/secrets`, `GET/POST /api/secrets/:fingerprint`.
+  - `openSecrets` in `/api/meta`, `secrets` in `/api/overview`.
+  - MCP `list_secret_leaks`, also used by Ask Obzeri.
+- **Demo**: v1.5.0 of shop-api ships a debug line that logs failed logins with the password.
+
+### Fixed
+- Span error text and span attributes (e.g. an outbound URL with a token in the query string) were sent without redaction.
+
 ## v0.8.7
 
 ### Added

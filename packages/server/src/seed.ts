@@ -231,7 +231,12 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
       case 'POST /cart/items': { const s = svc('CartService.addItem'); q(s, 'product', 1.5); q(s, 'cart', 2); t.close(s); status = 201; break; }
       case 'GET /search': { const s = svc('SearchService.query'); q(s, 'search', busy ? 70 : 28); t.close(s); break; }
       case 'GET /users/me': { const s = svc('UsersService.me'); q(s, 'user', 1.2); t.close(s); break; }
-      case 'POST /auth/login': { const s = svc('AuthService.login'); q(s, 'user', 1.4); t.add(s, 'bcrypt.compare', 'function', logn(55, 0.15)); if (chance(0.08)) status = 401; t.close(s); break; }
+      case 'POST /auth/login': {
+        const s = svc('AuthService.login'); q(s, 'user', 1.4); t.add(s, 'bcrypt.compare', 'function', logn(55, 0.15)); if (chance(0.08)) status = 401;
+        // v1.5.0 left a debug line that logs failed logins with the password (the server catches and redacts it).
+        if (status === 401 && version === '1.5.0') log(batch, ts + t.cursor, 'warn', `Login failed for ${userId || 'maya@acme.io'} password: ${['hunter2', 'Winter2026!', 'qwerty123'][Math.floor(rnd() * 3)]}`, traceId, s.id, 'AuthService');
+        t.close(s); break;
+      }
       case 'POST /checkout': {
         const s = svc('CheckoutService.placeOrder');
         q(s, 'cart', 2);
