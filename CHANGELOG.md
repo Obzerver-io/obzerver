@@ -2,6 +2,23 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.7
+
+### Added
+- **Requests and Jobs charts**:
+  - The normal range for each hour, as on the Overview and route pages: *Normal p95* band, *Usual for this hour* line.
+  - **Release markers** for the apps on the page.
+- **Filters on Requests and Jobs**:
+  - **Method**: GET, POST, PUT, PATCH, DELETE, each in its own colour, several at once.
+  - **Mean duration** over the window (≥ / ≤ ms).
+  - **Calls** (or Runs) in the window (≥ / ≤).
+  - Filters live in the URL, so a filtered list can be shared. The title shows "N of M routes". *Clear filters* resets them.
+- `/api/overview` includes `jobBand`.
+
+### Fixed
+- Search and filter inputs: the magnifier icon overlapped the text (input styles now sit below utilities, so `pl-8` applies). This affected every input with an icon.
+- Release markers did not show on bar charts.
+
 ## v0.8.6
 
 ### Added

@@ -204,6 +204,7 @@ export function overview(db: Db, w: Window) {
   const firing = db.all("SELECT id, name, type, last_value, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1");
   const s4 = http.filter((r) => (r.status ?? 0) >= 400 && (r.status ?? 0) < 500).length;
   const httpSeries = series(http, w);
+  const jobSeries = series(jobs, w, 'job');
   // The previous window only counts when raw data really covers it; otherwise there is nothing to compare.
   const oldest = rawOldest(db);
   const prevCovered = oldest != null && oldest <= w.from - (w.to - w.from) + 60000;
@@ -219,7 +220,8 @@ export function overview(db: Db, w: Window) {
     series: httpSeries,
     /** Normal range per bucket (same hour on earlier weeks/days), or null without enough history. */
     band: band(db, { series: 'op', kind: 'http', service: w.service }, httpSeries.points.map((p) => p.t), httpSeries.bucketMs),
-    jobSeries: series(jobs, w, 'job'),
+    jobSeries: jobSeries,
+    jobBand: band(db, { series: 'op', kind: 'job', service: w.service }, jobSeries.points.map((p) => p.t), jobSeries.bucketMs),
     topByTime: [...ops].sort((a, b) => b.totalTime - a.totalTime).slice(0, 6),
     slowest: ops.filter((o) => o.calls >= 3).sort((a, b) => (b.p95 ?? 0) - (a.p95 ?? 0)).slice(0, 6),
     mostFailing: ops.filter((o) => o.failed > 0).sort((a, b) => b.failureRate - a.failureRate).slice(0, 6),
@@ -239,6 +241,7 @@ function overviewFromHistory(db: Db, w: Window, split: number) {
   const s = scope({ ...w, from: Math.max(w.from, split) });
   const rawErrors = w.to > split ? db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE handled = 0 AND ${s.sql}`, ...s.args)!.n : 0;
   const httpSeries = hybridSeries(db, w, 'http', split);
+  const jobHist = hybridSeries(db, w, 'job', split);
   const firing = db.all("SELECT id, name, type, last_value, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1");
   return {
     fromHistory: { until: split, note: 'Older than raw data: numbers come from hourly summaries (latency within ~5%). Users, logs and error details are only kept for the raw-data period.' },
@@ -250,7 +253,8 @@ function overviewFromHistory(db: Db, w: Window, split: number) {
     },
     series: httpSeries,
     band: band(db, { series: 'op', kind: 'http', service: w.service }, httpSeries.points.map((p) => p.t as number), httpSeries.bucketMs),
-    jobSeries: hybridSeries(db, w, 'job', split),
+    jobSeries: jobHist,
+    jobBand: band(db, { series: 'op', kind: 'job', service: w.service }, jobHist.points.map((p) => p.t as number), jobHist.bucketMs),
     topByTime: [...ops].sort((a, b) => b.totalTime - a.totalTime).slice(0, 6),
     slowest: ops.filter((o) => o.calls >= 3).sort((a, b) => (b.p95 ?? 0) - (a.p95 ?? 0)).slice(0, 6),
     mostFailing: ops.filter((o) => o.failed > 0).sort((a, b) => b.failureRate - a.failureRate).slice(0, 6),

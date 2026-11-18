@@ -58,6 +58,10 @@ export function TimeChart({ data, series, height = 180, fmt = (v: number) => Str
   const [sel, setSel] = useState<{ a?: number; b?: number }>({});
   const span = data.length > 1 ? data[data.length - 1].t - data[0].t : 3600e3;
   const hasBars = series.some((s) => s.type === 'bar');
+  // Bar charts use a category axis, where a reference line needs an exact bucket: snap each marker to its bucket.
+  const step = data.length > 1 ? data[1].t - data[0].t : span;
+  const marks = (markers || []).filter((m) => !data.length || (m.t >= data[0].t && m.t <= data[data.length - 1].t + step))
+    .map((m) => ({ ...m, x: hasBars && data.length ? data.reduce((best, d) => (d.t <= m.t && d.t > best ? d.t : best), data[0].t) : m.t }));
   return (
     <div style={{ height }} className="select-none">
       <ResponsiveContainer width="100%" height="100%">
@@ -80,7 +84,7 @@ export function TimeChart({ data, series, height = 180, fmt = (v: number) => Str
             return <Area key={s.key} dataKey={s.key} stackId={s.stack} stroke={s.color} strokeWidth={2} fill={s.color} fillOpacity={0.14} dot={false} activeDot={{ r: 4, stroke: 'var(--color-panel)', strokeWidth: 2 }} isAnimationActive={false} connectNulls />;
           })}
           {refLines?.map((r) => <ReferenceLine key={`y${r.y}${r.label}`} y={r.y} stroke={r.color || '#82829a'} strokeDasharray="4 4" label={{ value: r.label, position: 'insideBottomRight', fill: r.color || '#82829a', fontSize: 10 }} />)}
-          {markers?.map((m) => <ReferenceLine key={`${m.t}${m.label}`} x={m.t} stroke={m.color || '#ff6b9d'} strokeDasharray="3 3" label={{ value: m.label, position: 'insideTopLeft', fill: m.color || '#ff6b9d', fontSize: 10 }} />)}
+          {marks.map((m) => <ReferenceLine key={`${m.t}${m.label}`} x={m.x} stroke={m.color || '#ff6b9d'} strokeDasharray="3 3" label={{ value: m.label, position: 'insideTopLeft', fill: m.color || '#ff6b9d', fontSize: 10 }} />)}
           {sel.a && sel.b && <ReferenceArea x1={sel.a} x2={sel.b} fill="#ff3d7f" fillOpacity={0.12} stroke="#ff3d7f" strokeOpacity={0.4} />}
         </ComposedChart>
       </ResponsiveContainer>

@@ -91,7 +91,7 @@ export function StatusBadge({ status }: { status: number | null | undefined }) {
 
 export function Method({ m }: { m?: string | null }) {
   if (!m) return null;
-  const c: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070' };
+  const c = METHOD_COLORS;
   return <span className="mono text-[10.5px] font-semibold w-[44px] inline-block" style={{ color: c[m] || 'var(--color-ink2)' }}>{m}</span>;
 }
 
@@ -222,6 +222,9 @@ export function Field({ label, children, hint }: { label: string; children: Reac
 }
 
 /** Instant styled tooltip (fixed-positioned, so tables with overflow don't clip it). */
+/** HTTP method colours, shared by route names and the method filter. */
+export const METHOD_COLORS: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070' };
+
 export function HoverTip({ tip, children, className = '' }: { tip: ReactNode; children: ReactNode; className?: string }) {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   return (
