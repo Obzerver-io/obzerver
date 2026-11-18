@@ -1,0 +1,143 @@
+// Regenerates the README screenshots (docs/screenshots/*.png) from a freshly seeded demo, so the docs show
+// the dashboard as it is in this release. Run after `npm run build`:
+//   npm run screenshots
+// Needs Playwright with Chromium (not a dependency of the project):
+//   npm i -g playwright && npx playwright install chromium
+//
+// The "Ask Obzeri" shot needs a model. A tiny stand-in model server is started here: it calls the real
+// read-only tools (list_operations, list_slow_executions) and words an answer from what they return, so every
+// number and link in that screenshot comes from the demo's actual data, checked by the server as usual.
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const out = path.join(root, 'docs/screenshots');
+const PORT = Number(process.env.SCREENSHOT_PORT || 4555);
+const BASE = `http://127.0.0.1:${PORT}`;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'obzerver-shots-'));
+const dbFile = path.join(dir, 'obzerver.db');
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+type Json = Record<string, any>;
+
+async function loadPlaywright(): Promise<any> {
+  const name = 'playwright';
+  for (const from of [path.join(root, 'package.json'), path.join(process.cwd(), 'package.json')]) {
+    try { return createRequire(from)(name); } catch { /* try the next place */ }
+  }
+  try { return await import(name); } catch { /* fall through */ }
+  try {
+    const global = spawn('npm', ['root', '-g']);
+    const dirOut = await new Promise<string>((r) => { let s = ''; global.stdout.on('data', (d) => { s += d; }); global.on('close', () => r(s.trim())); });
+    return createRequire(path.join(dirOut, 'noop.js'))(name);
+  } catch { /* not installed */ }
+  console.error('Playwright is needed: npm i -g playwright && npx playwright install chromium');
+  process.exit(1);
+}
+
+/** A stand-in Anthropic Messages API: two real tool calls, then an answer worded from their results. */
+function fakeModel(): Promise<string> {
+  const srv = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; }).on('end', () => {
+      const body = JSON.parse(raw) as Json;
+      const results = (body.messages as Json[]).filter((m) => m.role === 'user' && Array.isArray(m.content)).flatMap((m) => m.content).filter((c: Json) => c.type === 'tool_result');
+      const send = (j: Json) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); };
+      if (!body.tools?.length) return send({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'OK' }] });
+      const tool = (id: string, name: string, input: Json, text?: string) => send({ stop_reason: 'tool_use', content: [...(text ? [{ type: 'text', text }] : []), { type: 'tool_use', id, name, input }] });
+      if (results.length === 0) return tool('t1', 'list_operations', { minutes: 1440, sort: 'totalTime', limit: 5 }, 'Looking at which routes spend the most time today.');
+      const ops = JSON.parse(results[0].content) as Json[];
+      const top = ops[0];
+      if (results.length === 1) return tool('t2', 'list_slow_executions', { minutes: 1440, limit: 3 });
+      const exec = (JSON.parse(results[1].content) as Json[])[0];
+      send({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't3', name: 'answer', input: {
+        summary: `**${top.name}** (${top.service}) spends the most time today: ${top.calls} calls, p95 ${Math.round(top.p95)} ms.\n\n- It accounts for ${Math.round(top.totalTime / 1000)} s of total server time.\n- ${ops[1] ? `Next is ${ops[1].name} with ${Math.round(ops[1].totalTime / 1000)} s.` : ''}\n\nStart from the slowest execution below.`,
+        evidence: [
+          { claim: 'Highest total time of all routes', value: `${Math.round(top.totalTime / 1000)} s · ${top.calls} calls`, tool: 'list_operations' },
+          { claim: 'Route p95', value: `${Math.round(top.p95)} ms`, tool: 'list_operations' },
+        ],
+        links: [
+          { kind: 'operation', ref: top.name, service: top.service, opKind: 'http', label: top.name },
+          ...(exec ? [{ kind: 'execution', ref: String(exec.id), label: `Slowest execution today · ${Math.round(exec.duration)} ms` }] : []),
+        ],
+        confidence: 'high', confidenceReason: 'Measured directly over the whole day.',
+        followUps: ['Which query is slowest in this route?', 'Did it get worse after the last release?'],
+      } }] });
+    });
+  });
+  return new Promise((r) => srv.listen(0, '127.0.0.1', () => { srv.unref(); r(`http://127.0.0.1:${(srv.address() as AddressInfo).port}`); }));
+}
+
+async function main() {
+  const pw = await loadPlaywright();
+  console.log('seeding a demo server…');
+  const server = spawn(process.execPath, [path.join(root, 'packages/server/dist/cli.js'), '--db', dbFile, '--port', String(PORT), '--seed'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  server.stdout.on('data', (d) => { log += d; });
+  server.stderr.on('data', (d) => { log += d; });
+  const stop = () => { try { server.kill(); } catch { /* gone */ } };
+  process.on('exit', stop);
+  for (let i = 0; i < 240 && !/filled \d+ weeks of history/.test(log); i++) await wait(500);
+  if (!/filled/.test(log)) { console.error(log); throw new Error('the demo server did not finish seeding'); }
+  for (let i = 0; i < 40; i++) { try { if ((await fetch(`${BASE}/api/meta`)).ok) break; } catch { /* starting */ } await wait(250); }
+
+  // Ids for the execution shots: a checkout that called billing, and an unhandled error with source.
+  const db = new DatabaseSync(dbFile, { readOnly: true } as never);
+  const distributed = db.prepare(`SELECT t.id FROM traces t WHERE t.service = 'shop-api' AND t.name = 'POST /checkout' AND t.failed = 0
+    AND EXISTS (SELECT 1 FROM traces b WHERE b.trace_id = t.trace_id AND b.service <> t.service) ORDER BY t.ts DESC LIMIT 1`).get() as Json | undefined;
+  const failed = db.prepare(`SELECT t.id FROM traces t JOIN errors e ON e.trace_id = t.trace_id WHERE t.failed = 1 AND e.handled = 0 AND e.frames IS NOT NULL AND e.frames <> '[]'
+    ORDER BY t.ts DESC LIMIT 1`).get() as Json | undefined;
+  const secret = db.prepare("SELECT fingerprint FROM secret_groups WHERE status = 'open' ORDER BY last_seen DESC LIMIT 1").get() as Json | undefined;
+  db.close();
+
+  await fetch(`${BASE}/api/settings/ai`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'anthropic', apiKey: 'sk-ant-screenshots-000000000000', baseUrl: await fakeModel() }) });
+
+  const browser = await pw.chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors: string[] = [];
+  page.on('pageerror', (e: Error) => errors.push(e.message));
+  fs.mkdirSync(out, { recursive: true });
+  const shot = async (name: string, url: string, prepare?: () => Promise<void>) => {
+    await page.goto(BASE + url, { waitUntil: 'networkidle' });
+    await wait(1200);
+    if (prepare) await prepare();
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(out, `${name}.png`) });
+    console.log(`  ${name}.png`);
+  };
+
+  await shot('overview', '/?range=24h');
+  await shot('requests', '/requests?range=24h');
+  if (distributed) await shot('execution-distributed', `/executions/${distributed.id}`);
+  if (failed) await shot('execution-error', `/executions/${failed.id}`, async () => { await page.locator('text=/source|Stack/i').first().scrollIntoViewIfNeeded().catch(() => {}); });
+  await shot('operation', `/operations/http/shop-api/${encodeURIComponent('POST /checkout')}?range=24h`);
+  await shot('releases', '/releases?range=24h&service=shop-api&version=1.5.0');
+  await shot('profiler', '/profiler?range=24h', async () => { await page.locator('h2', { hasText: 'Memory' }).first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' })); await wait(300); });
+  await shot('secrets', `/secrets?range=24h${secret ? `&fp=${secret.fingerprint}` : ''}`);
+  await shot('ask-obzeri', '/?range=24h', async () => {
+    await page.getByRole('button', { name: 'Ask Obzeri' }).click();
+    await page.locator('aside[aria-label="Ask Obzeri"] textarea').fill('Which endpoint spends the most time today?');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('text=Data sources', { timeout: 30000 });
+    await wait(500);
+  });
+  await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* ignore */ } });
+  await shot('service-map', '/map?range=24h');
+  await shot('slo', '/slos?range=24h');
+  await shot('integrations', '/integrations');
+  await shot('status-page', '/status/acme');
+
+  await browser.close();
+  stop();
+  fs.rmSync(dir, { recursive: true, force: true });
+  if (errors.length) { console.error('page errors:\n' + errors.join('\n')); process.exit(1); }
+  console.log(`done: ${out}`);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });

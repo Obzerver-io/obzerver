@@ -108,7 +108,7 @@ export function Layout() {
       </aside>
       <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen ? 480 : 0 }}>
         <header className="h-[52px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14]">
-          <form className="relative flex-1 min-w-[150px] max-w-[300px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
+          <form className="relative flex-1 min-w-[110px] max-w-[300px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
             <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
             <input id="global-search" className="input pl-8 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
             <span className="kbd absolute right-2 top-1/2 -translate-y-1/2">/</span>
@@ -118,12 +118,21 @@ export function Layout() {
             <option value="">All applications</option>
             {win.meta?.services.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
           </select>
-          <div className="seg">
-            {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
-          </div>
+          {askOpen ? (
+            // Narrow bar while the assistant is open: the same ranges as a compact list.
+            <select className="select w-[74px]" value={win.range === 'custom' ? '' : win.range} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
+              {win.range === 'custom' && <option value="">custom</option>}
+              {RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+            </select>
+          ) : (
+            <div className="seg">
+              {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
+            </div>
+          )}
           <RangePicker />
-          <button className={`btn ask-btn ${askOpen ? 'on' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-pressed={askOpen}>
-            <Sparkles size={13} className="text-brand" />Ask Obzeri
+          {/* With the panel open the bar is narrower: the button keeps only its icon (the panel says what it is). */}
+          <button className={`btn ask-btn ${askOpen ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
+            <Sparkles size={13} className="text-brand" />{!askOpen && 'Ask Obzeri'}
           </button>
           <button className="btn" onClick={() => win.setLive(!win.live)} title="Auto-refresh every 30s">
             <span className={`w-1.5 h-1.5 rounded-full ${win.live && win.range !== 'custom' ? 'live-dot' : ''}`} style={{ background: win.live && win.range !== 'custom' ? '#0ca30c' : '#55556a' }} />

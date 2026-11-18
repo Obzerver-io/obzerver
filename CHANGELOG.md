@@ -2,6 +2,16 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.9
+
+### Changed
+- **Docs**:
+  - All README screenshots retaken on this release.
+  - New screenshots: Requests, Ask Obzeri, Secrets in logs and Integrations.
+- `npm run screenshots` (`scripts/screenshots.ts`) seeds a demo and retakes every screenshot. It runs on each release.
+- **Top bar with Ask Obzeri open**: the Ask button keeps only its icon and the range buttons become a compact list, so nothing is cut off on a 1440px screen.
+- MCP `get_operation` no longer includes the chart band, so answers stay under the assistant's tool-result limit.
+
 ## v0.8.8
 
 **Secrets in logs.** A password, token or key that reaches a log line or an error message is redacted on both sides, and raises a critical alert and issue that names the place in the code.

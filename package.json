@@ -1,7 +1,7 @@
 {
   "name": "obzerver",
   "private": true,
-  "version": "0.8.8",
+  "version": "0.8.9",
   "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
   "workspaces": [
@@ -19,6 +19,7 @@
     "seed": "node packages/server/dist/cli.js seed",
     "demo": "node scripts/demo.ts",
     "traffic": "node scripts/traffic.ts",
+    "screenshots": "node scripts/screenshots.ts",
     "dev:dashboard": "npm run dev -w @obzerver/dashboard"
   },
   "engines": {

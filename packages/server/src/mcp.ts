@@ -54,7 +54,7 @@ const TOOLS: Tool[] = [
   {
     name: 'get_operation', description: 'One route or job: stats, status codes, latency histogram, where the time goes (own time per span), error groups, and recent executions.',
     inputSchema: schema({ ...common, name: { type: 'string', description: 'e.g. "GET /orders/:id"' }, kind: { type: 'string', enum: ['http', 'job'] }, filter: { type: 'string', enum: ['all', 'failed', 'slow'] } }, ['name']),
-    run: (db, a) => { const { series: _s, ...r } = Q.operation(db, win(a), { kind: a.kind || 'http', name: a.name, service: a.service, filter: a.filter || 'all', limit: 15 }); return r; },
+    run: (db, a) => { const { series: _s, band: _b, ...r } = Q.operation(db, win(a), { kind: a.kind || 'http', name: a.name, service: a.service, filter: a.filter || 'all', limit: 15 }); return r; },
   },
   {
     name: 'list_slow_executions', description: 'Slowest individual requests/jobs in the window.',

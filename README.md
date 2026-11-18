@@ -13,10 +13,14 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 
 | | |
 |---|---|
+| ![Requests with normal range, release markers and filters](docs/screenshots/requests.png) | ![Operation with its usual numbers](docs/screenshots/operation.png) |
 | ![Distributed execution](docs/screenshots/execution-distributed.png) | ![Error with source](docs/screenshots/execution-error.png) |
-| ![Operation](docs/screenshots/operation.png) | ![Releases](docs/screenshots/releases.png) |
-| ![Service map](docs/screenshots/service-map.png) | ![Profiler](docs/screenshots/profiler.png) |
-| ![SLO with error budget burn-down](docs/screenshots/slo.png) | ![Public status page](docs/screenshots/status-page.png) |
+| ![Ask Obzeri](docs/screenshots/ask-obzeri.png) | ![Secrets in logs](docs/screenshots/secrets.png) |
+| ![Releases with runtime comparison](docs/screenshots/releases.png) | ![Profiler](docs/screenshots/profiler.png) |
+| ![Service map](docs/screenshots/service-map.png) | ![SLO with error budget burn-down](docs/screenshots/slo.png) |
+| ![Integrations](docs/screenshots/integrations.png) | ![Public status page](docs/screenshots/status-page.png) |
+
+*Screenshots are regenerated from the seeded demo for every release: `npm run build && npm run screenshots` (needs Playwright with Chromium).*
 
 ## What you get
 
@@ -358,7 +362,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.8.8`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.8.9`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
