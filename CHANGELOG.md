@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.11
+
+### Changed
+- **Ready to self-host from the published image**:
+  - The image is `ghcr.io/kfiross/obzerver` (tags `0.8.11`, `0.8`, `latest`, for amd64 and arm64), carrying the repository as its OCI source.
+  - `docker-compose.yml` now pulls that image, so a user needs only that one file: `curl -O …/docker-compose.yml && docker compose up -d`. `OBZERVER_VERSION` pins a version.
+  - Building from a checkout moved to `docker-compose.build.yml`.
+- **Release workflow**: optional Docker Hub publishing alongside GHCR. Set the `DOCKERHUB_IMAGE` variable and the `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` secrets. The same tags are pushed, and the README becomes the Docker Hub page.
+- `repository`, `homepage` and `bugs` added to every package, so npm links to GitHub.
+- README: real image name, update/pin/build instructions, and what to set up for production.
+
 ## v0.8.10
 
 ### Changed

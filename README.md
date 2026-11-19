@@ -119,19 +119,29 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP), for `linux/amd64` and `linux/arm64`, published to `ghcr.io/<owner>/obzerver` on every release tag.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.8.11`), the minor line (`0.8`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/<owner>/obzerver:0.3
+  ghcr.io/kfiross/obzerver:0.8
 ```
 
-Or with compose (builds from source, settings via env or a `.env` file):
+Or with compose, without cloning anything (settings via env or a `.env` file next to it):
 
 ```bash
+curl -O https://raw.githubusercontent.com/kfiross/obzerver/main/docker-compose.yml
 OBZERVER_PASSWORD=change-me docker compose up -d
 ```
+
+- **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
+- **Pinning a version:** `OBZERVER_VERSION=0.8.11`.
+- **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
+
+**Running it for real:**
+- **One container per data volume.** The database is SQLite.
+- **Back up the volume.** Nothing does this for you.
+- **TLS:** put a reverse proxy (Caddy, nginx, Traefik) in front for HTTPS, and set `OBZERVER_PUBLIC_URL` so alert links point at it.
 
 Your apps keep using the npm SDK and point at the container: `OBZERVER_ENDPOINT=http://<host>:4319`, or `http://obzerver:4319` from containers on the same network.
 
@@ -362,7 +372,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.8.10`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.8.11`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

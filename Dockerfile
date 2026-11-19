@@ -41,7 +41,9 @@ LABEL org.opencontainers.image.title="Obzerver" \
       org.opencontainers.image.description="Zero-config observability for Express and Fastify: collector, dashboard, alerts, SLOs, status pages and MCP" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/kfiross/obzerver" \
+      org.opencontainers.image.url="https://github.com/kfiross/obzerver"
 
 ENV NODE_ENV=production \
     PORT=4319 \

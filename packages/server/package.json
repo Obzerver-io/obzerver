@@ -1,7 +1,16 @@
 {
   "name": "@obzerver/server",
-  "version": "0.8.10",
+  "version": "0.8.11",
   "description": "Obzerver collector, API, alerting, MCP server and dashboard",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kfiross/obzerver.git",
+    "directory": "packages/server"
+  },
+  "homepage": "https://github.com/kfiross/obzerver#readme",
+  "bugs": {
+    "url": "https://github.com/kfiross/obzerver/issues"
+  },
   "type": "module",
   "bin": {
     "obzerver": "dist/cli.js"
@@ -20,7 +29,7 @@
   },
   "dependencies": {
     "@fastify/static": "^8.1.0",
-    "@obzerver/node": "^0.8.10",
+    "@obzerver/node": "^0.8.11",
     "fastify": "^5.2.0",
     "nodemailer": "^7.0.13"
   },

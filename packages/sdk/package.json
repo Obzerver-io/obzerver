@@ -1,7 +1,16 @@
 {
   "name": "@obzerver/node",
-  "version": "0.8.10",
+  "version": "0.8.11",
   "description": "Zero-config observability SDK for Express and Fastify",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kfiross/obzerver.git",
+    "directory": "packages/sdk"
+  },
+  "homepage": "https://github.com/kfiross/obzerver#readme",
+  "bugs": {
+    "url": "https://github.com/kfiross/obzerver/issues"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {

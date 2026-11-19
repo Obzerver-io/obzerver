@@ -1,9 +1,17 @@
 {
   "name": "obzerver",
   "private": true,
-  "version": "0.8.10",
+  "version": "0.8.11",
   "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kfiross/obzerver.git"
+  },
+  "homepage": "https://github.com/kfiross/obzerver#readme",
+  "bugs": {
+    "url": "https://github.com/kfiross/obzerver/issues"
+  },
   "workspaces": [
     "packages/sdk",
     "packages/server",
