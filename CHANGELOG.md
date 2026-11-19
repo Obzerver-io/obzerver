@@ -2,6 +2,15 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.8.10
+
+### Changed
+- **Dashboard builds with Vite 8** (was Vite 6):
+  - Vite 6.4 → **8.3.8**, `@vitejs/plugin-react` 4 → **6.3**, Tailwind and `@tailwindcss/vite` → **4.3.5**.
+  - Production build: about **8s → 0.7s**. Bundle: 991 → 961 kB (gzip 279 → 265 kB).
+  - `vite.config.ts` uses `import.meta.dirname`, ready for Vite's native config loader.
+  - Vite 8 needs Node 20.19+ or 22.12+. The project already requires 22.18+.
+
 ## v0.8.9
 
 ### Changed
