@@ -2,6 +2,13 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.9.0
+
+Version bump: everything up to v0.8.11 rolled into the 0.9 line.
+- The image's minor tag is now `ghcr.io/kfiross/obzerver:0.9`.
+- `docker-compose.yml` defaults to the newest 0.9.x.
+- No functional changes.
+
 ## v0.8.11
 
 ### Changed
