@@ -7,7 +7,7 @@ import { generate } from '../dist/seed.js';
 type Json = Record<string, any>;
 
 const clean = (n: number, now = Date.now()): IngestPayload => ({
-  sdk: { name: '@obzerver/node', version: '0.10.0' },
+  sdk: { name: '@obzerver/node', version: '0.10.1' },
   service: { id: 'site', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
   traces: Array.from({ length: n }, (_, i) => ({
     traceId: i.toString(16).padStart(32, '0'), spanId: i.toString(16).padStart(16, '0'), parentSpanId: null, kind: 'http', name: 'GET /', method: 'GET', route: '/', path: '/',
@@ -44,6 +44,9 @@ test('Simple mode: health, what broke, what changed, what to do', async (t) => {
 
   await t.test('the demo: secrets first, then crashes, the bad release and a fix prompt', async () => {
     await generate(srv.ingest, { hours: 6, rpm: 20 });
+    // The demo's leaking login is random; make sure one leak is there.
+    const leak = { ...clean(1), service: { id: 'shop-api', version: '1.5.0', instance: 'h:1' }, traces: [], logs: [{ ts: Date.now(), level: 'debug', message: 'login attempt password=Sup3rS3cretValue!', logger: 'AuthService', traceId: null, spanId: null }] };
+    assert.equal((await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: leak })).statusCode, 200);
     const h = await get(`/api/simple?range=${6 * 3600e3}`);
     assert.equal(h.health, 'broken');
     assert.equal(h.broke[0].kind, 'secret');
@@ -60,6 +63,17 @@ test('Simple mode: health, what broke, what changed, what to do', async (t) => {
     assert.ok(h.todo.some((x: Json) => x.title === 'Roll back shop-api to 1.4.0'));
     assert.ok(h.todo.length <= 5 && h.todo.every((x: Json) => x.steps.length > 0));
     assert.ok(h.suggestions.length >= 4 && h.suggestions.length <= 6);
+    // Releases: the bad one first for its app, with a before/after and what to do.
+    const rels = (await (async () => { const r = await srv.app.inject({ url: `/api/simple/releases?range=${6 * 3600e3}` }); return r.json() as Json[]; })());
+    const bad = rels.find((r) => r.service === 'shop-api' && r.version === '1.5.0')!;
+    assert.ok(bad.latest);
+    assert.deepEqual([bad.verdict, bad.label, bad.tone], ['regression', 'Made things worse', 'bad']);
+    assert.equal(bad.compare.find((c: Json) => c.label === 'Requests failing').tone, 'bad');
+    assert.ok(bad.newErrors.some((e: Json) => e.class === 'TypeError'));
+    assert.match(bad.advice[0], /^Roll back to 1\.4\.0/);
+    const first = rels.find((r) => r.service === 'shop-api' && r.version === '1.4.0')!;
+    assert.deepEqual([first.latest, first.verdict, first.newErrors.length, first.advice], [false, 'baseline', 0, null]);
+    assert.equal(release.link, '/releases?release=shop-api%401.5.0');
     // No jargon in the headline numbers.
     assert.ok(h.vitals.every((v: Json) => !/p95|5xx|rpm/i.test(`${v.label} ${v.note}`)));
   });

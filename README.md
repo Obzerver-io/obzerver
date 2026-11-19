@@ -11,12 +11,13 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 
 ![Simple mode: is my app healthy?](docs/screenshots/simple-home.png)
 
-The dashboard has two modes, switched from the top bar. **Simple** (the default) answers five questions in plain words: *Is my app healthy? What broke? What changed? What should I do?* and *Ask Obzeri*, with a short sidebar of Home, Alerts, Metrics, Logs and Settings. It's built for people who ship apps without an ops background. **Advanced** has every request, trace, query, release and runtime detail.
+The dashboard has two modes, switched from the top bar. **Simple** (the default) answers five questions in plain words: *Is my app healthy? What broke? What changed? What should I do?* and *Ask Obzeri*, with a short sidebar of Home, Alerts, Releases, Metrics, Logs and Settings. It's built for people who ship apps without an ops background. **Advanced** has every request, trace, query, release and runtime detail.
 
 | | |
 |---|---|
-| ![Simple mode alerts](docs/screenshots/simple-alerts.png) | ![Simple mode metrics](docs/screenshots/simple-metrics.png) |
-| ![Advanced overview](docs/screenshots/overview.png) | ![Simple mode logs](docs/screenshots/simple-logs.png) |
+| ![Simple mode releases](docs/screenshots/simple-releases.png) | ![Simple mode alerts](docs/screenshots/simple-alerts.png) |
+| ![Simple mode metrics](docs/screenshots/simple-metrics.png) | ![Simple mode logs](docs/screenshots/simple-logs.png) |
+| ![Advanced overview](docs/screenshots/overview.png) | |
 | ![Requests with normal range, release markers and filters](docs/screenshots/requests.png) | ![Operation with its usual numbers](docs/screenshots/operation.png) |
 | ![Distributed execution](docs/screenshots/execution-distributed.png) | ![Error with source](docs/screenshots/execution-error.png) |
 | ![Ask Obzeri](docs/screenshots/ask-obzeri.png) | ![Secrets in logs](docs/screenshots/secrets.png) |
@@ -30,7 +31,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 
 | Area | What's captured / shown |
 |---|---|
-| **Simple mode** | A plain-language home for people who just want to know if their app is fine: a health verdict with four vitals (requests working, speed, traffic, server load, each next to what's usual for this time), **what broke** (secrets leaking into logs, apps that stopped reporting, crashes with how many users they hit, failing endpoints and jobs, SLOs missing their goal), **what changed** (deploys that made things better or worse, new kinds of errors, traffic and speed against usual) and **what to do**, most urgent first, with steps and a **Copy fix prompt** for Cursor, Claude Code or Copilot. Alerts become switches (*"Tell me when my app goes down"*) plus an email or Slack field. Metrics, Logs and Settings are simplified the same way. Ask Obzeri answers in plain words here. Pick the default with `OBZERVER_DASHBOARD_MODE`. |
+| **Simple mode** | A plain-language home for people who just want to know if their app is fine: a health verdict with four vitals (requests working, speed, traffic, server load, each next to what's usual for this time), **what broke** (secrets leaking into logs, apps that stopped reporting, crashes with how many users they hit, failing endpoints and jobs, SLOs missing their goal), **what changed** (deploys that made things better or worse, new kinds of errors, traffic and speed against usual) and **what to do**, most urgent first, with steps and a **Copy fix prompt** for Cursor, Claude Code or Copilot. Alerts become switches (*"Tell me when my app goes down"*) plus an email or Slack field. **Releases** shows each deploy as *Looks good / Made things worse / Behaves differently*, with a before/after table, the new errors it brought and what to do (roll back, fix, ship). Metrics, Logs and Settings are simplified the same way. Ask Obzeri answers in plain words here. Pick the default with `OBZERVER_DASHBOARD_MODE`. |
 | **Projects** | Separate products, clients or teams in one server. Each project has its own apps, ingest keys, alerts, SLOs, issues, status pages, integrations and MCP token, stored in its own database file. Switch from the sidebar. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
@@ -124,7 +125,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.10.0`), the minor line (`0.10`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.10.1`), the minor line (`0.10`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -140,7 +141,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.10.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.10.1`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -378,7 +379,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.10.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.10.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

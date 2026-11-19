@@ -189,14 +189,14 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
     if (!v) continue;
     const tone: Tone = v.verdict === 'regression' ? 'bad' : v.verdict === 'changed' ? 'warn' : v.verdict === 'clean' ? 'good' : 'neutral';
     const detail = releaseInPlainWords(v);
-    changed.push({ id: `release:${r.service}:${r.version}`, kind: 'release', tone, ts: r.first, title: `${r.service} ${r.version} was deployed`, detail, link: '/releases', ask: `What changed in ${r.service} ${r.version}${v.previous ? ` compared to ${v.previous}` : ''}?` });
+    changed.push({ id: `release:${r.service}:${r.version}`, kind: 'release', tone, ts: r.first, title: `${r.service} ${r.version} was deployed`, detail, link: `/releases?release=${enc(`${r.service}@${r.version}`)}`, ask: `What changed in ${r.service} ${r.version}${v.previous ? ` compared to ${v.previous}` : ''}?` });
     if (!latestPerService.has(r.service)) {
       latestPerService.add(r.service);
       if (v.verdict === 'regression' && v.previous) {
         todo.push({
           id: `rollback:${r.service}`, urgency: 'now', title: `Roll back ${r.service} to ${v.previous}`, why: detail.replace(/^Made things worse/, `${r.version} made things worse`),
           steps: [`Redeploy ${v.previous} (or revert the last change) to stop the damage`, 'Look at the new errors it brought', 'Ship a fix; Obzerver compares the next release automatically'],
-          link: '/releases', linkLabel: 'Compare releases', ask: `What broke in ${r.service} ${r.version} compared to ${v.previous}?`,
+          link: `/releases?release=${enc(`${r.service}@${r.version}`)}`, linkLabel: 'Compare with before', ask: `What broke in ${r.service} ${r.version} compared to ${v.previous}?`,
         });
       }
     }
@@ -440,4 +440,77 @@ function currentChannels(db: Db): Channel[] {
 export function simpleTestRule(db: Db) {
   for (const p of PRESETS) { const r = presetRules(db, p).find((x) => x.enabled && x.channels.some((c) => c.type !== 'inapp')); if (r) return r; }
   return null;
+}
+
+// ---------------------------------------------------------------- releases, in plain words
+
+export interface SimpleCompare { label: string; before: string; after: string; tone: Tone; hint?: string }
+export interface SimpleRelease {
+  service: string; version: string; previous: string | null; first: number; last: number; requests: number; latest: boolean;
+  verdict: Q.Verdict; tone: Tone; label: string; summary: string;
+  compare: SimpleCompare[];
+  newErrors: Array<{ fingerprint: string; class: string; message: string; count: number }>;
+  codeChanges: string[];
+  /** What to do about it, when there is something to do. */
+  advice: string[] | null;
+  ask: string;
+}
+
+const VERDICT_LABEL: Record<Q.Verdict, [string, Tone]> = {
+  regression: ['Made things worse', 'bad'], changed: ['Works, but behaves differently', 'warn'], clean: ['Looks good', 'good'],
+  not_enough_data: ['Too early to tell', 'neutral'], baseline: ['First version we have seen', 'neutral'],
+};
+
+/** Every deploy of every app, newest first, with a verdict and a before/after anyone can read. */
+export function simpleReleases(db: Db, w: Q.Window): SimpleRelease[] {
+  const seen = new Set<string>();
+  return Q.releases(db, w).flatMap((r) => {
+    const v = Q.releaseVerdict(db, r.service, r.version);
+    if (!v) return [];
+    const latest = !seen.has(r.service);
+    seen.add(r.service);
+    const [label, tone] = VERDICT_LABEL[v.verdict];
+    const a = v.previousStats, b = v.stats;
+    const compare: SimpleCompare[] = [];
+    const worse = (x: number | null | undefined, y: number | null | undefined, ratio: number, abs: number): Tone =>
+      x == null || y == null ? 'neutral' : y > x * ratio && y - x > abs ? 'bad' : x > y * ratio && x - y > abs ? 'good' : 'neutral';
+    if (a) {
+      compare.push({ label: 'Requests failing', before: `${a.errorRate ?? 0}%`, after: `${b.errorRate ?? 0}%`, tone: worse(a.errorRate, b.errorRate, 1.5, 0.3), hint: 'Share of requests that failed with a server error' });
+      compare.push({ label: 'Slowest requests', before: fmtMs(a.p95), after: fmtMs(b.p95), tone: worse(a.p95, b.p95, 1.3, 20), hint: '95% of requests finish within this' });
+      compare.push({ label: 'Average speed', before: fmtMs(a.avg), after: fmtMs(b.avg), tone: worse(a.avg, b.avg, 1.3, 10) });
+      const ra = v.previousRuntime, rb = v.runtime;
+      if (ra && rb) {
+        if (ra.heapUsed != null && rb.heapUsed != null) compare.push({ label: 'Memory used', before: `${Math.round(ra.heapUsed)} MB`, after: `${Math.round(rb.heapUsed)} MB`, tone: worse(ra.heapUsed, rb.heapUsed, 1.3, 20) });
+        if (rb.heapGrowth != null) {
+          const leak = v.evidence.some((e) => e.type === 'memory_leak');
+          compare.push({ label: 'Memory growth', before: ra.heapGrowth != null ? `${ra.heapGrowth.toFixed(1)} MB/h` : '—', after: `${rb.heapGrowth.toFixed(1)} MB/h`, tone: leak ? 'bad' : 'neutral', hint: leak ? 'Keeps climbing: a memory leak, the app will run out of memory and restart' : 'How fast memory grows per instance' });
+        }
+        const ca = ra.cpuUtil ?? ra.cpu, cb = rb.cpuUtil ?? rb.cpu;
+        if (ca != null && cb != null) compare.push({ label: 'CPU', before: `${Math.round(ca)}%`, after: `${Math.round(cb)}%`, tone: worse(ca, cb, 1.3, 5) });
+      }
+    }
+    const codeChanges: string[] = [];
+    const count = (type: string, change: string) => v.changes.filter((c) => c.type === type && c.change === change).length;
+    const say = (n: number, text: string) => { if (n) codeChanges.push(`${n} ${text}`); };
+    say(count('query', 'new'), count('query', 'new') === 1 ? 'new database query' : 'new database queries');
+    say(count('query', 'more_frequent'), count('query', 'more_frequent') === 1 ? 'database query now runs more often per request' : 'database queries now run more often per request');
+    say(v.changes.filter((c) => c.change === 'slower').length, v.changes.filter((c) => c.change === 'slower').length === 1 ? 'call got slower' : 'calls got slower');
+    say(count('outbound', 'new'), count('outbound', 'new') === 1 ? 'new outside service called' : 'new outside services called');
+    say(count('query', 'gone') + count('outbound', 'gone') + count('method', 'gone'), 'calls no longer made');
+    const quiet = v.evidence.find((e) => e.type === 'quiet_routes');
+    if (quiet) codeChanges.push(quiet.text.replace('Routes that stopped after the boundary', 'Endpoints that stopped getting traffic'));
+    const advice = v.verdict === 'regression' && v.previous ? [
+      latest ? `Roll back to ${v.previous}: redeploy it or revert the last change` : `A later version replaced it; check that version fixed this`,
+      v.newErrors.length ? 'Fix the new errors it brought (open them below)' : 'Compare a slow or failed request before and after',
+      'Ship the fix: this page compares the next deploy automatically',
+    ] : v.verdict === 'changed' && latest ? ['Nothing is failing more, but check the changes below are what you meant to ship'] : null;
+    return [{
+      service: r.service, version: r.version, previous: v.previous, first: r.first, last: r.last, requests: r.requests, latest,
+      verdict: v.verdict, tone, label,
+      summary: v.verdict === 'baseline' ? 'Every later deploy of this app is compared with it.' : releaseInPlainWords(v).replace(/^(Made things worse|Works, but behaves differently|Looks good): /, '').replace(/^./, (c) => c.toUpperCase()),
+      compare, newErrors: v.verdict === 'baseline' ? [] : v.newErrors.slice(0, 5).map((e: Row) => ({ fingerprint: e.fingerprint as string, class: e.class as string, message: clip(e.message as string, 140), count: e.count as number })),
+      codeChanges, advice,
+      ask: v.verdict === 'regression' ? `What broke in ${r.service} ${r.version} compared to ${v.previous}, and how do I fix it?` : `What changed in ${r.service} ${r.version}${v.previous ? ` compared to ${v.previous}` : ''}?`,
+    }];
+  });
 }

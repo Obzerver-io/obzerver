@@ -22,7 +22,7 @@ import {
   type Provider, type TrackerSettingsInput,
 } from './trackers.js';
 import * as Q from './queries.js';
-import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule } from './simple.js';
+import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule, simpleReleases } from './simple.js';
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
@@ -250,6 +250,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get('/api/meta', async () => ({ ...Q.meta(db), defaultMode: config.dashboardMode }));
   // Simple mode: health, what broke, what changed and what to do, in plain words.
   app.get<WQ>('/api/simple', async (req) => simpleHome(db, w(req.query)));
+  app.get<WQ>('/api/simple/releases', async (req) => simpleReleases(db, w(req.query)));
   app.get('/api/simple/alerts', async () => simpleAlerts(db, { emailReady: !!mailConfig(root).url }));
   app.put<{ Body: { presets?: Record<string, boolean>; channels?: { email?: string; slack?: string } } }>('/api/simple/alerts', async (req) => {
     saveSimpleAlerts(db, req.body || {});

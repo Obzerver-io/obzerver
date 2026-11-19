@@ -37,6 +37,7 @@ import SimpleAlerts from './pages/simple/Alerts';
 import SimpleMetrics from './pages/simple/Metrics';
 import SimpleLogs from './pages/simple/Logs';
 import SimpleSettings from './pages/simple/Settings';
+import SimpleReleases from './pages/simple/Releases';
 
 /** The same address shows the plain-language page in Simple mode and the full page in Advanced. */
 function ByMode({ simple, advanced }: { simple: ReactNode; advanced: ReactNode }) {
@@ -117,7 +118,7 @@ function App() {
             <Route path="users/:id" element={<UserDetail />} />
             <Route path="profiler" element={<Profiler />} />
             <Route path="metrics" element={<ByMode simple={<SimpleMetrics />} advanced={<Metrics />} />} />
-            <Route path="releases" element={<Releases />} />
+            <Route path="releases" element={<ByMode simple={<SimpleReleases />} advanced={<Releases />} />} />
             <Route path="alerts" element={<ByMode simple={<SimpleAlerts />} advanced={<Alerts />} />} />
             <Route path="slos" element={<Slos />} />
             <Route path="status-pages" element={<StatusPages />} />

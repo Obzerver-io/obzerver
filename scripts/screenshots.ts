@@ -115,6 +115,7 @@ async function main() {
   // Simple mode (the default for new visitors)
   await shot('simple-home', '/?range=24h&mode=simple');
   await shot('simple-alerts', '/alerts?range=24h&mode=simple');
+  await shot('simple-releases', '/releases?range=24h&mode=simple');
   await shot('simple-metrics', '/metrics?range=24h&mode=simple');
   await shot('simple-logs', '/logs?range=24h&mode=simple&show=problems');
   // Advanced mode

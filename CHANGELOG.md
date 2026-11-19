@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.10.1
+
+### Added
+- **Releases in Simple mode**, a new sidebar item between Alerts and Metrics. It's the same address as Advanced's Releases, in plain words:
+  - **The latest deploy of each app** gets a card with a verdict: *Looks good*, *Made things worse*, *Works, but behaves differently*, *Too early to tell* or *First version we have seen*. Each card has a one-line reason, when it was deployed (hover for the exact time) and how many requests it has served.
+  - **Before vs after** against the previous version: requests failing, the slowest requests, average speed, memory used, memory growth (a leak is called a leak) and CPU. Each is coloured when it got clearly worse or better.
+  - **New errors in this version**, each opening its error, and **what changed in the code** in words: new database queries, queries that run more often, slower calls, new outside services, endpoints that stopped getting traffic.
+  - **What to do** for a bad deploy: roll back to the previous version, fix the new errors, ship the fix. Plus **Ask Obzeri** about it, and **Full comparison in Advanced**.
+  - **Earlier deploys** fold into a list you can expand. Without any versions, the page explains how deploys get tagged: CI and hosting providers are picked up automatically, otherwise `OBZERVER_VERSION`.
+  - Deploys in Home's *What changed?* and the *Roll back* to-do open this page on that release.
+- API: `GET /api/simple/releases`.
+- Screenshot `simple-releases.png`.
+
 ## v0.10.0
 
 ### Added

@@ -41,6 +41,7 @@ const NAV = [
 const SIMPLE_NAV = [
   { to: '/', label: 'Home', hint: 'Is my app healthy?', Icon: HeartPulse, end: true },
   { to: '/alerts', label: 'Alerts', hint: 'What broke, and who gets told', Icon: Bell, badge: 'simpleAlerts' },
+  { to: '/releases', label: 'Releases', hint: 'Did my last deploy make things better or worse?', Icon: Rocket },
   { to: '/metrics', label: 'Metrics', hint: 'Traffic, speed, errors, server', Icon: LineChart },
   { to: '/logs', label: 'Logs', hint: 'What your app printed', Icon: ScrollText },
   { to: '/settings', label: 'Settings', hint: 'Connect your app', Icon: Settings },
