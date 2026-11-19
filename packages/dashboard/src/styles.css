@@ -76,3 +76,21 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 /* Ask Obzeri button: a quiet gradient ring so it reads as the assistant, not another filter */
 .ask-btn { position: relative; border-color: transparent; background: linear-gradient(#15151d, #15151d) padding-box, linear-gradient(120deg, #ff3d7f, #8b5cf6) border-box; border: 1px solid transparent; }
 .ask-btn:hover, .ask-btn.on { background: linear-gradient(#1d1d27, #1d1d27) padding-box, linear-gradient(120deg, #ff3d7f, #8b5cf6) border-box; color: var(--color-ink, #fff); }
+
+/* Simple / Advanced: a pill with a gradient ring, the active side filled */
+.mode-toggle { display: inline-flex; padding: 2px; border-radius: 999px; border: 1px solid transparent; background: linear-gradient(#111118, #111118) padding-box, linear-gradient(120deg, #ff3d7f, #8b5cf6) border-box; flex-shrink: 0; }
+.mode-toggle button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 13px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--color-ink2); cursor: pointer; transition: background .15s, color .15s; }
+.mode-toggle button:hover:not(.on) { color: var(--color-ink); background: #1b1b24; }
+.mode-toggle button.on { color: #fff; background: linear-gradient(120deg, #ff3d7f, #a855f7); box-shadow: 0 1px 10px rgba(255, 61, 127, .3); }
+.seg-lg button { height: 30px; padding: 0 12px; font-size: 12.5px; }
+.ask-nav { background: linear-gradient(#121219, #121219) padding-box, linear-gradient(120deg, rgba(255,61,127,.55), rgba(139,92,246,.55)) border-box; border: 1px solid transparent; }
+.ask-nav:hover { background: linear-gradient(#1a1a23, #1a1a23) padding-box, linear-gradient(120deg, #ff3d7f, #8b5cf6) border-box; }
+
+/* Simple mode: friendlier sizes */
+.simple .card { border-radius: 14px; }
+.tone-good { --tone: #3ccf7a; --tone-bg: rgba(60, 207, 122, .1); --tone-line: rgba(60, 207, 122, .35); }
+.tone-warn { --tone: #f5c04e; --tone-bg: rgba(250, 178, 25, .1); --tone-line: rgba(250, 178, 25, .35); }
+.tone-bad { --tone: #ff7a7a; --tone-bg: rgba(208, 59, 59, .12); --tone-line: rgba(208, 59, 59, .45); }
+.tone-neutral { --tone: #9aa3c7; --tone-bg: rgba(120, 130, 170, .08); --tone-line: rgba(120, 130, 170, .3); }
+@keyframes ring { 0% { box-shadow: 0 0 0 0 var(--tone-line); } 70% { box-shadow: 0 0 0 14px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.health-orb { animation: ring 2.4s ease-out infinite; }

@@ -6,6 +6,7 @@ import { VERSION } from './version.js';
 import { listSlos } from './slos.js';
 import { pageView, toPage } from './status.js';
 import { secretGroups } from './secrets.js';
+import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 
 const PROTOCOL = '2025-06-18';
@@ -33,6 +34,12 @@ const schema = (properties: Record<string, unknown>, required?: string[]): Tool[
 const withoutSpark = <T extends { spark?: unknown }>({ spark: _spark, ...rest }: T) => rest;
 
 const TOOLS: Tool[] = [
+  {
+    name: 'get_health',
+    description: 'Start here for "is my app healthy / what broke / what changed / what should I do". A plain-language health check for a window: verdict (healthy, attention, broken, idle), vitals (requests working, speed, traffic, server load, each vs what is usual for this time), what broke (secret leaks, apps that stopped reporting, firing alerts, top errors, failing endpoints and jobs), what changed (recent releases with their verdicts, new kinds of errors, speed/traffic/failures vs usual) and a prioritized to-do list.',
+    inputSchema: schema({ ...common }),
+    run: (db, a) => { const { timeline: _t, ...h } = simpleHome(db, win(a)); return h; },
+  },
   {
     name: 'list_services', description: 'Services reporting telemetry, with frameworks, versions and instances.',
     inputSchema: schema({}),

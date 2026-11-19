@@ -22,6 +22,7 @@ import {
   type Provider, type TrackerSettingsInput,
 } from './trackers.js';
 import * as Q from './queries.js';
+import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule } from './simple.js';
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
@@ -46,11 +47,14 @@ export interface ServerOptions {
   ticketSyncMs?: number;
   logger?: boolean;
   publicDir?: string;
+  /** Which dashboard mode new visitors start in: simple (default) or advanced. OBZERVER_DASHBOARD_MODE. */
+  dashboardMode?: 'simple' | 'advanced' | string;
 }
 
 export interface ServerConfig {
   port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number; historyDays: number; historyHourlyDays: number;
   publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
+  dashboardMode: 'simple' | 'advanced';
 }
 
 export interface ObzerverServer {
@@ -92,6 +96,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     ticketSyncMs: positive(Number(opts.ticketSyncMs ?? (Number(env.OBZERVER_TICKET_SYNC_SECONDS) * 1000)), 120000),
     logger: opts.logger ?? false,
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
+    dashboardMode: (opts.dashboardMode ?? env.OBZERVER_DASHBOARD_MODE) === 'advanced' ? 'advanced' : 'simple',
   };
 
   config.historyHourlyDays = Math.min(config.historyHourlyDays, config.historyDays);
@@ -242,7 +247,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const w = (q: Q.WindowQuery) => Q.windowOf(q);
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: 'not found' });
   app.get('/api/health', async () => ({ ok: true }));
-  app.get('/api/meta', async () => Q.meta(db));
+  app.get('/api/meta', async () => ({ ...Q.meta(db), defaultMode: config.dashboardMode }));
+  // Simple mode: health, what broke, what changed and what to do, in plain words.
+  app.get<WQ>('/api/simple', async (req) => simpleHome(db, w(req.query)));
+  app.get('/api/simple/alerts', async () => simpleAlerts(db, { emailReady: !!mailConfig(root).url }));
+  app.put<{ Body: { presets?: Record<string, boolean>; channels?: { email?: string; slack?: string } } }>('/api/simple/alerts', async (req) => {
+    saveSimpleAlerts(db, req.body || {});
+    return simpleAlerts(db, { emailReady: !!mailConfig(root).url });
+  });
+  app.post('/api/simple/alerts/test', async (_req, reply) => {
+    const r = simpleTestRule(db);
+    return r ? { deliveries: await alerts.test(r) } : reply.code(400).send({ error: 'Turn on an alert and add an email or a Slack webhook first' });
+  });
   // Secret leaks: places in the code that log secrets (redacted), and their findings.
   app.get<WQ>('/api/secrets', async (req) => {
     const ww = w(req.query);
@@ -608,7 +624,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     } catch (e) { return reply.code(e instanceof AiError ? e.status : 500).send({ error: (e as Error).message }); }
   });
   // One question → a stream of steps and a verified answer (text/event-stream). Runs in the request's project.
-  app.post<{ Body: { question?: string; history?: ChatTurn[] } }>('/api/ai/ask', async (req, reply) => {
+  app.post<{ Body: { question?: string; history?: ChatTurn[]; mode?: string } }>('/api/ai/ask', async (req, reply) => {
     const cfg = aiConfig(root);
     if (!cfg) return reply.code(400).send({ error: 'The assistant is not set up yet. Choose a model in Integrations → Ask Obzeri.' });
     const question = String(req.body?.question || '').trim();
@@ -622,7 +638,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     reply.raw.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     const send = (e: AiEvent | { type: 'done' }) => { if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(e)}\n\n`); };
     try {
-      await ask(db, cfg, { project: projects.get(project)?.name || project, question, history: Array.isArray(req.body?.history) ? req.body!.history : [], emit: send, signal: ac.signal });
+      await ask(db, cfg, { project: projects.get(project)?.name || project, question, history: Array.isArray(req.body?.history) ? req.body!.history : [], plain: req.body?.mode === 'simple', emit: send, signal: ac.signal });
     } catch (e) {
       if (!ac.signal.aborted) send({ type: 'error', message: (e as Error).message });
     }

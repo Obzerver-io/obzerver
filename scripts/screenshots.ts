@@ -112,7 +112,13 @@ async function main() {
     console.log(`  ${name}.png`);
   };
 
-  await shot('overview', '/?range=24h');
+  // Simple mode (the default for new visitors)
+  await shot('simple-home', '/?range=24h&mode=simple');
+  await shot('simple-alerts', '/alerts?range=24h&mode=simple');
+  await shot('simple-metrics', '/metrics?range=24h&mode=simple');
+  await shot('simple-logs', '/logs?range=24h&mode=simple&show=problems');
+  // Advanced mode
+  await shot('overview', '/?range=24h&mode=advanced');
   await shot('requests', '/requests?range=24h');
   if (distributed) await shot('execution-distributed', `/executions/${distributed.id}`);
   if (failed) await shot('execution-error', `/executions/${failed.id}`, async () => { await page.locator('text=/source|Stack/i').first().scrollIntoViewIfNeeded().catch(() => {}); });

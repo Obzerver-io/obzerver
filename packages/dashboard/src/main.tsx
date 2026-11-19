@@ -3,6 +3,7 @@ import { Fragment, StrictMode, useEffect, useState, type ReactNode } from 'react
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { WindowProvider } from './lib/ctx';
+import { ModeProvider, useMode } from './lib/mode';
 import { Layout, Logo } from './components/Layout';
 import { api } from './lib/api';
 import { Spinner } from './components/ui';
@@ -31,6 +32,17 @@ import IssueDetail from './pages/IssueDetail';
 import SettingsPage from './pages/Settings';
 import Slos from './pages/Slos';
 import StatusPages from './pages/StatusPages';
+import SimpleHome from './pages/simple/Home';
+import SimpleAlerts from './pages/simple/Alerts';
+import SimpleMetrics from './pages/simple/Metrics';
+import SimpleLogs from './pages/simple/Logs';
+import SimpleSettings from './pages/simple/Settings';
+
+/** The same address shows the plain-language page in Simple mode and the full page in Advanced. */
+function ByMode({ simple, advanced }: { simple: ReactNode; advanced: ReactNode }) {
+  const { mode } = useMode();
+  return <>{mode === 'simple' ? simple : advanced}</>;
+}
 
 function TraceRedirect() {
   const { traceId } = useParams();
@@ -80,9 +92,10 @@ function App() {
     <BrowserRouter>
       <ProjectScope>
       <WindowProvider>
+      <ModeProvider>
         <Routes>
           <Route element={<Layout />}>
-            <Route index element={<Overview />} />
+            <Route index element={<ByMode simple={<SimpleHome />} advanced={<Overview />} />} />
             <Route path="requests" element={<Operations kind="http" />} />
             <Route path="jobs" element={<Operations kind="job" />} />
             <Route path="operations/:kind/:service/:name" element={<Operation />} />
@@ -93,7 +106,7 @@ function App() {
             <Route path="errors" element={<Errors />} />
             <Route path="secrets" element={<Secrets />} />
             <Route path="errors/:fp" element={<ErrorGroup />} />
-            <Route path="logs" element={<Logs />} />
+            <Route path="logs" element={<ByMode simple={<SimpleLogs />} advanced={<Logs />} />} />
             <Route path="services" element={<Services />} />
             <Route path="integrations" element={<Integrations />} />
             <Route path="projects" element={<Projects />} />
@@ -103,17 +116,18 @@ function App() {
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:id" element={<UserDetail />} />
             <Route path="profiler" element={<Profiler />} />
-            <Route path="metrics" element={<Metrics />} />
+            <Route path="metrics" element={<ByMode simple={<SimpleMetrics />} advanced={<Metrics />} />} />
             <Route path="releases" element={<Releases />} />
-            <Route path="alerts" element={<Alerts />} />
+            <Route path="alerts" element={<ByMode simple={<SimpleAlerts />} advanced={<Alerts />} />} />
             <Route path="slos" element={<Slos />} />
             <Route path="status-pages" element={<StatusPages />} />
             <Route path="issues" element={<Issues />} />
             <Route path="issues/:id" element={<IssueDetail />} />
-            <Route path="settings" element={<SettingsPage />} />
+            <Route path="settings" element={<ByMode simple={<SimpleSettings />} advanced={<SettingsPage />} />} />
             <Route path="*" element={<div className="text-mute py-10 text-center">Not found</div>} />
           </Route>
         </Routes>
+      </ModeProvider>
       </WindowProvider>
       </ProjectScope>
     </BrowserRouter>

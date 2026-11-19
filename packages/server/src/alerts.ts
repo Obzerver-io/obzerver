@@ -53,6 +53,8 @@ export interface RuleParams {
   /** slo_burn rules (managed by the SLO) */
   sloId?: number;
   speed?: BurnSpeed;
+  /** Rules created from Simple mode's "Tell me when…" switches. */
+  preset?: string;
 }
 
 export interface Channel { type: 'inapp' | 'slack' | 'webhook' | 'email'; url?: string; /** email: comma-separated recipients */ to?: string }

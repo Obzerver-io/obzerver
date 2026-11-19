@@ -9,10 +9,14 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
      (auto-instrumented)       gzip batches         (Node + SQLite)        (React, served by the server)
 ```
 
-![Overview](docs/screenshots/overview.png)
+![Simple mode: is my app healthy?](docs/screenshots/simple-home.png)
+
+The dashboard has two modes, switched from the top bar. **Simple** (the default) answers five questions in plain words: *Is my app healthy? What broke? What changed? What should I do?* and *Ask Obzeri*, with a short sidebar of Home, Alerts, Metrics, Logs and Settings. It's built for people who ship apps without an ops background. **Advanced** has every request, trace, query, release and runtime detail.
 
 | | |
 |---|---|
+| ![Simple mode alerts](docs/screenshots/simple-alerts.png) | ![Simple mode metrics](docs/screenshots/simple-metrics.png) |
+| ![Advanced overview](docs/screenshots/overview.png) | ![Simple mode logs](docs/screenshots/simple-logs.png) |
 | ![Requests with normal range, release markers and filters](docs/screenshots/requests.png) | ![Operation with its usual numbers](docs/screenshots/operation.png) |
 | ![Distributed execution](docs/screenshots/execution-distributed.png) | ![Error with source](docs/screenshots/execution-error.png) |
 | ![Ask Obzeri](docs/screenshots/ask-obzeri.png) | ![Secrets in logs](docs/screenshots/secrets.png) |
@@ -26,6 +30,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 
 | Area | What's captured / shown |
 |---|---|
+| **Simple mode** | A plain-language home for people who just want to know if their app is fine: a health verdict with four vitals (requests working, speed, traffic, server load, each next to what's usual for this time), **what broke** (secrets leaking into logs, apps that stopped reporting, crashes with how many users they hit, failing endpoints and jobs, SLOs missing their goal), **what changed** (deploys that made things better or worse, new kinds of errors, traffic and speed against usual) and **what to do**, most urgent first, with steps and a **Copy fix prompt** for Cursor, Claude Code or Copilot. Alerts become switches (*"Tell me when my app goes down"*) plus an email or Slack field. Metrics, Logs and Settings are simplified the same way. Ask Obzeri answers in plain words here. Pick the default with `OBZERVER_DASHBOARD_MODE`. |
 | **Projects** | Separate products, clients or teams in one server. Each project has its own apps, ingest keys, alerts, SLOs, issues, status pages, integrations and MCP token, stored in its own database file. Switch from the sidebar. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
@@ -48,7 +53,7 @@ your Express / Fastify app ──@obzerver/node──▶  obzerver server  ─�
 | **Ask Obzeri** | A chat panel in the dashboard (**Ask Obzeri** in the top bar, ⌘I). Ask in plain language, in any language: *"Which endpoint spends the most time in the database?"*, *"Did the Redis timeouts cause the checkout errors?"*. The model answers only by calling the same read-only tools as the MCP server, and every answer shows its **data sources, time range, evidence, links to traces and executions, and a confidence level**, all checked by the server before you see them. Anthropic or any OpenAI-compatible endpoint (including a local model). |
 | **History & baselines** | Every hour, raw telemetry is rolled up into compact summaries kept for **13 months** (raw data is kept for days). From them Obzerver knows **what is normal for each route, job, database and host at this hour of the week**: charts show the normal range, routes and executions say "usually 180 ms at this hour", anomaly alerts stop firing on the daily 09:00 rush, and the assistant and MCP clients get `get_baseline` and `get_history` ("which version was most stable this month?"). |
 | **Secrets in logs** | When a password, token, API key, private key or card number reaches a log line or an error message, it is **redacted before it leaves your process** (and again on the server, as a safety net). Obzerver then raises a **critical alert and issue** naming the place in your code: service, route or job, and logger. The value is never stored. |
-| **MCP server** | Read-only, 27 tools (`get_overview`, `list_secret_leaks`, `get_baseline`, `get_history`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
+| **MCP server** | Read-only, 28 tools (`get_health`, `get_overview`, `list_secret_leaks`, `get_baseline`, `get_history`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
 
 ## Quick start
 
@@ -119,12 +124,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.9.0`), the minor line (`0.9`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.10.0`), the minor line (`0.10`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.9
+  ghcr.io/kfiross/obzerver:0.10
 ```
 
 Or with compose, without cloning anything (settings via env or a `.env` file next to it):
@@ -135,7 +140,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.9.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.10.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -199,6 +204,7 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `OBZERVER_HISTORY_DAYS` | `400` | Long-term roll-ups for baselines and history (13 months, so a date can be compared with the same date last year) |
 | `OBZERVER_HISTORY_HOURLY_DAYS` | `90` | Hourly roll-ups older than this are merged into daily ones |
 | `OBZERVER_PUBLIC_URL` | — | Used in alert links |
+| `OBZERVER_DASHBOARD_MODE` | `simple` | Mode for visitors who haven't picked one: `simple` or `advanced`. Each browser remembers its own choice; `?mode=advanced` in a link switches it. |
 | `OBZERVER_OPEN_INGEST` | `false` | Accept telemetry without a key |
 | `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run |
 | `OBZERVER_SMTP_URL` | — | `smtp://user:pass@host:587` or `smtps://…:465` for email alerts. Can also be set in **Integrations → Email**; the env var wins. |
@@ -372,7 +378,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.9.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.10.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

@@ -283,7 +283,7 @@ export type AiEvent =
 
 export interface ChatTurn { role: 'user' | 'assistant'; text: string }
 
-function systemPrompt(db: Db, project: string, now: number): string {
+function systemPrompt(db: Db, project: string, now: number, plain = false): string {
   let apps = '';
   try { apps = Q.meta(db).services.map((s: any) => s.id).join(', '); } catch { /* empty project */ }
   return [
@@ -295,11 +295,16 @@ function systemPrompt(db: Db, project: string, now: number): string {
     '- Translate the question into tool calls. Pick windows deliberately with `minutes`: "since yesterday" = 1440 (compare with the previous 1440 when asked what changed), "this week" = 10080, "this month" = 43200.',
     '- Before calling anything slow, busy, rare or unusual, check what is normal with get_baseline (same hour in earlier weeks). Raw data is only kept for days; for anything older than that, or "this month / since the last releases / which version was most stable", use get_history. Say which basis (week/day) a "normal" comes from, and say so plainly when there is not enough history yet.',
     '- Comparisons need two readings (e.g. this week vs the week before: minutes 10080 now, and the trend tools). Correlation questions need both series over the same window; say clearly that co-occurrence is not proof of cause.',
+    '- For broad health questions ("is my app ok", "what broke", "what changed", "what should I do"), start with get_health, then open the top items.',
     '- Prefer few, targeted calls: overview → the relevant list → the detail of the top items. Stop when you can answer.',
     '- For "find problems I have not noticed": check error groups (new and growing), slowest and most failing operations, N+1 and slow queries, release verdicts, firing alerts and SLO budgets; report what is unusual with evidence.',
     '- Finish by calling the `answer` tool exactly once. Write the summary in the language of the user\'s question (Hebrew questions get Hebrew answers). Put numbers in evidence exactly as the tools returned them.',
     '- Links: use only execution ids, trace ids, fingerprints, route names and versions that appear in tool results. Include the most useful executions or traces when you looked at them.',
     '- Confidence: high = direct evidence with enough data; medium = indirect or small sample; low = little data or the question could not really be answered.',
+    ...(plain ? [
+      '',
+      'The user is in Simple mode: they build apps but may not know operations jargon. Write short, plain sentences. Say "the slowest requests" rather than "p95", "server errors" rather than "5xx", "deploy" rather than "release boundary". Explain why it matters in one line, then give concrete next steps they can do (what to change, roll back, or check). Numbers still go in evidence exactly as the tools returned them.',
+    ] : []),
   ].join('\n');
 }
 
@@ -310,7 +315,7 @@ const summarize = (out: unknown): string => {
 };
 
 /** Run one question to a verified answer, emitting progress. Tools run against `db` (the current project). */
-export async function ask(db: Db, cfg: AiConfig, opts: { project: string; question: string; history?: ChatTurn[]; emit: (e: AiEvent) => void; signal?: AbortSignal; now?: number }): Promise<Answer | null> {
+export async function ask(db: Db, cfg: AiConfig, opts: { project: string; question: string; history?: ChatTurn[]; plain?: boolean; emit: (e: AiEvent) => void; signal?: AbortSignal; now?: number }): Promise<Answer | null> {
   const now = opts.now ?? Date.now();
   const tools: ToolDef[] = [...MCP_TOOLS.map((t: Tool) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })), ANSWER_TOOL];
   const msgs: Msg[] = [];
@@ -329,7 +334,7 @@ export async function ask(db: Db, cfg: AiConfig, opts: { project: string; questi
   const windows: number[] = [];
   let corpus = '';
   let nudged = false;
-  const system = systemPrompt(db, opts.project, now);
+  const system = systemPrompt(db, opts.project, now, !!opts.plain);
 
   for (let step = 0; step < MAX_STEPS; step++) {
     if (opts.signal?.aborted) return null;

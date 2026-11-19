@@ -7,9 +7,9 @@ import { IntegrationsSummary } from './Integrations';
 import { useLinkQS } from '../lib/ctx';
 import { Link } from 'react-router-dom';
 
-export function SetupSnippets() {
+export function SetupSnippets({ initial = 'express', title = 'Connect an application' }: { initial?: 'express' | 'fastify' | 'zero'; title?: string } = {}) {
   const { data } = useApi<any>('/api/settings');
-  const [fw, setFw] = useState<'express' | 'fastify' | 'zero'>('express');
+  const [fw, setFw] = useState<'express' | 'fastify' | 'zero'>(initial);
   const key = data?.keys?.find((k: any) => !k.revoked)?.key || '<your-key>';
   const endpoint = data?.endpoint || 'http://localhost:4319';
   const env = `OBZERVER_KEY=${key}\nOBZERVER_ENDPOINT=${endpoint}\nOBZERVER_SERVICE=my-api`;
@@ -53,7 +53,7 @@ app.get('/invoices/:id', async (req) => invoices.find(req.params.id));
 await app.listen({ port: 3001 });`,
   };
   return (
-    <Card title="Connect an application" right={<Seg value={fw} onChange={setFw} options={[{ id: 'express', label: 'Express' }, { id: 'fastify', label: 'Fastify' }, { id: 'zero', label: 'Zero-code' }]} />}>
+    <Card title={title} right={<Seg value={fw} onChange={setFw} options={[{ id: 'express', label: 'Express' }, { id: 'fastify', label: 'Fastify' }, { id: 'zero', label: 'Zero-code' }]} />}>
       <div className="flex flex-col gap-3">
         <div>
           <div className="flex items-center justify-between mb-1"><span className="text-ink2 text-[12px]">1. Environment</span><CopyButton text={env} className="btn h-6 text-[11px]" /></div>

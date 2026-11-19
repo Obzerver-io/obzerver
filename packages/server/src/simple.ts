@@ -1,0 +1,443 @@
+// Simple mode: the dashboard in plain language. Five questions — is my app healthy, what broke, what changed,
+// what should I do, and Ask Obzeri — answered from the same data the Advanced views use.
+import type { Db, Row } from './db.js';
+import * as Q from './queries.js';
+import { secretGroups } from './secrets.js';
+import { RULE_TYPES, toRule, type Channel, type RuleParams, type RuleType } from './alerts.js';
+
+export type Tone = 'good' | 'warn' | 'bad' | 'neutral';
+export type Health = 'healthy' | 'attention' | 'broken' | 'idle' | 'no_data';
+
+export interface Vital { id: 'working' | 'speed' | 'traffic' | 'server'; label: string; value: string; note: string; tone: Tone; usual?: string | null }
+export interface Finding {
+  id: string; kind: 'secret' | 'alert' | 'silent' | 'endpoint' | 'error' | 'jobs' | 'release' | 'new_errors' | 'traffic' | 'speed' | 'failures';
+  tone: Tone; title: string; detail: string; ts?: number | null; link?: string; ask?: string;
+  count?: number; users?: number; isNew?: boolean; executionId?: number | null;
+}
+export interface Todo {
+  id: string; urgency: 'now' | 'soon' | 'later'; title: string; why: string; steps: string[];
+  link?: string; linkLabel?: string; ask?: string; executionId?: number | null;
+}
+export interface SimpleHome {
+  health: Health; headline: string; summary: string;
+  vitals: Vital[];
+  timeline: Array<{ t: number; count: number; failed: number }>;
+  bucketMs: number;
+  broke: Finding[];
+  changed: Finding[];
+  /** What "usual" means here, when there is enough history to say. */
+  usualBasis: string | null;
+  todo: Todo[];
+  suggestions: string[];
+  apps: Array<{ id: string; lastSeen: number; reporting: boolean }>;
+}
+
+// ---------------------------------------------------------------- formatting (plain, no units jargon)
+
+const n0 = (v: number) => Math.round(v).toLocaleString('en-US');
+const fmtMs = (v: number | null | undefined) => (v == null ? '—' : v >= 10000 ? `${(v / 1000).toFixed(0)} s` : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`);
+const fmtPct = (v: number) => (v >= 99.95 && v < 100 ? '99.9%' : v === 100 || v === 0 ? `${v}%` : v >= 10 ? `${v.toFixed(1)}%` : `${v.toFixed(v < 1 ? 2 : 1)}%`);
+const times = (n: number) => (n === 1 ? 'once' : n === 2 ? 'twice' : `${n0(n)} times`);
+const plural = (n: number, one: string, many = `${one}s`) => `${n0(n)} ${n === 1 ? one : many}`;
+const clip = (s: string | null | undefined, n = 140) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+const enc = encodeURIComponent;
+const opLink = (kind: string, service: string, name: string) => `/operations/${kind}/${enc(service)}/${enc(name)}`;
+const TONE_RANK: Record<Tone, number> = { bad: 0, warn: 1, neutral: 2, good: 3 };
+const KIND_RANK: Partial<Record<Finding['kind'], number>> = { secret: 0, silent: 1, error: 2, endpoint: 3, jobs: 4, alert: 5 };
+const byTone = (a: Finding, b: Finding) => TONE_RANK[a.tone] - TONE_RANK[b.tone] || (KIND_RANK[a.kind] ?? 9) - (KIND_RANK[b.kind] ?? 9) || (b.count ?? 0) - (a.count ?? 0);
+
+/** "a password", "an AWS access key": secret labels read naturally inside a sentence (brand names keep their capitals). */
+function article(label: string): string {
+  const common = /^(Password|Private|Bearer|Secret|Card)\b/.test(label);
+  const l = common ? label.charAt(0).toLowerCase() + label.slice(1) : label;
+  return `${/^[aeiou]/i.test(l) ? 'an' : 'a'} ${l}`;
+}
+
+// ---------------------------------------------------------------- the home page
+
+export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
+  const meta = Q.meta(db);
+  const services = w.service ? meta.services.filter((s) => s.id === w.service) : meta.services;
+  const apps = services.map((s) => ({ id: s.id, lastSeen: s.lastSeen, reporting: now - s.lastSeen < 15 * 60000 }));
+  if (!meta.counts.traces) {
+    return {
+      health: 'no_data', headline: 'Waiting for your app', summary: 'Connect your app and send it a few requests. Health shows up here within seconds.',
+      vitals: [], timeline: [], bucketMs: 0, broke: [], changed: [], usualBasis: null, todo: [], suggestions: [], apps,
+    };
+  }
+  const ov = Q.overview(db, w);
+  const k = ov.kpis;
+  const usual = k.usual && k.usual.requests >= 50 ? k.usual : null;
+  const live = now - w.to < 5 * 60000;
+
+  // ---- vitals
+  const vitals: Vital[] = [];
+  const req = k.requests || 0;
+  const ok = req ? 100 - k.failureRate : 100;
+  vitals.push({
+    id: 'working', label: 'Requests working', value: req ? fmtPct(ok) : '—',
+    note: !req ? 'No requests in this period' : k.failed ? `${n0(k.failed)} of ${n0(req)} failed with a server error` : `All ${n0(req)} requests worked`,
+    tone: !req ? 'neutral' : req >= 20 && k.failureRate >= 5 ? 'bad' : k.failureRate >= 1 && k.failed >= 3 ? 'warn' : 'good',
+    usual: usual ? `usually ${fmtPct(100 - usual.failureRate)}` : null,
+  });
+  const slowX = usual?.p95 && k.p95 ? k.p95 / usual.p95 : null;
+  vitals.push({
+    id: 'speed', label: 'Speed', value: fmtMs(k.p95),
+    note: k.p95 == null ? 'No requests to time' : `95% of requests finish within ${fmtMs(k.p95)}`,
+    tone: k.p95 == null ? 'neutral'
+      : (slowX != null && slowX >= 2 && k.p95 - usual!.p95! > 200) || k.p95 >= 5000 ? 'bad'
+        : (slowX != null && slowX >= 1.4 && k.p95 - usual!.p95! > 80) || k.p95 >= 1500 ? 'warn' : 'good',
+    usual: usual?.p95 ? `usually ${fmtMs(usual.p95)}` : null,
+  });
+  const trafficX = usual && usual.requests ? req / usual.requests : null;
+  vitals.push({
+    id: 'traffic', label: 'Traffic', value: n0(req),
+    note: k.rpm ? `about ${n0(k.rpm)} requests a minute` : req ? `${plural(req, 'request')}` : 'Nobody called your app',
+    tone: trafficX != null && trafficX <= 0.3 && live ? 'warn' : 'neutral',
+    usual: trafficX == null ? null : trafficX >= 1.5 ? `${trafficX.toFixed(1)}× more than usual` : trafficX <= 0.67 ? `${Math.round((1 - trafficX) * 100)}% less than usual` : 'about usual',
+  });
+  const server = serverLoad(db, w, services.map((s) => s.id));
+  vitals.push({
+    id: 'server', label: 'Server', value: server ? (server.worst >= 90 ? 'Overloaded' : server.worst >= 75 ? 'Busy' : 'OK') : '—',
+    note: server ? [server.cpu != null ? `CPU ${Math.round(server.cpu)}%` : null, server.mem != null ? `memory ${Math.round(server.mem)}%` : null, plural(server.instances, 'instance')].filter(Boolean).join(' · ') : 'No server stats yet',
+    tone: !server ? 'neutral' : server.worst >= 90 ? 'bad' : server.worst >= 75 ? 'warn' : 'good',
+  });
+
+  // ---- what broke
+  const broke: Finding[] = [];
+  const todo: Todo[] = [];
+  const suggestions: string[] = [];
+
+  const leaks = secretGroups(db, { from: 0, to: now, service: w.service, status: 'open' });
+  for (const g of leaks.slice(0, 3)) {
+    const where = g.operation ? ` in ${g.operation}` : g.logger ? ` (logger ${g.logger})` : '';
+    broke.push({
+      id: `secret:${g.fingerprint}`, kind: 'secret', tone: 'bad', ts: g.lastSeen, count: g.count,
+      title: `${cap(article(g.label))} is being written to your ${g.source === 'error' ? 'error messages' : 'logs'}`,
+      detail: `${g.service}${where} · ${times(g.count)} so far. Obzerver hid it before saving, but your code still prints it.`,
+      link: `/secrets?fp=${g.fingerprint}`, ask: `Where is ${article(g.label)} leaking into the logs of ${g.service}, and how do I stop it?`,
+    });
+  }
+  if (leaks.length > 3) broke.push({ id: 'secret:more', kind: 'secret', tone: 'bad', title: `${leaks.length - 3} more places leak secrets`, detail: 'Each one needs the same fix.', link: '/secrets' });
+
+  for (const s of meta.services) {
+    if (w.service && s.id !== w.service) continue;
+    if (now - s.lastSeen >= 15 * 60000 && now - s.lastSeen < 2 * 86400e3) {
+      broke.push({
+        id: `silent:${s.id}`, kind: 'silent', tone: 'bad', ts: s.lastSeen, title: `${s.id} stopped reporting`,
+        detail: 'We have not heard from it for a while. It may have crashed, been stopped, or lost its connection to Obzerver.',
+        link: `/logs?service=${enc(s.id)}`, ask: `Why did ${s.id} stop reporting? What happened right before?`,
+      });
+    }
+  }
+
+  const alertsFiring = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'new_error_group', 'silence')");
+  const slosSeen = new Set<number>();
+  for (const a of alertsFiring) {
+    if (a.type === 'slo_burn') {
+      // One line per SLO, whichever burn speeds fire.
+      const p = toRule(a).params;
+      const slo = p.sloId ? db.get<{ id: number; name: string; target: number }>('SELECT id, name, target FROM slos WHERE id = ?', p.sloId) : null;
+      if (!slo || slosSeen.has(slo.id)) continue;
+      slosSeen.add(slo.id);
+      const fast = alertsFiring.some((x) => x.type === 'slo_burn' && toRule(x).params.sloId === slo.id && toRule(x).params.speed === 'fast');
+      broke.push({ id: `slo:${slo.id}`, kind: 'alert', tone: 'bad', ts: a.last_change, title: `${slo.name} is below its ${slo.target}% goal`, detail: `Too many requests are failing: at this pace the room for errors you allowed runs out ${fast ? 'within hours' : 'within days'}.`, link: '/slos', ask: `Why is ${slo.name} below its goal?` });
+      continue;
+    }
+    const msg = db.get<{ message: string }>("SELECT message FROM alert_events WHERE rule_id = ? AND state = 'firing' ORDER BY ts DESC LIMIT 1", a.id)?.message;
+    broke.push({ id: `alert:${a.id}`, kind: 'alert', tone: a.type === 'error_rate' ? 'bad' : 'warn', ts: a.last_change, title: `Alert: ${a.name}`, detail: clip(msg || 'Firing now', 160), link: `/alerts?rule=${a.id}` });
+  }
+
+  const errs = ov.errorGroups.slice(0, 4);
+  for (const g of errs) {
+    const ex = db.get<{ id: number }>('SELECT id FROM traces WHERE fingerprint = ? AND ts >= ? ORDER BY ts DESC LIMIT 1', g.fingerprint, w.from - 86400e3)?.id ?? null;
+    broke.push({
+      id: `error:${g.fingerprint}`, kind: 'error', tone: g.count >= 10 || g.isNew ? 'bad' : 'warn', ts: g.lastSeen, count: g.count, users: g.users, isNew: g.isNew, executionId: ex,
+      title: `${g.class}${g.operation ? ` in ${g.operation}` : ''}`,
+      detail: `${clip(g.message, 120)} · ${times(g.count)}${g.users ? `, ${plural(g.users, 'user')} affected` : ''}`,
+      link: `/errors/${g.fingerprint}`, ask: `Why does "${clip(g.class + ': ' + g.message, 90)}" happen${g.operation ? ` in ${g.operation}` : ''}, and how do I fix it?`,
+    });
+  }
+  const errorOps = new Set(errs.map((g) => g.operation).filter(Boolean));
+  const failing = ov.mostFailing.filter((o) => o.failed >= 3 && o.failureRate >= 5 && !errorOps.has(o.name)).slice(0, 3);
+  for (const o of failing) {
+    broke.push({
+      id: `endpoint:${o.service}:${o.name}`, kind: 'endpoint', tone: o.failureRate >= 20 ? 'bad' : 'warn', ts: o.lastSeen, count: o.failed,
+      title: `${o.name} is failing`, detail: `${fmtPct(o.failureRate)} of its requests fail (${n0(o.failed)} of ${n0(o.calls)}) · ${o.service}`,
+      link: opLink('http', o.service, o.name), ask: `Why is ${o.name} failing?`,
+    });
+  }
+  if (k.jobs >= 5 && k.jobsFailed >= 3 && k.jobsFailed / k.jobs >= 0.1) {
+    const top = Q.operations(db, w, 'job').filter((j) => j.failed > 0).sort((a, b) => b.failed - a.failed)[0];
+    broke.push({
+      id: 'jobs', kind: 'jobs', tone: k.jobsFailed / k.jobs >= 0.25 ? 'bad' : 'warn', count: k.jobsFailed,
+      title: 'Background jobs are failing', detail: `${n0(k.jobsFailed)} of ${n0(k.jobs)} runs failed${top ? `, mostly ${top.name}` : ''}`,
+      link: top ? opLink('job', top.service, top.name) : '/jobs', ask: `Why are ${top ? top.name : 'background'} jobs failing?`,
+    });
+  }
+  broke.sort(byTone);
+
+  // ---- what changed
+  const changed: Finding[] = [];
+  const since = Math.min(w.from, now - 7 * 86400e3);
+  const recent = Q.releases(db, w).filter((r) => r.first >= since)
+    // "First version we have seen" is only news when it is the newest version of that app.
+    .filter((r, i, all) => r.verdict !== 'baseline' || !all.slice(0, i).some((x) => x.service === r.service)).slice(0, 4);
+  const latestPerService = new Set<string>();
+  for (const r of recent) {
+    const v = Q.releaseVerdict(db, r.service, r.version);
+    if (!v) continue;
+    const tone: Tone = v.verdict === 'regression' ? 'bad' : v.verdict === 'changed' ? 'warn' : v.verdict === 'clean' ? 'good' : 'neutral';
+    const detail = releaseInPlainWords(v);
+    changed.push({ id: `release:${r.service}:${r.version}`, kind: 'release', tone, ts: r.first, title: `${r.service} ${r.version} was deployed`, detail, link: '/releases', ask: `What changed in ${r.service} ${r.version}${v.previous ? ` compared to ${v.previous}` : ''}?` });
+    if (!latestPerService.has(r.service)) {
+      latestPerService.add(r.service);
+      if (v.verdict === 'regression' && v.previous) {
+        todo.push({
+          id: `rollback:${r.service}`, urgency: 'now', title: `Roll back ${r.service} to ${v.previous}`, why: detail.replace(/^Made things worse/, `${r.version} made things worse`),
+          steps: [`Redeploy ${v.previous} (or revert the last change) to stop the damage`, 'Look at the new errors it brought', 'Ship a fix; Obzerver compares the next release automatically'],
+          link: '/releases', linkLabel: 'Compare releases', ask: `What broke in ${r.service} ${r.version} compared to ${v.previous}?`,
+        });
+      }
+    }
+  }
+  const newErrs = ov.errorGroups.filter((g) => g.isNew);
+  if (newErrs.length) {
+    changed.push({ id: 'new_errors', kind: 'new_errors', tone: 'warn', title: `${plural(newErrs.length, 'new kind', 'new kinds')} of error started`, detail: newErrs.slice(0, 3).map((g) => g.class + (g.operation ? ` in ${g.operation}` : '')).join(' · '), link: '/errors', count: newErrs.length });
+  }
+  if (usual) {
+    if (k.failureRate > Math.max(1, usual.failureRate * 3) && k.failed >= 5) {
+      changed.push({ id: 'failures', kind: 'failures', tone: 'bad', title: 'More requests are failing than usual', detail: `${fmtPct(k.failureRate)} fail right now; usually it's ${fmtPct(usual.failureRate)}.`, link: '/requests?sort=failureRate' });
+    }
+    if (slowX != null && slowX >= 1.4 && k.p95! - usual.p95! > 80) {
+      changed.push({ id: 'speed', kind: 'speed', tone: 'warn', title: 'Your app is slower than usual', detail: `${fmtMs(k.p95)} for the slowest requests instead of the usual ${fmtMs(usual.p95)}.`, link: '/requests?sort=p95' });
+    } else if (slowX != null && slowX <= 0.6 && usual.p95! - k.p95! > 50) {
+      changed.push({ id: 'speed', kind: 'speed', tone: 'good', title: 'Faster than usual', detail: `${fmtMs(k.p95)} for the slowest requests instead of the usual ${fmtMs(usual.p95)}.` });
+    }
+    if (trafficX != null && (trafficX >= 1.8 || trafficX <= 0.5)) {
+      changed.push({
+        id: 'traffic', kind: 'traffic', tone: trafficX <= 0.3 && live ? 'warn' : 'neutral',
+        title: trafficX >= 1.8 ? `${trafficX.toFixed(1)}× more traffic than usual` : `${Math.round((1 - trafficX) * 100)}% less traffic than usual`,
+        detail: `${n0(req)} requests; usually about ${n0(usual.requests)} at this time.`, link: '/requests',
+      });
+    }
+  }
+  changed.sort((a, b) => (b.ts ?? now) - (a.ts ?? now));
+
+  // ---- what to do (most urgent first, at most five)
+  for (const g of leaks.slice(0, 2)) {
+    const what = article(g.label);
+    todo.unshift({
+      id: `secret:${g.fingerprint}`, urgency: 'now', title: `Stop logging ${what}`,
+      why: `It shows up in ${g.source === 'error' ? 'error messages' : 'the logs'} of ${g.service}${g.operation ? ` at ${g.operation}` : ''}. Anyone who can read logs could see it.`,
+      steps: [`Find the line that logs it${g.operation ? ` (the code behind ${g.operation})` : ''}`, 'Log an id or a masked value instead of the secret', `Change (rotate) the ${g.label.toLowerCase()} — assume it was exposed`, 'Mark it fixed here; we will tell you if it comes back'],
+      link: `/secrets?fp=${g.fingerprint}`, linkLabel: 'See where', ask: `Where is ${what} leaking into the logs of ${g.service}, and how do I stop it?`,
+    });
+  }
+  for (const f of broke.filter((b) => b.kind === 'silent')) {
+    const id = f.id.slice('silent:'.length);
+    todo.push({
+      id: f.id, urgency: 'now', title: `Check that ${id} is running`, why: 'It stopped sending data, so either it is down or it lost its connection.',
+      steps: ['Open your hosting dashboard (Render, Railway, Fly, Vercel, your server…) and check the app is up', 'Read its last logs before it went quiet', 'Restart or redeploy it'],
+      link: f.link, linkLabel: 'Last logs', ask: f.ask,
+    });
+  }
+  for (const f of broke.filter((b) => b.kind === 'error').slice(0, 2)) {
+    todo.push({
+      id: f.id, urgency: f.tone === 'bad' ? 'now' : 'soon', title: `Fix ${f.title}`,
+      why: `${f.isNew ? 'A new error that ' : 'It '}happened ${times(f.count ?? 0)}${f.users ? ` to ${plural(f.users, 'user')}` : ''} in this period.`,
+      steps: [f.executionId ? 'Copy the fix prompt below and paste it into your AI editor (Cursor, Claude Code, Copilot…)' : 'Open the error to see the exact line of code', 'Check the change and deploy it', 'Come back here: the error should stop showing up'],
+      link: f.link, linkLabel: 'Open the error', ask: f.ask, executionId: f.executionId,
+    });
+  }
+  for (const f of broke.filter((b) => b.kind === 'endpoint' || b.kind === 'jobs').slice(0, 1)) {
+    todo.push({ id: f.id, urgency: 'soon', title: `Find out why ${f.kind === 'jobs' ? 'jobs fail' : f.title.replace(/ is failing$/, ' fails')}`, why: f.detail, steps: ['Open it and look at a failed request', 'Read the logs written during that request', 'Ask Obzeri if the cause is not obvious'], link: f.link, linkLabel: 'Open it', ask: f.ask });
+  }
+  const speed = vitals.find((v) => v.id === 'speed')!;
+  if (speed.tone !== 'good' && ov.slowest[0]) {
+    const o = ov.slowest[0];
+    todo.push({
+      id: 'slow', urgency: speed.tone === 'bad' ? 'now' : 'soon', title: `Speed up ${o.name}`, why: `It's your slowest endpoint: the slowest requests take ${fmtMs(o.p95)}.`,
+      steps: ['Open it and see where the time goes (database, outside APIs, your code)', 'Fix the biggest part first, often a slow or repeated database query', 'Deploy and compare'],
+      link: opLink('http', o.service, o.name), linkLabel: 'See where time goes', ask: `Why is ${o.name} slow?`,
+    });
+  }
+  if (server && server.worst >= 75) {
+    todo.push({
+      id: 'server', urgency: server.worst >= 90 ? 'now' : 'soon', title: server.mem != null && server.mem >= (server.cpu ?? 0) ? 'Your server is running low on memory' : 'Your server is running hot',
+      why: `${server.cpu != null ? `CPU at ${Math.round(server.cpu)}%` : ''}${server.cpu != null && server.mem != null ? ', ' : ''}${server.mem != null ? `memory at ${Math.round(server.mem)}%` : ''}. Close to the limit, the app slows down or restarts.`,
+      steps: ['Check whether it keeps climbing (a leak) or just follows traffic', 'Give the app more memory/CPU or add an instance', 'If it keeps climbing, look at the latest release'],
+      link: '/profiler', linkLabel: 'Open the profiler', ask: 'Is my server running out of memory or CPU, and why?',
+    });
+  }
+  const notified = db.all<{ channels: string }>('SELECT channels FROM alert_rules WHERE enabled = 1').some((r) => /"type":"(email|slack|webhook)"/.test(r.channels || ''));
+  if (!notified) {
+    todo.push({ id: 'notify', urgency: 'later', title: 'Get told when something breaks', why: 'Alerts only show up in this dashboard right now. Add your email or Slack so you hear about problems first.', steps: ['Pick what you want to hear about', 'Add your email or a Slack webhook', 'Send a test'], link: '/alerts', linkLabel: 'Set up alerts' });
+  }
+  if (!meta.versions.length) {
+    todo.push({ id: 'versions', urgency: 'later', title: 'Tag your deploys', why: 'With a version on each deploy, Obzerver tells you whether a release made things better or worse.', steps: ['Most CI and hosting providers are detected automatically', 'Otherwise set OBZERVER_VERSION (your version or git commit) when you deploy'], link: '/settings', linkLabel: 'How to connect' });
+  }
+  const URG = { now: 0, soon: 1, later: 2 };
+  const seen = new Set<string>();
+  const todos = todo.filter((t) => (seen.has(t.id) ? false : (seen.add(t.id), true))).sort((a, b) => URG[a.urgency] - URG[b.urgency]).slice(0, 5);
+
+  // ---- verdict
+  const bad = broke.filter((b) => b.tone === 'bad').length + changed.filter((c) => c.tone === 'bad').length + vitals.filter((v) => v.tone === 'bad').length;
+  const warn = broke.filter((b) => b.tone === 'warn').length + changed.filter((c) => c.tone === 'warn').length + vitals.filter((v) => v.tone === 'warn').length;
+  const health: Health = bad ? 'broken' : warn ? 'attention' : req === 0 ? 'idle' : 'healthy';
+  const top = broke[0] ?? changed.find((c) => c.tone === 'bad' || c.tone === 'warn');
+  const headline = health === 'broken' ? (broke.length && broke.every((b) => b.kind === 'secret') ? 'Your app works, but it leaks secrets' : 'Something is broken')
+    : health === 'attention' ? 'Mostly fine, a few things to look at'
+      : health === 'idle' ? 'All quiet' : 'Your app is healthy';
+  const issues = broke.filter((b) => b.tone !== 'good').length + changed.filter((c) => c.tone === 'bad' && c.kind !== 'new_errors').length + vitals.filter((v) => v.tone === 'bad' || v.tone === 'warn').length;
+  const lower = (t: string) => (/^(A|An|Your|More|Background|Faster)\b/.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t);
+  const summary = health === 'healthy'
+    ? `${n0(req)} requests, ${fmtPct(ok)} worked and most answered within ${fmtMs(k.p95)}.${usual ? ' That is normal for this time.' : ''}`
+    : health === 'idle' ? 'No requests in this period, and nothing is wrong.'
+      : top ? `${issues > 1 ? `${plural(issues, 'thing')} need a look. ` : ''}Most urgent: ${lower(top.title)}.` : `${plural(issues, 'thing')} to look at below.`;
+
+  // ---- questions worth asking
+  if (broke[0]?.ask) suggestions.push(broke[0].ask);
+  const rel = changed.find((c) => c.kind === 'release');
+  if (rel?.ask) suggestions.push(rel.ask);
+  suggestions.push('Is my app healthy right now?', 'What changed since yesterday?', 'What should I fix first?', 'Which page is the slowest for my users?');
+
+  return {
+    health, headline, summary, vitals,
+    timeline: ov.series.points.map((p: any) => ({ t: p.t, count: p.count, failed: p.s5xx ?? p.failed ?? 0 })), bucketMs: ov.series.bucketMs,
+    broke, changed, usualBasis: usual?.description ?? null, todo: todos, suggestions: [...new Set(suggestions)].slice(0, 6), apps,
+  };
+}
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function releaseInPlainWords(v: Q.ReleaseVerdict): string {
+  const a = v.previousStats, b = v.stats;
+  if (v.verdict === 'baseline') return 'The first version we have seen of this app. The next deploy is compared with it.';
+  if (v.verdict === 'not_enough_data') return 'Too early to tell: not enough traffic on it yet.';
+  if (v.verdict === 'clean') return `Looks good: errors ${a?.errorRate ?? 0}% → ${b.errorRate ?? 0}%, speed ${fmtMs(a?.p95)} → ${fmtMs(b.p95)}.`;
+  const parts: string[] = [];
+  if (a && (b.errorRate ?? 0) - (a.errorRate ?? 0) > 0.3) parts.push(`more requests fail (${a.errorRate}% → ${b.errorRate}%)`);
+  for (const e of v.evidence) {
+    if (e.type === 'memory_leak') parts.push('memory keeps growing (a memory leak)');
+    else if (e.type === 'new_errors') parts.push(`${plural(v.newErrors.length, 'new kind', 'new kinds')} of error`);
+    else if (e.type === 'latency' && a) parts.push(`slower (${fmtMs(a.p95)} → ${fmtMs(b.p95)})`);
+    else if (e.type === 'memory') parts.push('uses more memory');
+    else if (e.type === 'cpu') parts.push('uses more CPU');
+    else if (e.type === 'event_loop') parts.push('the server is busier');
+    else if (e.type === 'outbound') parts.push('calls new outside services');
+    else if (e.type === 'quiet_routes') parts.push('some endpoints stopped getting traffic');
+  }
+  if (!parts.length) parts.push('the code now runs different database queries or calls');
+  const s = [...new Set(parts)].join(', ');
+  return v.verdict === 'regression' ? `Made things worse: ${s}.` : `Works, but behaves differently: ${s}.`;
+}
+
+/** Latest CPU and memory utilization across the apps' instances (the worst one counts). */
+function serverLoad(db: Db, w: Q.Window, services: string[]): { cpu: number | null; mem: number | null; worst: number; instances: number } | null {
+  if (!services.length) return null;
+  const rows = db.all<Row>(`SELECT r.* FROM runtime r JOIN (SELECT service, instance, MAX(ts) mts FROM runtime WHERE ts >= ? AND ts <= ? AND service IN (${services.map(() => '?').join(',')}) GROUP BY service, instance) m
+    ON r.service = m.service AND r.instance = m.instance AND r.ts = m.mts`, Math.max(w.from, w.to - 30 * 60000), w.to, ...services);
+  if (!rows.length) return null;
+  let cpu: number | null = null, mem: number | null = null;
+  for (const r of rows) {
+    const c = r.cpu == null ? null : r.cores ? r.cpu / Math.min(r.cores, r.cpu_limit || r.cores) : r.cpu;
+    const heap = r.heap_used != null && r.heap_limit ? (r.heap_used / r.heap_limit) * 100 : null;
+    const box = r.rss != null && r.mem_limit ? (r.rss / r.mem_limit) * 100 : null;
+    const m = Math.max(heap ?? -1, box ?? -1);
+    if (c != null) cpu = Math.max(cpu ?? 0, c);
+    if (m >= 0) mem = Math.max(mem ?? 0, m);
+  }
+  return { cpu, mem, worst: Math.max(cpu ?? 0, mem ?? 0), instances: rows.length };
+}
+
+// ---------------------------------------------------------------- alerts, in plain words
+
+export interface Preset { id: string; type: RuleType; label: string; description: string; params: RuleParams }
+
+/** What a newcomer wants to hear about. Each maps to one alert type; Advanced mode shows the rules themselves. */
+export const PRESETS: Preset[] = [
+  { id: 'down', type: 'silence', label: 'My app goes down', description: 'No requests or data for 15 minutes', params: { windowMin: 15 } },
+  { id: 'errors', type: 'error_rate', label: 'Errors suddenly jump', description: 'Far more failed requests than normal for this time', params: { mode: 'anomaly', windowMin: 15, minRequests: 20, threshold: 2 } },
+  { id: 'slow', type: 'p95_latency', label: 'My app gets slow', description: 'The slowest requests take more than 1.5 seconds', params: { mode: 'threshold', windowMin: 10, threshold: 1500, op: '>', minRequests: 20 } },
+  { id: 'new_error', type: 'new_error_group', label: 'A new kind of error shows up', description: 'The first time an error we have never seen happens', params: {} },
+  { id: 'secret', type: 'secret_leak', label: 'A password or key leaks into logs', description: 'Passwords, tokens, API keys or card numbers in a log line', params: {} },
+  { id: 'jobs', type: 'job_failure_rate', label: 'Background jobs start failing', description: 'More than 10% of job runs fail', params: { mode: 'threshold', windowMin: 15, threshold: 10, op: '>', minRequests: 5 } },
+];
+
+/** Rules that cover a preset: its type, for the whole app (not scoped to one route or service). */
+const presetRules = (db: Db, p: Preset) => db.all<Row>('SELECT * FROM alert_rules WHERE type = ? ORDER BY builtin DESC, id', p.type)
+  .map(toRule).filter((r) => !r.params.service && !r.params.route && !r.params.sloId);
+
+export interface SimpleChannels { email: string; slack: string }
+
+export function simpleAlerts(db: Db, { emailReady }: { emailReady: boolean }) {
+  const presets = PRESETS.map((p) => {
+    const rules = presetRules(db, p);
+    const on = rules.filter((r) => r.enabled);
+    const last = on.length ? db.get<{ ts: number }>(`SELECT MAX(ts) ts FROM alert_events WHERE state = 'firing' AND rule_id IN (${on.map(() => '?').join(',')})`, ...on.map((r) => r.id))?.ts ?? null : null;
+    return { id: p.id, label: p.label, description: p.description, enabled: on.length > 0, firing: on.some((r) => r.state === 'firing'), lastFired: last };
+  });
+  // The channels of the enabled preset rules (they are kept in step when saved from here).
+  const chans = PRESETS.flatMap((p) => presetRules(db, p).filter((r) => r.enabled)).flatMap((r) => r.channels);
+  const channels: SimpleChannels = {
+    email: chans.find((c) => c.type === 'email')?.to || '',
+    slack: chans.find((c) => c.type === 'slack')?.url || '',
+  };
+  const events = db.all<Row>(`SELECT e.id, e.ts, e.state, e.message, r.name rule, r.type FROM alert_events e LEFT JOIN alert_rules r ON r.id = e.rule_id ORDER BY e.ts DESC LIMIT 30`)
+    .map((e) => ({ id: e.id as number, ts: e.ts as number, state: e.state as string, rule: (e.rule as string) || 'Deleted rule', type: e.type as string, message: clip(e.message as string, 220), kindLabel: RULE_TYPES[e.type as RuleType]?.label ?? '' }));
+  const sloSeen = new Set<number>();
+  const firing = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type <> 'secret_leak'").flatMap((r) => {
+    if (r.type !== 'slo_burn') return [{ id: r.id as number, name: r.name as string, since: r.last_change as number | null }];
+    // Fast and slow burn of one SLO read as one plain line.
+    const id = toRule(r).params.sloId;
+    const slo = id ? db.get<{ name: string; target: number }>('SELECT name, target FROM slos WHERE id = ?', id) : null;
+    if (!id || !slo || sloSeen.has(id)) return [];
+    sloSeen.add(id);
+    return [{ id: r.id as number, name: `${slo.name} is below its ${slo.target}% goal`, since: r.last_change as number | null }];
+  });
+  return { presets, channels, emailReady, firing, events };
+}
+
+export function saveSimpleAlerts(db: Db, body: { presets?: Record<string, boolean>; channels?: Partial<SimpleChannels> }): void {
+  const want = body.channels;
+  const channels = (existing: Channel[]): Channel[] => {
+    if (!want) return existing;
+    const keep = existing.filter((c) => c.type !== 'email' && c.type !== 'slack');
+    if (!keep.some((c) => c.type === 'inapp')) keep.unshift({ type: 'inapp' });
+    if (want.email?.trim()) keep.push({ type: 'email', to: want.email.trim() });
+    if (want.slack?.trim()) keep.push({ type: 'slack', url: want.slack.trim() });
+    return keep;
+  };
+  if (want?.slack && !/^https:\/\/\S+$/.test(want.slack.trim())) throw Object.assign(new Error('The Slack webhook should be an https:// URL'), { statusCode: 400 });
+  if (want?.email && !want.email.split(',').every((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.trim()))) throw Object.assign(new Error('That does not look like an email address'), { statusCode: 400 });
+  db.tx(() => {
+    for (const p of PRESETS) {
+      const rules = presetRules(db, p);
+      const on = body.presets?.[p.id];
+      if (on === true && !rules.length) {
+        const shared = want ? channels([{ type: 'inapp' }]) : currentChannels(db);
+        db.run('INSERT INTO alert_rules(name, type, params, channels, enabled, created) VALUES(?, ?, ?, ?, 1, ?)', p.label, p.type, JSON.stringify({ ...p.params, preset: p.id }), JSON.stringify(shared), Date.now());
+        continue;
+      }
+      for (const r of rules) {
+        const enabled = on === undefined ? r.enabled : on ? (r === rules[0] ? true : r.enabled) : false;
+        db.run('UPDATE alert_rules SET enabled = ?, channels = ? WHERE id = ?', enabled ? 1 : 0, JSON.stringify(channels(r.channels)), r.id);
+      }
+    }
+  });
+}
+
+function currentChannels(db: Db): Channel[] {
+  const a = simpleAlerts(db, { emailReady: true }).channels;
+  const out: Channel[] = [{ type: 'inapp' }];
+  if (a.email) out.push({ type: 'email', to: a.email });
+  if (a.slack) out.push({ type: 'slack', url: a.slack });
+  return out;
+}
+
+/** One enabled preset rule to send a test through. */
+export function simpleTestRule(db: Db) {
+  for (const p of PRESETS) { const r = presetRules(db, p).find((x) => x.enabled && x.channels.some((c) => c.type !== 'inapp')); if (r) return r; }
+  return null;
+}

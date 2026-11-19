@@ -129,14 +129,16 @@ function OpsMini({ rows, metric, onRow }: { rows: any[]; metric: (o: any) => str
   );
 }
 
-function Onboarding() {
+export function Onboarding({ simple }: { simple?: boolean }) {
   return (
     <div className="max-w-3xl mx-auto py-6 flex flex-col gap-4">
       <div>
-        <h1 className="text-[22px] font-semibold tracking-tight">Waiting for your first request</h1>
-        <p className="text-ink2 mt-1">Add the SDK to an Express or Fastify app and send it some traffic. Requests, errors, logs and traces show up here within seconds. No spans to wire by hand.</p>
+        <h1 className="text-[22px] font-semibold tracking-tight">{simple ? "Let's connect your app" : 'Waiting for your first request'}</h1>
+        <p className="text-ink2 mt-1">{simple
+          ? 'Two steps: add the environment variables below, then start your app with the SDK. Visit a few pages and this screen turns into a health check within seconds.'
+          : 'Add the SDK to an Express or Fastify app and send it some traffic. Requests, errors, logs and traces show up here within seconds. No spans to wire by hand.'}</p>
       </div>
-      <SetupSnippets />
+      <SetupSnippets initial={simple ? 'zero' : undefined} />
       <div className="text-mute text-[12.5px]">Just exploring? Run <span className="mono text-ink2">npx obzerver seed</span> to load 24 hours of demo telemetry.</div>
     </div>
   );

@@ -44,6 +44,16 @@ const SUGGESTIONS = [
   "Find problems I haven't noticed yet",
 ];
 
+/** Simple mode: the questions people without an ops background actually have. */
+const SIMPLE_SUGGESTIONS = [
+  'Is my app healthy right now?',
+  'What broke today?',
+  'What changed since yesterday?',
+  'What should I fix first?',
+  'Is my latest deploy OK?',
+  'Which page is the slowest for my users?',
+];
+
 /** Human names for the tools the assistant calls. */
 const TOOL_LABEL: Record<string, string> = {
   list_services: 'Listed applications', get_overview: 'Read the overview', list_operations: 'Ranked operations',
@@ -54,7 +64,7 @@ const TOOL_LABEL: Record<string, string> = {
   get_runtime: 'Read runtime metrics', list_releases: 'Listed releases', get_release_verdict: 'Compared a release',
   list_alerts: 'Read alerts', list_issues: 'Read issues', verify_fix: 'Checked a fix', list_slos: 'Read SLOs',
   get_status_pages: 'Read status pages', get_service_map: 'Read the service map',
-  get_baseline: 'Checked what is normal', list_secret_leaks: 'Checked for leaked secrets', get_history: 'Read long-term history',
+  get_health: 'Checked overall health', get_baseline: 'Checked what is normal', list_secret_leaks: 'Checked for leaked secrets', get_history: 'Read long-term history',
 };
 
 const windowLabel = (min: number) =>
@@ -69,7 +79,7 @@ const save = (turns: Turn[]) => { try { sessionStorage.setItem(storeKey(), JSON.
 
 // ---------------------------------------------------------------- panel
 
-export function AskPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function AskPanel({ open, onClose, pending, onPending, simple }: { open: boolean; onClose: () => void; pending?: string | null; onPending?: () => void; simple?: boolean }) {
   const cfg = useApi<{ configured: boolean; provider?: string; model?: string }>(open ? '/api/settings/ai' : null, [open]);
   const [turns, setTurns] = useState<Turn[]>(load);
   const [q, setQ] = useState('');
@@ -81,6 +91,14 @@ export function AskPanel({ open, onClose }: { open: boolean; onClose: () => void
   useEffect(() => { save(turns); }, [turns]);
   useEffect(() => { if (open) setTimeout(() => input.current?.focus(), 50); }, [open]);
   useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }); }, [turns]);
+
+  // A question asked from elsewhere ("Ask Obzeri about this"): asked as soon as the panel is ready.
+  useEffect(() => {
+    if (!open || !pending || !cfg.data || running) return;
+    if (cfg.data.configured) askQuestion(pending);
+    onPending?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, pending, cfg.data, running]);
 
   const patchLast = (fn: (t: Turn) => Turn) => setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? fn(t) : t)));
 
@@ -96,7 +114,7 @@ export function AskPanel({ open, onClose }: { open: boolean; onClose: () => void
       const res = await fetch('/api/ai/ask', {
         method: 'POST', credentials: 'same-origin', signal: ac.signal,
         headers: { 'content-type': 'application/json', 'x-obzerver-project': currentProject() },
-        body: JSON.stringify({ question, history }),
+        body: JSON.stringify({ question, history, mode: simple ? 'simple' : 'advanced' }),
       });
       if (!res.ok || !res.body) {
         let msg = res.statusText;
@@ -150,10 +168,12 @@ export function AskPanel({ open, onClose }: { open: boolean; onClose: () => void
         {configured && turns.length === 0 && (
           <div className="flex flex-col gap-4 mt-2">
             <div className="text-ink2 text-[13px] leading-relaxed">
-              Ask about your apps in plain language, in any language. Obzeri answers only by reading this project's data with the same tools as the MCP server, and shows where every answer comes from.
+              {simple
+                ? 'Ask anything about your app, in your own words and any language. Obzeri reads your app\'s data to answer, and shows where every answer comes from.'
+                : "Ask about your apps in plain language, in any language. Obzeri answers only by reading this project's data with the same tools as the MCP server, and shows where every answer comes from."}
             </div>
             <div className="flex flex-col gap-1.5">
-              {SUGGESTIONS.map((s) => (
+              {(simple ? SIMPLE_SUGGESTIONS : SUGGESTIONS).map((s) => (
                 <button key={s} className="text-left rounded-lg border border-line hover:border-line2 hover:bg-panel2 px-3 py-2 text-[12.8px] text-ink2 hover:text-ink flex items-center gap-2" onClick={() => askQuestion(s)}>
                   <Sparkles size={12} className="text-mute shrink-0" />{s}
                 </button>

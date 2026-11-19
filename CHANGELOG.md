@@ -2,6 +2,30 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.10.0
+
+### Added
+- **Simple mode**: a second way to use the dashboard, for people who ship apps without an ops background (vibe coders, indie devs) and just want to know if their app is healthy. It's the default for new visitors.
+  - **Simple / Advanced switch** at the top of every page. Each browser remembers its choice. `?mode=advanced` in a link switches it, and `OBZERVER_DASHBOARD_MODE=advanced` makes Advanced the server's default.
+  - **Short sidebar**: Home, Alerts, Metrics, Logs, Settings, and Ask Obzeri. Friendlier time ranges (Last hour, Today, 7 days) and no trace search or live/pause controls.
+  - **Home answers five questions**:
+    - *Is my app healthy?* A verdict (healthy, a few things to look at, something is broken, all quiet) and a one-line reason. A strip of the period coloured by failures. Four vitals in plain words: requests working, speed, traffic and server load, each next to what's usual for this time.
+    - *What broke?* Secrets leaking into logs, apps that stopped reporting, crashes with how often they happened and how many users they hit, failing endpoints and jobs, and SLOs missing their goal. Security problems are listed first.
+    - *What changed?* Deploys, with whether each made things better or worse and why. New kinds of errors, and traffic, speed and failures compared with usual.
+    - *What should I do?* Up to five actions, most urgent first, each with steps: stop logging a password and rotate it, roll back a bad release, fix the top crash, check an app that went quiet, speed up the slowest endpoint, get told about problems by email or Slack. Crashes come with **Copy fix prompt**, a brief with the error and the code around it for Cursor, Claude Code or Copilot.
+    - *Ask Obzeri*: a question box with suggestions built from what's going on. Every item has an **Ask** button that opens the assistant with the question already asked.
+  - **Alerts as switches**: *my app goes down*, *errors suddenly jump*, *my app gets slow*, *a new kind of error shows up*, *a password or key leaks into logs*, *background jobs start failing*. One email address and Slack webhook for all of them, a **Send a test** button, what's firing right now and recent alerts in plain words. Each switch maps to an ordinary alert rule, so Advanced shows and edits the same rules.
+  - **Metrics**: four charts with a sentence on what each means. Traffic against usual, speed against its normal range, failed vs rejected requests, and CPU and memory of the busiest instance. Your own counters and gauges appear as tiles.
+  - **Logs**: one search box, *Everything / Problems only / Errors only*, levels as words, and a click to open the request that wrote the line or ask Obzeri about it.
+  - **Settings**: your apps and whether they're reporting, zero-code setup first, the dashboard mode, Ask Obzeri setup, and privacy and data retention.
+- **Ask Obzeri in Simple mode** answers in plain words ("the slowest requests" instead of "p95"), ending with next steps.
+- **`get_health` MCP tool** (28 tools): the same health check for Claude Code, Cursor and the assistant, which now starts broad health questions with it.
+- API: `GET /api/simple`, `GET|PUT /api/simple/alerts`, `POST /api/simple/alerts/test`. `/api/meta` returns `defaultMode`.
+
+### Changed
+- Advanced's top bar gains the mode switch. The trace search box now gets the free space instead of an empty spacer.
+- Screenshots: four Simple mode shots (`simple-home`, `simple-alerts`, `simple-metrics`, `simple-logs`) lead the README.
+
 ## v0.9.0
 
 Version bump: everything up to v0.8.11 rolled into the 0.9 line.

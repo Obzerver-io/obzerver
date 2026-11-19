@@ -19,6 +19,8 @@ export interface Meta {
   unreadAlerts: number;
   openIssues: number;
   openSecrets?: number;
+  /** Which mode visitors start in (OBZERVER_DASHBOARD_MODE). */
+  defaultMode?: "simple" | "advanced";
 }
 
 interface Ctx {

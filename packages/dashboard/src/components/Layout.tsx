@@ -2,9 +2,10 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, X, Search, Target, Radio, Sparkles, ShieldAlert } from 'lucide-react';
+import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
-import { time } from '../lib/format';
+import { useMode, type Mode } from '../lib/mode';
+import { Spinner } from './ui';
 import { useEffect, useState } from 'react';
 
 const NAV = [
@@ -36,6 +37,34 @@ const NAV = [
   ] },
 ];
 
+/** Simple mode: a handful of places, named for what people want to know. */
+const SIMPLE_NAV = [
+  { to: '/', label: 'Home', hint: 'Is my app healthy?', Icon: HeartPulse, end: true },
+  { to: '/alerts', label: 'Alerts', hint: 'What broke, and who gets told', Icon: Bell, badge: 'simpleAlerts' },
+  { to: '/metrics', label: 'Metrics', hint: 'Traffic, speed, errors, server', Icon: LineChart },
+  { to: '/logs', label: 'Logs', hint: 'What your app printed', Icon: ScrollText },
+  { to: '/settings', label: 'Settings', hint: 'Connect your app', Icon: Settings },
+];
+
+/** Friendlier names for the time ranges Simple mode offers. */
+const SIMPLE_RANGES = [{ id: '1h', label: 'Last hour' }, { id: '24h', label: 'Today' }, { id: '7d', label: '7 days' }];
+
+/** The Simple / Advanced switch: the most visible control in the top bar. */
+export function ModeToggle({ compact }: { compact?: boolean }) {
+  const { mode, setMode } = useMode();
+  const opt = (m: Mode, label: string, Icon: typeof Smile, title: string) => (
+    <button type="button" role="radio" aria-checked={mode === m} className={mode === m ? 'on' : ''} onClick={() => setMode(m)} title={title}>
+      <Icon size={13} />{!compact && label}
+    </button>
+  );
+  return (
+    <div className="mode-toggle" role="radiogroup" aria-label="Dashboard mode">
+      {opt('simple', 'Simple', Smile, 'Simple mode: is my app healthy, what broke, what changed, what to do')}
+      {opt('advanced', 'Advanced', SlidersHorizontal, 'Advanced mode: every request, trace, query and runtime detail')}
+    </div>
+  );
+}
+
 export function Logo({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden>
@@ -47,20 +76,105 @@ export function Logo({ size = 22 }: { size?: number }) {
 }
 
 export function Layout() {
-  const win = useWin();
-  const link = useLinkQS();
-  const nav = useNavigate();
-  const [traceQ, setTraceQ] = useState('');
+  const { mode } = useMode();
+  if (!mode) return <div className="h-full flex items-center justify-center"><Spinner /></div>;
+  return mode === 'simple' ? <SimpleLayout /> : <AdvancedLayout />;
+}
+
+/** The Ask Obzeri panel's open state, its shortcut, and "ask this" requests from anywhere in the app. */
+function useAsk() {
   const [askOpen, setAskOpen] = useState(() => { try { return sessionStorage.getItem('obz.ask.open') === '1'; } catch { return false; } });
+  const [pending, setPending] = useState<string | null>(null);
   useEffect(() => { try { sessionStorage.setItem('obz.ask.open', askOpen ? '1' : '0'); } catch { /* blocked */ } }, [askOpen]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') { e.preventDefault(); setAskOpen((o) => !o); }
       else if (e.key === 'Escape') setAskOpen(false);
     };
+    const onAsk = (e: Event) => { const q = (e as CustomEvent<{ question?: string }>).detail?.question; setAskOpen(true); if (q) setPending(q); };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('obz:ask', onAsk);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('obz:ask', onAsk); };
   }, []);
+  return { askOpen, setAskOpen, pending, clearPending: () => setPending(null) };
+}
+
+function SimpleLayout() {
+  const win = useWin();
+  const link = useLinkQS();
+  const { setMode } = useMode();
+  const { askOpen, setAskOpen, pending, clearPending } = useAsk();
+  const badge = (win.meta?.unreadAlerts || 0) + (win.meta?.openSecrets || 0);
+  return (
+    <div className="flex h-full simple">
+      <aside className="w-[220px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14]">
+        <div className="h-[56px] flex items-center gap-2.5 px-4 border-b border-line">
+          <Logo size={24} />
+          <div className="font-semibold tracking-tight text-[15px]">Obzerver</div>
+        </div>
+        <ProjectSwitcher />
+        <nav className="flex-1 overflow-y-auto px-2.5 py-3 flex flex-col gap-1">
+          {SIMPLE_NAV.map((it) => (
+            <NavLink key={it.to} to={link(it.to)} end={it.end} title={it.hint}
+              className={({ isActive }) => `flex items-center gap-3 h-[40px] px-3 rounded-lg text-[14px] ${isActive ? 'bg-[#1f1f2a] text-ink font-medium' : 'text-ink2 hover:bg-[#16161e] hover:text-ink'}`}>
+              {({ isActive }) => (<>
+                <it.Icon size={17} style={{ color: isActive ? '#ff3d7f' : undefined }} />
+                <span className="flex-1">{it.label}</span>
+                {it.badge && badge > 0 && <span className="text-[10.5px] font-semibold px-1.5 rounded-full bg-[#d03b3b] text-white">{badge}</span>}
+              </>)}
+            </NavLink>
+          ))}
+          <button className="mt-2 flex items-center gap-3 h-[40px] px-3 rounded-lg text-[14px] text-ink2 hover:text-ink ask-nav" onClick={() => setAskOpen(true)}>
+            <Sparkles size={17} className="text-brand" /><span className="flex-1 text-left">Ask Obzeri</span><span className="kbd">⌘I</span>
+          </button>
+        </nav>
+        <div className="p-3 border-t border-line">
+          <button className="w-full text-left rounded-lg border border-line hover:border-line2 bg-[#121219] px-3 py-2.5 group" onClick={() => setMode('advanced')}>
+            <div className="text-[12.5px] font-medium flex items-center gap-1.5">Need every detail? <ArrowRight size={13} className="text-mute group-hover:text-ink transition-transform group-hover:translate-x-0.5" /></div>
+            <div className="text-[11.5px] text-mute mt-0.5 leading-snug">Advanced mode has traces, queries, the profiler, releases and more.</div>
+          </button>
+        </div>
+      </aside>
+      <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen ? 480 : 0 }}>
+        <header className="h-[56px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14]">
+          <ModeToggle />
+          <div className="flex-1" />
+          {(win.meta?.services.length || 0) > 1 && (
+            <select className="select h-8" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="App">
+              <option value="">All apps</option>
+              {win.meta?.services.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+            </select>
+          )}
+          {askOpen ? (
+            <select className="select h-8" value={SIMPLE_RANGES.some((r) => r.id === win.range) ? win.range : ''} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
+              {!SIMPLE_RANGES.some((r) => r.id === win.range) && <option value="">{win.range === 'custom' ? 'Custom' : win.range}</option>}
+              {SIMPLE_RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+            </select>
+          ) : (
+            <div className="seg seg-lg">
+              {SIMPLE_RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
+            </div>
+          )}
+          <button className={`btn ask-btn h-8 ${askOpen ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
+            <Sparkles size={14} className="text-brand" />{!askOpen && 'Ask Obzeri'}
+          </button>
+          <button className="btn btn-ghost h-8 px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={14} /></button>
+        </header>
+        <main className="flex-1 overflow-y-auto">
+          <div className="max-w-[1240px] mx-auto px-6 py-6"><Outlet /></div>
+        </main>
+        <AskPanel open={askOpen} onClose={() => setAskOpen(false)} pending={pending} onPending={clearPending} simple />
+      </div>
+    </div>
+  );
+}
+
+function AdvancedLayout() {
+  const win = useWin();
+  const link = useLinkQS();
+  const nav = useNavigate();
+  const [traceQ, setTraceQ] = useState('');
+  const { askOpen, setAskOpen, pending, clearPending } = useAsk();
   const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, secrets: win.meta?.openSecrets || 0 };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -108,13 +222,13 @@ export function Layout() {
       </aside>
       <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen ? 480 : 0 }}>
         <header className="h-[52px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14]">
+          <ModeToggle compact={askOpen} />
           <form className="relative flex-1 min-w-[110px] max-w-[300px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
             <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
-            <input id="global-search" className="input pl-8 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
+            <input id="global-search" className="input pl-8 pr-7 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
             <span className="kbd absolute right-2 top-1/2 -translate-y-1/2">/</span>
           </form>
-          <div className="flex-1" />
-          <select className="select" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
+          <select className="select ml-auto" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
             <option value="">All applications</option>
             {win.meta?.services.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
           </select>
@@ -143,7 +257,7 @@ export function Layout() {
         <main className="flex-1 overflow-y-auto">
           <div className="max-w-[1500px] mx-auto px-5 py-5"><Outlet /></div>
         </main>
-        <AskPanel open={askOpen} onClose={() => setAskOpen(false)} />
+        <AskPanel open={askOpen} onClose={() => setAskOpen(false)} pending={pending} onPending={clearPending} />
       </div>
     </div>
   );
