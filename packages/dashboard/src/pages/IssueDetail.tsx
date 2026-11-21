@@ -54,8 +54,8 @@ export default function IssueDetail() {
           {['resolved', 'closed', 'verifying'].includes(data.status) && <button className="btn" onClick={() => patch({ status: 'open' })}>Reopen</button>}
         </div>
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <div className="xl:col-span-2 flex flex-col gap-3">
+      <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
+        <div className="@5xl:col-span-2 flex flex-col gap-3">
           {data.description && <Card title="Description"><div className="whitespace-pre-wrap text-[13px]">{data.description}</div></Card>}
           {inc && (
             <Card title="Incident record">

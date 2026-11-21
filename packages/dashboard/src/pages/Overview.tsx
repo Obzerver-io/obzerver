@@ -60,7 +60,7 @@ export default function Overview() {
           <ArrowRight size={14} className="ml-auto text-mute" />
         </div>
       )}
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 @2xl:grid-cols-3 @5xl:grid-cols-6 gap-3">
         <Stat label="Requests" value={num(k.requests)} sub={`${num(k.rpm)} rpm`} deltaTitle={refTitle} deltaText={d(k.requests, ref?.requests)?.text} deltaDir={d(k.requests, ref?.requests)?.dir} badWhen="none" spark={pts.map((p: any) => p.count)} onClick={() => nav(link('/requests'))} />
         <Stat label="Failure rate (5xx)" value={pct(k.failureRate)} sub={`${num(k.failed)} failed · ${num(k.clientErrors)} 4xx`} deltaTitle={refTitle} deltaText={d(k.failureRate, ref?.failureRate)?.text} deltaDir={d(k.failureRate, ref?.failureRate)?.dir} badWhen="up" color={k.failureRate > 1 ? '#ff8a8a' : undefined} />
         <Stat label="p95 latency" value={ms(k.p95)} sub={`p99 ${ms(k.p99)}`} deltaTitle={refTitle} deltaText={d(k.p95, ref?.p95)?.text} deltaDir={d(k.p95, ref?.p95)?.dir} badWhen="up" />
@@ -68,11 +68,11 @@ export default function Overview() {
         <Stat label="Unhandled errors" value={num(k.errors)} sub={`${data.errorGroups.length} group${data.errorGroups.length === 1 ? '' : 's'}`} onClick={() => nav(link('/errors'))} color={k.errors ? '#ff8a8a' : undefined} />
         <Stat label="Jobs" value={num(k.jobs)} sub={k.jobsFailed ? `${num(k.jobsFailed)} failed (${pct((k.jobsFailed / Math.max(1, k.jobs)) * 100)})` : 'no failures'} onClick={() => nav(link('/jobs'))} />
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">
         <ChartCard title="Throughput" sub="requests per bucket by status" series={throughput}><TimeChart data={pts} series={throughput} fmt={(v) => num(v)} /></ChartCard>
         <ChartCard title="Latency" series={latency}><TimeChart data={pts} series={latency} fmt={(v) => ms(v)} /></ChartCard>
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
         <Card title="Where time goes" sub="routes by total time" pad={false} right={<button className="btn btn-ghost h-6 text-[11.5px]" onClick={() => nav(link('/requests?sort=time'))}>All routes</button>}>
           <OpsMini rows={data.topByTime} metric={(o) => ms(o.totalTime)} onRow={(o) => nav(link(opLink('http', o.service, o.name)))} />
         </Card>
@@ -96,8 +96,8 @@ export default function Overview() {
           )}
         </Card>
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <div className="xl:col-span-2">
+      <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
+        <div className="@5xl:col-span-2">
           <ChartCard title="Jobs" sub="runs and failures" series={[{ key: 'count', label: 'Runs', color: SERIES[2] }, { key: 'failed', label: 'Failed', color: STATUS.crit }]}>
             <TimeChart data={data.jobSeries.points} height={150} series={[{ key: 'count', label: 'Runs', color: SERIES[2], type: 'area' }, { key: 'failed', label: 'Failed', color: STATUS.crit, type: 'line' }]} fmt={(v) => num(v)} />
           </ChartCard>

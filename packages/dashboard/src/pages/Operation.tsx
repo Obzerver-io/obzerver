@@ -38,7 +38,7 @@ export default function Operation() {
     <div className="flex flex-col gap-4">
       <Link to={link(isJob ? '/jobs' : '/requests')} className="text-mute hover:text-ink text-[12px] inline-flex items-center gap-1 -mb-2"><ChevronLeft size={13} />{isJob ? 'Jobs' : 'Requests'}</Link>
       <PageHeader title={<OpName name={name} />} sub={<span>{service} · {isJob ? 'background job' : 'HTTP route'}</span>} />
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
         <Stat label={isJob ? 'Runs' : 'Calls'} value={num(s.calls)} sub={`${num(s.rpm)} per min`} spark={pts.map((p: any) => p.count)} />
         <Stat label="Failure rate" value={pct(s.failureRate)} sub={`${num(s.failed)} failed`} color={s.failureRate > 1 ? '#ff8a8a' : undefined} />
         <Stat label="Average" value={ms(s.avg)} />
@@ -48,7 +48,7 @@ export default function Operation() {
       </div>
       {data.fromHistory && <HistoryNote note={data.fromHistory.note} />}
       <UsualStrip usual={data.usual} current={s} windowMin={(win.to - win.from) / 60000} />
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">
         <ChartCard title={isJob ? 'Runs' : 'Throughput'} series={thr}><TimeChart data={pts} series={thr} fmt={(v) => num(v)} markers={markers} /></ChartCard>
         <ChartCard title="Latency" sub="is it constant or spiky? did it start at a deploy?" series={lat}><TimeChart data={pts} series={lat} fmt={(v) => ms(v)} markers={markers} /></ChartCard>
       </div>
@@ -57,8 +57,8 @@ export default function Operation() {
           <TimeChart data={pts} height={140} series={[{ key: 'queueWaitP95', label: 'p95', color: SERIES[6], type: 'line' }, { key: 'queueWaitAvg', label: 'Average', color: SERIES[0], type: 'line' }]} fmt={(v) => ms(v)} />
         </ChartCard>
       )}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <Card title="Where the time goes" sub="own time per span, averaged per execution" pad={false} className="xl:col-span-2">
+      <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
+        <Card title="Where the time goes" sub="own time per span, averaged per execution" pad={false} className="@5xl:col-span-2">
           <DataTable rows={data.breakdown} empty={<Empty title="No span detail yet">Spans are kept for sampled, failed and slow executions.</Empty>}
             cols={[
               { key: 'n', label: 'Span', render: (b: any) => { const st = KIND_STYLE[b.kind] || KIND_STYLE.function; return <span className="inline-flex items-center gap-2 min-w-0"><st.Icon size={12} style={{ color: st.color }} /><span className={`truncate ${b.kind === 'db' ? 'mono text-[11.5px]' : ''}`}>{b.name}</span></span>; } },

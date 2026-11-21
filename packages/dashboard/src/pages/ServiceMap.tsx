@@ -82,7 +82,7 @@ export default function ServiceMap() {
       <PageHeader icon={<Network size={18} className="text-brand" />} title="Service map"
         sub="Drawn from real traffic: applications and queues left to right in call order, their databases and external hosts below. Line weight is volume; red means errors." />
       {layout.nodes.length === 0 ? <Card><Empty title="Nothing to draw yet" /></Card> : (
-        <div className="grid grid-cols-1 xl:grid-cols-[1fr_300px] gap-3 items-start">
+        <div className="grid grid-cols-1 @5xl:grid-cols-[1fr_300px] gap-3 items-start">
           <Card pad={false}>
             <div className="flex gap-4 px-4 pt-3 text-[11.5px] text-ink2">
               <span className="inline-flex items-center gap-1.5"><span className="w-4 h-[3px] rounded" style={{ background: '#199e70' }} />healthy</span>

@@ -1,3 +1,5 @@
+![Obzerver: know your app is healthy. Zero-config observability for Express and Fastify.](https://raw.githubusercontent.com/kfiross/obzerver/main/docs/brand/obzerver-banner.png)
+
 # @obzerver/node
 
 Zero-config observability SDK for **Express** and **Fastify** apps. It sends requests, traces, errors, logs, database queries, background jobs and runtime metrics to an [Obzerver](https://www.npmjs.com/package/@obzerver/server) server, with no changes to your route code.

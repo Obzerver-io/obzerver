@@ -85,7 +85,7 @@ function Catalog({ ctx }: { ctx: Ctx }) {
       {GROUPS.map((g) => (
         <section key={g.title} className="flex flex-col gap-2.5">
           <div><div className="text-[13px] font-semibold">{g.title}</div><div className="text-mute text-[12px]">{g.sub}</div></div>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 @lg:grid-cols-2 @5xl:grid-cols-3 gap-3">
             {g.items.map((i) => {
               const st = status(i.id, ctx);
               const body = (
@@ -248,7 +248,7 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
         {fromEnv ? (
           <div className="text-ink2 text-[12.5px]">Set by <span className="mono">OBZERVER_SMTP_URL</span> = <span className="mono">{email.smtp}</span>, sending as <span className="mono">{email.from}</span>. Change the environment variables to update it.</div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-[1fr_280px_auto] gap-3 items-end">
+          <div className="grid grid-cols-1 @lg:grid-cols-[1fr_280px_auto] gap-3 items-end">
             <Field label="SMTP URL" hint="smtp://user:pass@host:587 (STARTTLS) or smtps://user:pass@host:465. Works with Gmail, SES, Resend, Postmark, Mailgun.">
               <input className="input mono" placeholder="smtps://apikey:secret@smtp.example.com:465" value={smtpUrl} onChange={(e) => setSmtpUrl(e.target.value)} />
             </Field>
@@ -338,7 +338,7 @@ function AiDetail({ ctx }: { ctx: Ctx }) {
             <button className={provider === 'anthropic' ? 'on' : ''} onClick={() => { setProvider('anthropic'); setModel(''); setBaseUrl(''); }}>Anthropic (Claude)</button>
             <button className={provider === 'openai' ? 'on' : ''} onClick={() => { setProvider('openai'); setModel(''); setBaseUrl(''); }}>OpenAI-compatible</button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 @lg:grid-cols-2 gap-3">
             <Field label="API key" hint={provider === 'anthropic' ? 'from console.anthropic.com → API keys' : 'leave empty for a local server such as Ollama'}>
               <input className="input mono" type="password" autoComplete="off" placeholder={provider === 'anthropic' ? 'sk-ant-…' : 'sk-…'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
             </Field>

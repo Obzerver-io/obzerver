@@ -44,7 +44,7 @@ export default function StatusPages() {
       {data.length === 0 ? (
         <Card><Empty title="No status pages yet" icon={<Radio size={22} />}>Create a page, map components like "Checkout" or "API" to your applications and routes, and share the public link.</Empty></Card>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-[300px_1fr] gap-3 items-start">
+        <div className="grid grid-cols-1 @5xl:grid-cols-[300px_1fr] gap-3 items-start">
           <div className="flex flex-col gap-2">
             {data.map((p) => (
               <button key={p.id} onClick={() => select(p.id)} className={`card text-left px-3.5 py-3 flex flex-col gap-1.5 ${selected === p.id ? '!border-[#5a2340]' : 'hover:border-line2'}`}>

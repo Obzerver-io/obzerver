@@ -69,7 +69,7 @@ export default function SimpleMetrics() {
       {names.length > 0 && (
         <section className="card p-5 flex flex-col gap-3">
           <div className="flex items-center gap-2"><h2 className="text-[16px] font-semibold">Your own numbers</h2><span className="text-mute text-[12.5px]">counters and gauges your code reports</span></div>
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 @lg:grid-cols-3 @5xl:grid-cols-4 gap-3">
             {names.slice(0, 12).map((n) => {
               const rows = (custom.data || []).filter((m) => m.name === n);
               const total = rows.reduce((a, m) => a + (m.type === 'counter' ? m.count ?? 0 : 0), 0);

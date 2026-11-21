@@ -7,7 +7,7 @@ import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
 import { EnvPicker, useAppsInEnv } from './EnvPicker';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 
 const NAV = [
   { items: [{ to: '/', label: 'Overview', Icon: LayoutDashboard, end: true }] },
@@ -67,12 +67,36 @@ export function ModeToggle({ compact }: { compact?: boolean }) {
   );
 }
 
+/** The Z-pulse mark: a heartbeat that draws the Z of obzerver, on the brand gradient. */
 export function Logo({ size = 22 }: { size?: number }) {
+  const id = `obz-tile-${useId().replace(/:/g, '')}`;
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden>
-      <defs><filter id="glow"><feGaussianBlur stdDeviation="1.2" result="b" /><feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge></filter></defs>
-      <rect width="32" height="32" rx="8" fill="#17171f" />
-      <path d="M4 18h6l3-9 5 15 3-6h7" fill="none" stroke="#ff3d7f" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" filter="url(#glow)" />
+    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden className="shrink-0">
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0" stopColor="#ff3d7f" /><stop offset="1" stopColor="#a855f7" /></linearGradient>
+      </defs>
+      <rect width="64" height="64" rx="16" fill={`url(#${id})`} />
+      <path d="M7 32 H14 L20 20 H44 L20 44 H44 L50 32 H57" fill="none" stroke="#fff" strokeWidth={size < 24 ? 5.6 : 4.6} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
+ * "obzerver" with its pink z, drawn from the brand file's outlines (Space Grotesk 600, -0.04em), so it matches
+ * docs/brand exactly: same colour, and every letter on one baseline. `size` is the font size it stands for.
+ */
+const WORD = {
+  ob: 'M30.7 1.4L30.7 1.4Q23.3 1.4 17.4-1.7Q11.6-4.7 8.3-10.4Q4.9-16 4.9-23.9L4.9-23.9L4.9-25.5Q4.9-33.4 8.3-39.1Q11.6-44.8 17.4-47.8Q23.3-50.8 30.7-50.8L30.7-50.8Q38.1-50.8 43.9-47.8Q49.7-44.8 53.1-39.1Q56.4-33.4 56.4-25.5L56.4-25.5L56.4-23.9Q56.4-16 53.1-10.4Q49.7-4.7 43.9-1.7Q38.1 1.4 30.7 1.4ZM30.7-8.8L30.7-8.8Q37-8.8 41-12.9Q45-16.9 45-24.2L45-24.2L45-25.2Q45-32.5 41-36.6Q37-40.6 30.7-40.6L30.7-40.6Q24.4-40.6 20.4-36.6Q16.4-32.5 16.4-25.2L16.4-25.2L16.4-24.2Q16.4-16.9 20.4-12.9Q24.4-8.8 30.7-8.8ZM93.8 1.4L93.8 1.4Q86.8 1.4 83.0-1.1Q79.3-3.5 77.6-6.5L77.6-6.5L75.9-6.5L75.9 0L64.6 0L64.6-70L76.1-70L76.1-43.2L77.8-43.2Q78.9-45.2 80.8-46.9Q82.8-48.6 86.0-49.7Q89.1-50.8 93.8-50.8L93.8-50.8Q99.9-50.8 105-47.9Q110.1-44.9 113.2-39.2Q116.3-33.5 116.3-25.5L116.3-25.5L116.3-23.9Q116.3-15.9 113.2-10.2Q110.1-4.5 105.0-1.6Q99.8 1.4 93.8 1.4ZM90.4-8.6L90.4-8.6Q96.6-8.6 100.7-12.7Q104.8-16.7 104.8-24.2L104.8-24.2L104.8-25.2Q104.8-32.8 100.8-36.8Q96.7-40.8 90.4-40.8L90.4-40.8Q84.2-40.8 80.0-36.8Q75.9-32.8 75.9-25.2L75.9-25.2L75.9-24.2Q75.9-16.7 80.0-12.7Q84.2-8.6 90.4-8.6Z',
+  z: 'M163 0L121.6 0L121.6-13.8L149.8-38.4L149.8-39.9L122.6-39.9L122.6-49.4L162.2-49.4L162.2-35.6L134-11L134-9.5L163-9.5L163 0Z',
+  erver: 'M192.9 1.4L192.9 1.4Q185.5 1.4 179.8-1.8Q174.2-4.9 171.1-10.7Q167.9-16.4 167.9-24.1L167.9-24.1L167.9-25.3Q167.9-33.1 171-38.8Q174.1-44.5 179.7-47.7Q185.3-50.8 192.6-50.8L192.6-50.8Q199.8-50.8 205.2-47.7Q210.6-44.5 213.6-38.8Q216.6-33.1 216.6-25.5L216.6-25.5L216.6-21.4L179.5-21.4Q179.7-15.6 183.6-12.1Q187.5-8.6 193.2-8.6L193.2-8.6Q198.8-8.6 201.5-11.1Q204.2-13.5 205.6-16.6L205.6-16.6L215.1-11.7Q213.7-9 211.1-6.0Q208.4-2.9 204-0.8Q199.6 1.4 192.9 1.4ZM179.6-30.1L179.6-30.1L204.9-30.1Q204.5-35 201.2-37.9Q197.8-40.8 192.5-40.8L192.5-40.8Q187-40.8 183.7-37.9Q180.4-35 179.6-30.1ZM235.9 0L224.4 0L224.4-49.4L235.7-49.4L235.7-43.7L237.4-43.7Q238.5-46.8 241.1-48.2Q243.7-49.6 247.3-49.6L247.3-49.6L253.3-49.6L253.3-39.4L247.1-39.4Q242.1-39.4 239-36.8Q235.9-34.1 235.9-28.6L235.9-28.6L235.9 0ZM288.6 0L270.4 0L254.2-49.4L266.4-49.4L278.6-8.4L280.3-8.4L292.6-49.4L304.8-49.4L288.6 0ZM331.1 1.4L331.1 1.4Q323.7 1.4 318.1-1.8Q312.4-4.9 309.3-10.7Q306.1-16.4 306.1-24.1L306.1-24.1L306.1-25.3Q306.1-33.1 309.2-38.8Q312.3-44.5 317.9-47.7Q323.5-50.8 330.8-50.8L330.8-50.8Q338-50.8 343.4-47.7Q348.8-44.5 351.8-38.8Q354.8-33.1 354.8-25.5L354.8-25.5L354.8-21.4L317.7-21.4Q317.9-15.6 321.8-12.1Q325.7-8.6 331.4-8.6L331.4-8.6Q337-8.6 339.7-11.1Q342.4-13.5 343.8-16.6L343.8-16.6L353.3-11.7Q351.9-9 349.3-6.0Q346.6-2.9 342.2-0.8Q337.8 1.4 331.1 1.4ZM317.8-30.1L317.8-30.1L343.1-30.1Q342.7-35 339.3-37.9Q336-40.8 330.7-40.8L330.7-40.8Q325.2-40.8 321.9-37.9Q318.6-35 317.8-30.1ZM374.1 0L362.6 0L362.6-49.4L373.9-49.4L373.9-43.7L375.6-43.7Q376.7-46.8 379.3-48.2Q381.9-49.6 385.5-49.6L385.5-49.6L391.5-49.6L391.5-39.4L385.3-39.4Q380.3-39.4 377.2-36.8Q374.1-34.1 374.1-28.6L374.1-28.6L374.1 0Z',
+};
+export function Wordmark({ size = 15 }: { size?: number }) {
+  const h = size * 0.73;
+  return (
+    <svg height={h} width={(h * 397) / 73} viewBox="-1 -71 397 73" role="img" aria-label="Obzerver" className="shrink-0 block">
+      <path d={WORD.ob} fill="#f4f4f8" />
+      <path d={WORD.z} fill="#ff3d7f" />
+      <path d={WORD.erver} fill="#f4f4f8" />
     </svg>
   );
 }
@@ -111,9 +135,10 @@ function SimpleLayout() {
   return (
     <div className="flex h-full simple">
       <aside className="w-[220px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14]">
-        <div className="h-[56px] flex items-center gap-2.5 px-4 border-b border-line">
-          <Logo size={24} />
-          <div className="font-semibold tracking-tight text-[15px]">Obzerver</div>
+        {/* Same proportions as the brand banner: word at 0.73× the mark, gap 0.2×. */}
+        <div className="h-[56px] flex items-center gap-1.5 px-4 border-b border-line">
+          <Logo size={28} />
+          <Wordmark size={20} />
         </div>
         <ProjectSwitcher />
         <nav className="flex-1 overflow-y-auto px-2.5 py-3 flex flex-col gap-1">
@@ -164,7 +189,7 @@ function SimpleLayout() {
           </button>
           <button className="btn btn-ghost h-8 px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={14} /></button>
         </header>
-        <main className="flex-1 overflow-y-auto">
+        <main className="flex-1 overflow-y-auto @container">
           <div className="max-w-[1240px] mx-auto px-6 py-6"><Outlet /></div>
         </main>
         <AskPanel open={askOpen} onClose={() => setAskOpen(false)} pending={pending} onPending={clearPending} simple />
@@ -191,10 +216,10 @@ function AdvancedLayout() {
   return (
     <div className="flex h-full">
       <aside className="w-[214px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14]">
-        <div className="h-[52px] flex items-center gap-2.5 px-4 border-b border-line">
-          <Logo />
-          <div className="leading-tight">
-            <div className="font-semibold tracking-tight text-[14px]">Obzerver</div>
+        <div className="h-[52px] flex items-center gap-2 px-4 border-b border-line">
+          <Logo size={28} />
+          <div className="flex flex-col gap-1">
+            <Wordmark size={18} />
             <div className="text-[10.5px] text-mute">Express · Fastify{win.meta?.version ? ` · v${win.meta.version}` : ''}</div>
           </div>
         </div>
@@ -268,7 +293,7 @@ function AdvancedLayout() {
             <RangePicker />
           </div>
         </header>
-        <main className="flex-1 overflow-y-auto">
+        <main className="flex-1 overflow-y-auto @container">
           <div className="max-w-[1500px] mx-auto px-5 py-5"><Outlet /></div>
         </main>
         <AskPanel open={askOpen} onClose={() => setAskOpen(false)} pending={pending} onPending={clearPending} />

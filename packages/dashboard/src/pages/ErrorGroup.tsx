@@ -42,7 +42,7 @@ export default function ErrorGroup() {
           </>) : <button className="btn" onClick={() => setStatus('open')}><RotateCcw size={13} />Reopen</button>}
         </div>
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 @3xl:grid-cols-5 gap-3">
         <Stat label="In this window" value={num(data.windowCount)} />
         <Stat label="All time" value={num(g.count)} />
         <Stat label="Users affected" value={num(data.users.length)} />
@@ -50,8 +50,8 @@ export default function ErrorGroup() {
         <Stat label="Last seen" value={<span className="text-[16px]">{ago(g.lastSeen)}</span>} />
       </div>
       <ChartCard title="Occurrences"><TimeChart data={data.series.points} series={[{ key: 'count', label: 'Occurrences', color: g.handled ? '#82829a' : STATUS.crit, type: 'bar' }]} height={130} fmt={(v) => num(v)} /></ChartCard>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <Card title="Latest stack trace" sub={data.latest ? time(data.latest.ts, true) : undefined} className="xl:col-span-2">
+      <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
+        <Card title="Latest stack trace" sub={data.latest ? time(data.latest.ts, true) : undefined} className="@5xl:col-span-2">
           {data.latest ? <StackTrace frames={data.latest.frames} stack={data.latest.stack} /> : <Empty title="No occurrence stored" />}
         </Card>
         <div className="flex flex-col gap-3">

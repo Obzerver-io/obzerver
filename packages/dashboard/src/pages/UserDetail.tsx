@@ -23,14 +23,14 @@ export default function UserDetail() {
     <div className="flex flex-col gap-4">
       <Link to={link('/users')} className="text-mute hover:text-ink text-[12px] -mb-2">← Users</Link>
       <PageHeader title={id} sub={id.includes('@') ? `customer ${id.split('@')[1]}` : undefined} />
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-3">
         <Stat label="Actions in window" value={num(data.actions.length)} />
         <Stat label="Failed" value={num(failed)} color={failed ? '#ff8a8a' : undefined} />
         <Stat label="Sessions" value={num(sessions.length)} />
         <Stat label="Distinct errors" value={num(data.errors.length)} />
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <Card title="Activity replay" sub="newest first, grouped into sessions" pad={false} className="xl:col-span-2">
+      <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
+        <Card title="Activity replay" sub="newest first, grouped into sessions" pad={false} className="@5xl:col-span-2">
           {sessions.length === 0 ? <Empty title="No activity in this window" /> : (
             <div className="max-h-[560px] overflow-auto">
               {sessions.map((s, i) => (

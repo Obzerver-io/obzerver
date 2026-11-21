@@ -98,7 +98,7 @@ export default function SettingsPage() {
       <KeysCard keys={data.keys} endpoint={data.endpoint} ingestRate={data.ingestRate} reload={reload} />
       {data.history && (
         <Card title={<span className="inline-flex items-center gap-2"><History size={14} />Long-term history</span>} sub="hourly roll-ups that outlive raw data; baselines and the assistant learn from them">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-[12.5px]">
+          <div className="grid grid-cols-2 @lg:grid-cols-4 gap-4 text-[12.5px]">
             <div><div className="text-mute">Kept for</div><div className="font-medium">{data.history.days} days</div><div className="text-mute text-[11.5px]">hourly for {data.history.hourlyDays} days, then daily</div></div>
             <div><div className="text-mute">Raw data</div><div className="font-medium">{data.retentionDays} days</div><div className="text-mute text-[11.5px]">traces, spans, logs</div></div>
             <div><div className="text-mute">Oldest</div><div className="font-medium">{data.history.oldest ? time(data.history.oldest, true) : 'nothing yet'}</div><div className="text-mute text-[11.5px]">{data.history.rolledUntil ? `rolled up to ${ago(data.history.rolledUntil)}` : 'first roll-up within minutes'}</div></div>

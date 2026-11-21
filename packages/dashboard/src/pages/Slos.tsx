@@ -59,7 +59,7 @@ export default function Slos() {
       {data.length === 0 ? (
         <Card><Empty title="No SLOs yet" icon={<Target size={22} />}>An SLO says how reliable something must be, e.g. 99.5% of checkout requests succeed over 7 days. Obzerver tracks the error budget and alerts on fast and slow burn.</Empty></Card>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-[360px_1fr] gap-3 items-start">
+        <div className="grid grid-cols-1 @5xl:grid-cols-[360px_1fr] gap-3 items-start">
           <div className="flex flex-col gap-2">
             {data.map((s) => (
               <button key={s.slo.id} onClick={() => select(s.slo.id)} className={`card text-left px-3.5 py-3 flex flex-col gap-2 ${selected === s.slo.id ? '!border-[#5a2340]' : 'hover:border-line2'}`}>
@@ -100,7 +100,7 @@ function SloView({ id, onEdit, onDeleted }: { id: number; onEdit: (s: Slo) => vo
         <div className="flex flex-col gap-3">
           {s.description && <div className="text-ink2">{s.description}</div>}
           <div className="text-[13px]"><b>{s.target}%</b> of {s.operation ? <OpName name={s.operation} /> : <span>{s.kind === 'job' ? 'job runs' : 'requests'}</span>} in <b>{s.service || 'all applications'}</b> {goodLabel(s)}, over a rolling <b>{s.windowDays}-day</b> window.</div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-3">
             <Metric label="Achieved" value={data.sli == null ? '—' : `${data.sli}%`} sub={`target ${s.target}%`} color={data.sli != null && data.sli < s.target ? '#ff8a8a' : undefined} />
             <Metric label="Error budget left" value={data.budgetRemaining == null ? '—' : `${(data.budgetRemaining * 100).toFixed(1)}%`} color={budgetColor(data.budgetRemaining)} sub={<BudgetBar value={data.budgetRemaining} />} />
             <Metric label="Bad events left" value={data.budgetEventsLeft == null ? '—' : num(Math.max(0, data.budgetEventsLeft))} sub={`${num(data.bad)} bad of ${num(data.total)}`} />
@@ -117,7 +117,7 @@ function SloView({ id, onEdit, onDeleted }: { id: number; onEdit: (s: Slo) => vo
       <ChartCard title="Error budget burn-down" sub="share of the window's budget still unspent">
         <TimeChart data={pts} series={[{ key: 'budget', label: 'Budget left', color: SERIES[0], type: 'area' }]} height={190} fmt={(v) => `${v.toFixed(1)}%`} refLines={[{ y: 0, label: 'exhausted', color: STATUS.crit }]} zoom={false} />
       </ChartCard>
-      <div className="grid grid-cols-1 2xl:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 @7xl:grid-cols-2 gap-3">
         <ChartCard title="SLI per bucket" sub={`good share per ${data.history.bucketMs >= 86400e3 ? 'day' : data.history.bucketMs >= 3600e3 ? `${data.history.bucketMs / 3600e3}h` : '30m'}`}>
           <TimeChart data={pts} series={[{ key: 'sli', label: 'SLI', color: SERIES[2], type: 'line' }]} height={170} fmt={(v) => `${v.toFixed(2)}%`} refLines={[{ y: s.target, label: `target ${s.target}%`, color: '#ff6b9d' }]} yDomain={['auto', 100]} zoom={false} />
         </ChartCard>

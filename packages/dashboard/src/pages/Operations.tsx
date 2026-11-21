@@ -62,7 +62,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
         sub={isJob ? 'Queue consumers (BullMQ) and cron runs, with queue wait, attempts and failures.' : 'Every HTTP route, by its route template. Click a route to see its executions.'} />
       {(data?.[0] as any)?.fromHistory && <HistoryNote note="This window reaches past the raw data, so routes come from hourly summaries (latency within ~5%). Executions and traces are only kept for the raw-data period." />}
       {series.length > 0 && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">
           <ChartCard title={isJob ? 'Runs' : 'Throughput'} series={thr}><TimeChart data={series} series={thr} height={150} fmt={(v) => num(v)} markers={markers} /></ChartCard>
           <ChartCard title={isJob ? 'Duration & queue wait' : 'Latency'} series={lat}><TimeChart data={series} series={lat} height={150} fmt={(v) => ms(v)} markers={markers} /></ChartCard>
         </div>

@@ -32,7 +32,7 @@ export function RtSection({ title, sub, children }: { title: string; sub: string
         <h2 className="text-[15px] font-medium tracking-tight">{title}</h2>
         <span className="mono text-[10.5px] uppercase tracking-[.12em] text-mute">{sub}</span>
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">{children}</div>
+      <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">{children}</div>
     </section>
   );
 }

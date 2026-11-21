@@ -72,7 +72,7 @@ export default function Execution() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-3">
         <Card title="Compared with this route">
           {b.samples ? (
             <div className="flex flex-col gap-2">
@@ -134,8 +134,8 @@ export default function Execution() {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <Card title="Logs" sub={`${data.logs.length} line${data.logs.length === 1 ? '' : 's'} written during this trace`} pad={false} className={e.capture ? 'xl:col-span-2' : 'xl:col-span-3'}>
+      <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
+        <Card title="Logs" sub={`${data.logs.length} line${data.logs.length === 1 ? '' : 's'} written during this trace`} pad={false} className={e.capture ? '@5xl:col-span-2' : '@5xl:col-span-3'}>
           {data.logs.length ? (
             <div className="max-h-[360px] overflow-auto">{logs.map((l: any) => <LogLine key={l.id} l={l} offset={l.offset} />)}</div>
           ) : <Empty title="No logs for this trace">Logs written with console, pino (obzerver.pino()) or obzerver.log() inside the request are correlated automatically.</Empty>}

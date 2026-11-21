@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { WindowProvider } from './lib/ctx';
 import { ModeProvider, useMode } from './lib/mode';
-import { Layout, Logo } from './components/Layout';
+import { Layout, Logo, Wordmark } from './components/Layout';
 import { api } from './lib/api';
 import { Spinner } from './components/ui';
 import Overview from './pages/Overview';
@@ -63,7 +63,7 @@ function Login({ onDone }: { onDone: () => void }) {
         e.preventDefault();
         try { await api('/api/auth/login', { method: 'POST', json: { password: pw } }); onDone(); } catch (e) { setErr((e as Error).message || 'Wrong password'); }
       }}>
-        <div className="flex items-center gap-2.5"><Logo size={28} /><div className="font-semibold text-[16px]">Obzerver</div></div>
+        <div className="flex items-center gap-1.5"><Logo size={30} /><Wordmark size={22} /></div>
         <input type="password" autoFocus className="input" placeholder="Dashboard password" value={pw} onChange={(e) => setPw(e.target.value)} />
         {err && <div className="text-[#ff8a8a] text-[12px]">{err}</div>}
         <button className="btn btn-primary justify-center">Sign in</button>

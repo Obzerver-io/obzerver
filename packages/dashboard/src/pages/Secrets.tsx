@@ -44,7 +44,7 @@ export default function Secrets() {
           right={<button className="btn btn-ghost h-6" onClick={() => select(null)}>Close</button>}>
           {detail.error ? <ErrorBox error={detail.error} /> : !detail.data ? <Spinner /> : (
             <div className="flex flex-col gap-4 text-[12.5px]">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 @lg:grid-cols-4 gap-4">
                 <div><div className="text-mute">Where</div><div className="font-medium">{detail.data.service}</div><div className="text-ink2">{detail.data.operation ? <OpName name={detail.data.operation} /> : 'outside a request or job'}</div></div>
                 <div><div className="text-mute">Logger</div><div className="font-medium mono">{detail.data.logger || '—'}</div><div className="text-mute">{detail.data.detectedBy === 'sdk' ? 'Redacted by the SDK, in the process' : 'Redacted by the server, before storage'}</div></div>
                 <div><div className="text-mute">Seen</div><div className="font-medium">{num(detail.data.count)} times</div><div className="text-ink2">first <HoverTip tip={exact(detail.data.firstSeen)}>{ago(detail.data.firstSeen)}</HoverTip>{detail.data.firstVersion ? ` in ${detail.data.firstVersion}` : ''} · last <HoverTip tip={exact(detail.data.lastSeen)}>{ago(detail.data.lastSeen)}</HoverTip></div></div>

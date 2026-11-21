@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.11.3
+
+### Fixed
+- **Cut-off text with the Ask Obzeri panel open.** Pages chose their columns by window width, not by the space they had, so KPI titles and card headers were truncated ("Re…", "Wher…") when the panel took 480 px. Layouts now follow the content area's width: the Overview's six KPI tiles become three, and the charts and lists stack.
+
+### Changed
+- **New logo: Z-pulse.** A heartbeat line that draws the Z of ob**z**erver, in white on the pink-to-violet brand gradient. The wordmark is *obzerver* in Space Grotesk with a pink z (#FF3D7F).
+  - In the dashboard sidebar (Simple and Advanced), the sign-in page and the favicon. At small sizes the line is drawn thicker so it stays readable.
+  - The dashboard draws the wordmark from the same outlines as the brand files, so it matches the banner exactly, letters on one baseline, with no font to load.
+  - The README opens with a banner: the logo, the wordmark and the line *Know your app is healthy* (`docs/brand/obzerver-banner.png`). The SDK's README (the npm page) shows it too, from GitHub.
+- The sidebar logo uses the banner's proportions (the word at about 0.7× the mark, a small gap). In Advanced, the *Express · Fastify · version* line stays under the wordmark.
+- `docs/brand/`: `obzerver-mark.svg`, `obzerver-logo-dark.svg`, `obzerver-logo-light.svg` (wordmark converted to outlines, so it renders without the font), `favicon.svg` and `obzerver-banner.png` (2400×1350).
+
 ## v0.11.2
 
 ### Changed
