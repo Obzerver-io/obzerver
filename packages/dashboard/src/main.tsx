@@ -61,7 +61,7 @@ function Login({ onDone }: { onDone: () => void }) {
     <div className="h-full flex items-center justify-center">
       <form className="card p-6 w-[340px] flex flex-col gap-4" onSubmit={async (e) => {
         e.preventDefault();
-        try { await api('/api/auth/login', { method: 'POST', json: { password: pw } }); onDone(); } catch { setErr('Wrong password'); }
+        try { await api('/api/auth/login', { method: 'POST', json: { password: pw } }); onDone(); } catch (e) { setErr((e as Error).message || 'Wrong password'); }
       }}>
         <div className="flex items-center gap-2.5"><Logo size={28} /><div className="font-semibold text-[16px]">Obzerver</div></div>
         <input type="password" autoFocus className="input" placeholder="Dashboard password" value={pw} onChange={(e) => setPw(e.target.value)} />

@@ -77,7 +77,11 @@ function fakeModel(): Promise<string> {
 async function main() {
   const pw = await loadPlaywright();
   console.log('seeding a demo server…');
-  const server = spawn(process.execPath, [path.join(root, 'packages/server/dist/cli.js'), '--db', dbFile, '--port', String(PORT), '--seed'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const server = spawn(process.execPath, [path.join(root, 'packages/server/dist/cli.js'), '--db', dbFile, '--port', String(PORT), '--seed'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    // Localhost only, so the demo needs no dashboard password.
+    env: { ...process.env, HOST: '127.0.0.1', OBZERVER_PASSWORD: '' },
+  });
   let log = '';
   server.stdout.on('data', (d) => { log += d; });
   server.stderr.on('data', (d) => { log += d; });
@@ -138,6 +142,15 @@ async function main() {
   await shot('service-map', '/map?range=24h');
   await shot('slo', '/slos?range=24h');
   await shot('integrations', '/integrations');
+  await shot('api-keys', '/settings?mode=advanced', async () => {
+    // An ingest key for production, as someone just created it (the only moment a key is visible).
+    await page.locator('input[placeholder="Name, e.g. prod api"]').fill('prod api');
+    await page.locator('input[placeholder="Any environment"]').fill('production');
+    await page.getByRole('button', { name: 'Create key' }).click();
+    await page.locator('text=/Copy “prod api” now/').waitFor();
+    await page.locator('text=API keys').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+    await wait(300);
+  });
   await shot('status-page', '/status/acme');
 
   await browser.close();

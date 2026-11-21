@@ -14,9 +14,12 @@ PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 
+-- API keys. Only a SHA-256 hash is stored; the key itself is shown once, when it is created.
+-- kind: ingest (apps send telemetry) or read (scripts and CI read the API). environment: an ingest key
+-- that only accepts that environment. expires: unix ms, or null for never.
 CREATE TABLE IF NOT EXISTS keys (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, key TEXT UNIQUE NOT NULL,
-  created INTEGER NOT NULL, last_used INTEGER, revoked INTEGER DEFAULT 0
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'ingest', hash TEXT UNIQUE NOT NULL, prefix TEXT NOT NULL,
+  environment TEXT, expires INTEGER, created INTEGER NOT NULL, last_used INTEGER, revoked INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS services (
@@ -178,6 +181,26 @@ export class Db {
       for (const [name, type] of cols) if (!have.has(name)) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
     }
     this.raw.exec('CREATE INDEX IF NOT EXISTS issues_ext ON issues(ext_provider, ext_id)');
+    // Before 0.11 keys were stored as plain text: keep them working, but keep only their hash.
+    const keyCols = new Set((this.raw.prepare('PRAGMA table_info(keys)').all() as Array<{ name: string }>).map((c) => c.name));
+    if (keyCols.has('key')) {
+      const old = this.raw.prepare('SELECT id, name, key, created, last_used, revoked FROM keys').all() as Array<Record<string, any>>;
+      this.tx(() => {
+        this.raw.exec('ALTER TABLE keys RENAME TO keys_plain');
+        this.raw.exec(SCHEMA.slice(SCHEMA.indexOf('CREATE TABLE IF NOT EXISTS keys'), SCHEMA.indexOf(');', SCHEMA.indexOf('CREATE TABLE IF NOT EXISTS keys')) + 2));
+        const ins = this.raw.prepare("INSERT INTO keys(id, name, kind, hash, prefix, created, last_used, revoked) VALUES(?, ?, 'ingest', ?, ?, ?, ?, ?)");
+        for (const k of old) ins.run(k.id, k.name, hashSecret(k.key), secretPrefix(k.key), k.created, k.last_used ?? null, k.revoked ?? 0);
+        this.raw.exec('DROP TABLE keys_plain');
+      });
+    }
+    // The MCP token likewise.
+    const plain = this.raw.prepare("SELECT v FROM settings WHERE k = 'mcp_token'").get() as { v: string } | undefined;
+    if (plain?.v) {
+      const up = this.raw.prepare('INSERT INTO settings(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v');
+      up.run('mcp_token_hash', hashSecret(plain.v));
+      up.run('mcp_token_prefix', secretPrefix(plain.v));
+      this.raw.exec("DELETE FROM settings WHERE k = 'mcp_token'");
+    }
   }
 
   all<T = Row>(sql: string, ...params: Param[]): T[] { return this.raw.prepare(sql).all(...clean(params)) as T[]; }
@@ -216,10 +239,28 @@ export function setSetting(db: Db, k: string, v: string): void {
 
 export const randomKey = (prefix: string): string => `${prefix}_${crypto.randomBytes(18).toString('base64url')}`;
 
+/** Keys, tokens and passwords are stored as SHA-256 hashes (they are long and random, so no slow hash is needed). */
+export const hashSecret = (s: string): string => crypto.createHash('sha256').update(s).digest('hex');
+/** The recognisable start of a key, safe to show: "obz_live_Ab12Cd". */
+export const secretPrefix = (s: string): string => { const i = s.lastIndexOf('_'); return s.slice(0, (i >= 0 ? i + 1 : 0) + 6); };
+
+/** A new MCP token for this project: its hash is stored, the token is returned once. */
+export function newMcpToken(db: Db): string {
+  const token = randomKey('obz_mcp');
+  setSetting(db, 'mcp_token_hash', hashSecret(token));
+  setSetting(db, 'mcp_token_prefix', secretPrefix(token));
+  return token;
+}
+
 /** First run: create a default ingest key, MCP token, session secret and starter alerts. */
-export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null } = {}): void {
-  if (!db.get('SELECT 1 FROM keys LIMIT 1')) db.run('INSERT INTO keys(name, key, created) VALUES(?, ?, ?)', 'default', defaultKey || randomKey('obz_live'), Date.now());
-  if (!getSetting(db, 'mcp_token')) setSetting(db, 'mcp_token', randomKey('obz_mcp'));
+export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null } = {}): { ingestKey: string | null; mcpToken: string | null } {
+  const created = { ingestKey: null as string | null, mcpToken: null as string | null };
+  if (!db.get('SELECT 1 FROM keys LIMIT 1')) {
+    const key = defaultKey || randomKey('obz_live');
+    db.run("INSERT INTO keys(name, kind, hash, prefix, created) VALUES('default', 'ingest', ?, ?, ?)", hashSecret(key), secretPrefix(key), Date.now());
+    created.ingestKey = key;
+  }
+  if (!getSetting(db, 'mcp_token_hash')) created.mcpToken = newMcpToken(db);
   if (!getSetting(db, 'session_secret')) setSetting(db, 'session_secret', crypto.randomBytes(32).toString('hex'));
   if (!getSetting(db, 'starter_alerts')) {
     const now = Date.now();
@@ -239,6 +280,7 @@ export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null }
     }
     setSetting(db, 'secret_alert', '1');
   }
+  return created;
 }
 
 export function retention(db: Db, days: number): void {

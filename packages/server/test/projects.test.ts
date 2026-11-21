@@ -21,7 +21,7 @@ function payload(service: string, n: number, opts: { fail?: boolean; ts?: number
     status: opts.fail ? 500 : 200, ts: ts + i * 10, duration: 12, userId: null, failed: !!opts.fail, errorClass: opts.fail ? 'Error' : null, fingerprint: opts.fail ? `fp-${service}` : null,
     errorMessage: opts.fail ? 'boom' : null, queue: null, queueWait: null, attempt: null, sampled: false,
   }));
-  return { sdk: { name: '@obzerver/node', version: '0.10.2' }, service: { id: service, version: '1.0.0', instance: 'h:1' }, traces } as unknown as IngestPayload;
+  return { sdk: { name: '@obzerver/node', version: '0.11.0' }, service: { id: service, version: '1.0.0', instance: 'h:1' }, traces } as unknown as IngestPayload;
 }
 
 async function harness(dbFile = ':memory:') {
@@ -105,7 +105,7 @@ test('projects keep data, configuration, keys and tokens apart', async (t) => {
   });
 
   await t.test('an MCP token only sees its own project', async () => {
-    const tokenOf = async (project?: string) => (await req('GET', '/api/settings', undefined, project)).json().mcp.token as string;
+    const tokenOf = async (project?: string) => (await req('POST', '/api/settings/mcp-token', undefined, project)).json().token as string;
     const [acmeToken, defToken] = [await tokenOf('acme-shop'), await tokenOf()];
     assert.notEqual(acmeToken, defToken);
     const call = async (token: string) => {

@@ -7,7 +7,7 @@ import { generate } from '../dist/seed.js';
 type Json = Record<string, any>;
 
 const clean = (n: number, now = Date.now()): IngestPayload => ({
-  sdk: { name: '@obzerver/node', version: '0.10.2' },
+  sdk: { name: '@obzerver/node', version: '0.11.0' },
   service: { id: 'site', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
   traces: Array.from({ length: n }, (_, i) => ({
     traceId: i.toString(16).padStart(32, '0'), spanId: i.toString(16).padStart(16, '0'), parentSpanId: null, kind: 'http', name: 'GET /', method: 'GET', route: '/', path: '/',
@@ -105,7 +105,7 @@ test('Simple mode: health, what broke, what changed, what to do', async (t) => {
   });
 
   await t.test('MCP get_health answers the same questions', async () => {
-    const token = (await get('/api/settings')).mcp.token as string;
+    const token = (await send('POST', '/api/settings/mcp-token')).json().token as string;
     const r = await srv.app.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${token}` }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_health', arguments: { minutes: 360 } } } });
     const h = JSON.parse((r.json() as Json).result.content[0].text) as Json;
     assert.equal(h.health, 'broken');

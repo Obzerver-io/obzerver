@@ -30,6 +30,9 @@ export class Transport {
   private dropped = 0;
   private sending = false;
   private failures = 0;
+  /** The collector asked us to slow down (429): no sending before this time. */
+  private pausedUntil = 0;
+  private warned = new Set<number>();
 
   constructor(opts: TransportOptions, private readonly log: (msg: string) => void) {
     this.endpoint = opts.endpoint.replace(/\/+$/, '');
@@ -67,7 +70,7 @@ export class Transport {
   }
 
   async flush(): Promise<void> {
-    if (this.sending || this.size() === 0 || !this.meta) return;
+    if (this.sending || this.size() === 0 || !this.meta || Date.now() < this.pausedUntil) return;
     this.sending = true;
     try {
       while (this.size() > 0) {
@@ -78,6 +81,12 @@ export class Transport {
           await this.post(payload);
           this.failures = 0;
         } catch (err) {
+          if (err instanceof SlowDown) {
+            // Rate limited: keep the batch and wait as long as the collector says. Not a failure.
+            this.pausedUntil = Date.now() + err.seconds * 1000;
+            this.requeue(batch);
+            break;
+          }
           this.failures++;
           if (this.failures === 1 || this.failures % 20 === 0) this.log(`could not reach collector at ${this.endpoint}: ${(err as Error).message}`);
           if (this.failures < 10) this.requeue(batch);
@@ -110,7 +119,9 @@ export class Transport {
         res.on('end', () => {
           const code = res.statusCode ?? 0;
           if (code >= 200 && code < 300) resolve();
-          else if (code === 401) { this.log('collector rejected the app key (401). Check OBZERVER_KEY.'); resolve(); }
+          else if (code === 401) { this.once(401, 'collector rejected the app key (401). Check OBZERVER_KEY.'); resolve(); }
+          else if (code === 403) { this.once(403, `collector refused this app's telemetry (403): ${errorText(text)}`); resolve(); }
+          else if (code === 429) reject(new SlowDown(Math.min(300, Math.max(1, Number(res.headers['retry-after']) || 5))));
           else reject(new Error(`HTTP ${code} ${text.slice(0, 200)}`));
         });
       });
@@ -120,5 +131,20 @@ export class Transport {
     });
   }
 
-  close(): Promise<void> { clearInterval(this.timer); return this.flush(); }
+  /** Say it once per status code, not on every batch. */
+  private once(code: number, msg: string): void {
+    if (this.warned.has(code)) return;
+    this.warned.add(code);
+    this.log(msg);
+  }
+
+  close(): Promise<void> { clearInterval(this.timer); this.pausedUntil = 0; return this.flush(); }
+}
+
+class SlowDown extends Error {
+  constructor(readonly seconds: number) { super(`rate limited, retry in ${seconds}s`); }
+}
+
+function errorText(body: string): string {
+  try { return String((JSON.parse(body) as { error?: string }).error ?? body).slice(0, 200); } catch { return body.slice(0, 200); }
 }

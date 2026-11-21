@@ -9,9 +9,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Db, bootstrap, getSetting } from './db.js';
+import { Db, bootstrap, getSetting, hashSecret } from './db.js';
+import { keyRows, type KeyMatch } from './keys.js';
 
 export interface Project { slug: string; name: string; created: number; isDefault: boolean }
+/** Keys created on first use of a project database. Only their hashes are stored, so this is the one chance to show them. */
+export interface FirstSecrets { ingestKey: string | null; mcpToken: string | null }
 
 export const DEFAULT_PROJECT = 'default';
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
@@ -43,7 +46,8 @@ export class Projects {
   readonly root: Db;
   private readonly dir: string | null;
   private readonly open = new Map<string, Db>();
-  private keyCache: Map<string, string> | null = null;
+  private keyCache: Map<string, KeyMatch> | null = null;
+  private readonly fresh = new Map<string, FirstSecrets>();
   private readonly defaultKey: string | null;
 
   constructor(rootFile: string, opts: { defaultKey?: string | null } = {}) {
@@ -54,7 +58,7 @@ export class Projects {
     if (!this.root.get('SELECT 1 FROM projects WHERE slug = ?', DEFAULT_PROJECT)) {
       this.root.run('INSERT INTO projects(slug, name, created) VALUES(?, ?, ?)', DEFAULT_PROJECT, 'Default', Date.now());
     }
-    bootstrap(this.root, { defaultKey: this.defaultKey });
+    this.fresh.set(DEFAULT_PROJECT, bootstrap(this.root, { defaultKey: this.defaultKey }));
     this.open.set(DEFAULT_PROJECT, this.root);
   }
 
@@ -93,9 +97,14 @@ export class Projects {
     if (hit) return hit;
     if (!this.has(slug)) throw new ProjectError(`Unknown project "${slug}"`, 404);
     const d = new Db(this.dir ? path.join(this.dir, `${slug}.db`) : ':memory:');
-    bootstrap(d);
+    this.fresh.set(slug, bootstrap(d));
     this.open.set(slug, d);
     return d;
+  }
+
+  /** The ingest key and MCP token a project got when its database was created in this process, if any. */
+  firstSecrets(slug: string): FirstSecrets {
+    return this.fresh.get(slug) ?? { ingestKey: null, mcpToken: null };
   }
 
   create(name: string, slugWanted?: string): Project {
@@ -135,25 +144,30 @@ export class Projects {
   /** Ingest keys and MCP tokens changed: rebuild the lookup on next use. */
   invalidate(): void { this.keyCache = null; }
 
-  /** Which project an ingest key belongs to (revoked keys never match). */
-  byIngestKey(key: string): string | null {
+  /** Which project and key a presented key is (revoked and expired keys never match). Any kind: callers check it. */
+  byKey(key: string, now = Date.now()): KeyMatch | null {
     if (!key) return null;
     if (!this.keyCache) {
-      const m = new Map<string, string>();
-      for (const p of this.list()) {
-        for (const r of this.db(p.slug).all<{ key: string }>('SELECT key FROM keys WHERE revoked = 0')) m.set(r.key, p.slug);
-      }
+      const m = new Map<string, KeyMatch>();
+      for (const p of this.list()) for (const r of keyRows(this.db(p.slug))) m.set(r.hash, { slug: p.slug, id: r.id, kind: r.kind, environment: r.environment, expires: r.expires });
       this.keyCache = m;
     }
-    return this.keyCache.get(key) ?? null;
+    const hit = this.keyCache.get(hashSecret(key)) ?? null;
+    return hit && (hit.expires == null || hit.expires > now) ? hit : null;
   }
 
-  /** Which project an MCP token belongs to, compared in constant time. */
+  /** Which project an ingest key belongs to. */
+  byIngestKey(key: string): string | null {
+    const k = this.byKey(key);
+    return k?.kind === 'ingest' ? k.slug : null;
+  }
+
+  /** Which project an MCP token belongs to, compared by hash in constant time. */
   byMcpToken(token: string): string | null {
     if (!token) return null;
-    const given = Buffer.from(token);
+    const given = Buffer.from(hashSecret(token));
     for (const p of this.list()) {
-      const expected = Buffer.from(getSetting(this.db(p.slug), 'mcp_token') || '');
+      const expected = Buffer.from(getSetting(this.db(p.slug), 'mcp_token_hash') || '');
       if (expected.length === given.length && crypto.timingSafeEqual(expected, given)) return p.slug;
     }
     return null;

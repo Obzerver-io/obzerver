@@ -6,7 +6,9 @@ process.emitWarning = ((w: string | Error, ...rest: unknown[]) => {
   return (origEmit as (...a: unknown[]) => void)(w, ...rest);
 }) as typeof process.emitWarning;
 
-const { createServer } = await import('./server.js');
+const { createServer, newPassword } = await import('./server.js');
+const { hashSecret, setSetting, newMcpToken } = await import('./db.js');
+const { createKey, listKeys, revokeKey } = await import('./keys.js');
 const { generate, seedConfig } = await import('./seed.js');
 const { rebuild, seedHistory } = await import('./history.js');
 const { VERSION } = await import('./version.js');
@@ -27,15 +29,22 @@ if (cmd === 'help' || flag('help')) {
 Usage:
   obzerver [start] [--port 4319] [--db ./.obzerver/obzerver.db] [--seed]
   obzerver seed [--hours 24] [--rpm 40]     fill the database with a realistic demo history
-  obzerver keys [--project <slug>]          print ingest keys and the MCP token (all projects by default)
+  obzerver keys [--project <slug>]          list keys (all projects by default)
+  obzerver keys create [--project <slug>] [--name ci] [--kind ingest|read] [--env production] [--days 90]
+                                            create a key and print it (only shown once)
+  obzerver keys revoke <id> [--project <slug>]
+  obzerver mcp-token [--project <slug>]     replace a project's MCP token and print the new one
+  obzerver password [--set <password>]      set a new dashboard password (a generated one by default)
   obzerver projects                         list projects
   obzerver version
 
 Environment:
-  PORT, OBZERVER_DB, OBZERVER_PASSWORD (protect the dashboard), OBZERVER_RETENTION_DAYS (7, raw data),
+  PORT, HOST, OBZERVER_DB, OBZERVER_PASSWORD (the dashboard password; unset: one is generated and printed
+  on first start unless HOST is localhost; "off" leaves the dashboard open), OBZERVER_RETENTION_DAYS (7, raw data),
   OBZERVER_HISTORY_DAYS (400, long-term roll-ups), OBZERVER_HISTORY_HOURLY_DAYS (90, then daily),
   OBZERVER_PUBLIC_URL (links in alerts), OBZERVER_OPEN_INGEST=true (accept telemetry without a key),
-  OBZERVER_DEFAULT_KEY (fixed key on first run)`);
+  OBZERVER_DEFAULT_KEY (fixed key on first run), OBZERVER_INGEST_RATE (20 requests/s per key, 0 = no limit),
+  OBZERVER_TRUST_PROXY (who may set X-Forwarded-For: private networks by default; true, false or CIDRs)`);
   process.exit(0);
 }
 
@@ -44,9 +53,14 @@ if (cmd === 'version' || flag('version')) {
   process.exit(0);
 }
 
-const srv = await createServer({ port: flagStr('port'), dbFile: flagStr('db'), alertIntervalMs: Number(flagStr('alert-interval') ?? 30000) });
-const keys = srv.db.all<{ key: string }>('SELECT key FROM keys WHERE revoked = 0 ORDER BY id');
-const mcpToken = srv.db.get<{ v: string }>("SELECT v FROM settings WHERE k = 'mcp_token'")?.v;
+const srv = await createServer({ port: flagStr('port'), dbFile: flagStr('db'), alertIntervalMs: Number(flagStr('alert-interval') ?? 30000), requirePassword: cmd === 'start' });
+const done = async (code = 0): Promise<never> => { await srv.app.close(); process.exit(code); };
+const projectDb = (): ReturnType<typeof srv.projects.db> => {
+  const slug = flagStr('project') ?? 'default';
+  if (!srv.projects.has(slug)) { console.error(`Unknown project "${slug}". Run \`obzerver projects\` to list them.`); process.exit(1); }
+  return srv.projects.db(slug);
+};
+const ago = (t: number | null) => (t ? new Date(t).toISOString().slice(0, 16).replace('T', ' ') : 'never');
 
 async function seed(): Promise<void> {
   const hours = Number(flagStr('hours') ?? 24);
@@ -63,18 +77,51 @@ async function seed(): Promise<void> {
   await srv.alerts.evaluate();
 }
 
+if (cmd === 'keys' && args[1] === 'create') {
+  try {
+    const kind = flagStr('kind') ?? 'ingest';
+    const { key, info } = createKey(projectDb(), { name: flagStr('name'), kind, environment: flagStr('env') ?? null, expiresInDays: flagStr('days') ? Number(flagStr('days')) : null });
+    console.log(`${info.kind} key "${info.name}"${info.environment ? ` for ${info.environment}` : ''}${info.expires ? `, expires ${ago(info.expires)}` : ''}:\n\n  ${key}\n\nCopy it now: only its hash is stored.`);
+  } catch (e) { console.error((e as Error).message); await done(1); }
+  await done();
+}
+
+if (cmd === 'keys' && args[1] === 'revoke') {
+  const id = Number(args[2]);
+  if (!id) { console.error('Usage: obzerver keys revoke <id> [--project <slug>]'); await done(1); }
+  console.log(revokeKey(projectDb(), id) ? `Key ${id} revoked.` : `No active key ${id}.`);
+  await done();
+}
+
 if (cmd === 'keys') {
   const only = flagStr('project');
   const list = srv.projects.list().filter((p) => !only || p.slug === only);
-  if (!list.length) { console.error(`Unknown project "${only}". Run \`obzerver projects\` to list them.`); process.exit(1); }
+  if (!list.length) { console.error(`Unknown project "${only}". Run \`obzerver projects\` to list them.`); await done(1); }
   for (const p of list) {
     const pdb = srv.projects.db(p.slug);
     console.log(`${p.name} (${p.slug})`);
-    for (const k of pdb.all<{ key: string }>('SELECT key FROM keys WHERE revoked = 0 ORDER BY id')) console.log(`  ingest key  ${k.key}`);
-    console.log(`  MCP token   ${pdb.get<{ v: string }>("SELECT v FROM settings WHERE k = 'mcp_token'")?.v ?? '—'}`);
+    for (const k of listKeys(pdb)) {
+      const state = k.revoked ? 'revoked' : k.expired ? 'expired' : 'active';
+      console.log(`  #${String(k.id).padEnd(3)} ${k.kind.padEnd(6)} ${`${k.prefix}…`.padEnd(18)} ${k.name.padEnd(16)} ${(k.environment ?? 'any env').padEnd(12)} ${state.padEnd(8)} last used ${ago(k.lastUsed)}`);
+    }
+    console.log(`  MCP token ${pdb.get<{ v: string }>("SELECT v FROM settings WHERE k = 'mcp_token_prefix'")?.v ?? '—'}…`);
   }
-  await srv.app.close();
-  process.exit(0);
+  console.log('\nKeys are stored as hashes. Create a new one with `obzerver keys create`.');
+  await done();
+}
+
+if (cmd === 'mcp-token') {
+  console.log(`New MCP token (the old one stops working):\n\n  ${newMcpToken(projectDb())}\n`);
+  await done();
+}
+
+if (cmd === 'password') {
+  const pw = flagStr('set') ?? newPassword();
+  if (pw.length < 8) { console.error('Use at least 8 characters.'); await done(1); }
+  setSetting(srv.projects.root, 'password_hash', hashSecret(pw));
+  console.log(`Dashboard password set${flagStr('set') ? '' : ':\n\n  ' + pw + '\n'}. Restart the server to use it.`);
+  if (process.env.OBZERVER_PASSWORD) console.log('Note: OBZERVER_PASSWORD is set and takes precedence over this password.');
+  await done();
 }
 
 if (cmd === 'projects') {
@@ -82,8 +129,7 @@ if (cmd === 'projects') {
     const n = srv.projects.db(p.slug).get<{ n: number }>('SELECT COUNT(*) n FROM services')!.n;
     console.log(`${p.slug.padEnd(24)} ${p.name}${p.isDefault ? ' (default)' : ''} · ${n} app${n === 1 ? '' : 's'}`);
   }
-  await srv.app.close();
-  process.exit(0);
+  await done();
 }
 
 if (cmd === 'seed') {
@@ -95,6 +141,13 @@ if (cmd === 'seed') {
 await srv.listen();
 if (flag('seed')) await seed();
 const url = srv.config.publicUrl || `http://localhost:${srv.config.port}`;
+const first = srv.projects.firstSecrets('default');
+const pw = srv.generatedPassword
+  ? `Dashboard password  ${srv.generatedPassword}
+  (generated and shown once; set your own with OBZERVER_PASSWORD, or run \`obzerver password\`)`
+  : srv.passwordSource === 'none'
+    ? (srv.config.host && /^(127\.|::1$|localhost$)/.test(srv.config.host) ? 'Dashboard is open to this machine only (HOST is localhost).' : 'Dashboard is OPEN to anyone who can reach it (OBZERVER_PASSWORD=off).')
+    : 'Dashboard is password protected.';
 console.log(`
   ▁▂▅█▅▂▁ obzerver ${VERSION} is running
 
@@ -102,13 +155,22 @@ console.log(`
   Ingest      ${url}/v1/ingest
   MCP         ${url}/mcp
   Database    ${srv.config.dbFile}
-  ${srv.config.password ? 'Dashboard is password protected.' : 'Dashboard is open (set OBZERVER_PASSWORD to protect it).'}
 
+  ${pw}
+${first.ingestKey ? `
+  Your ingest key (shown once; keys are stored as hashes):
+
+    ${first.ingestKey}
+` : ''}${first.mcpToken ? `
+  MCP token (shown once):  ${first.mcpToken}
+` : ''}
   Connect an Express or Fastify app:
 
     npm i @obzerver/node
-    OBZERVER_KEY=${keys[0]?.key ?? '<key>'} OBZERVER_ENDPOINT=${url} \\
+    OBZERVER_KEY=${first.ingestKey ?? '<your ingest key>'} OBZERVER_ENDPOINT=${url} \\
       node --import @obzerver/node/register server.ts
-`);
+${first.ingestKey ? '' : `
+  Lost the key? Create one in Settings → API keys, or run \`obzerver keys create\`.
+`}`);
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { void srv.app.close().then(() => process.exit(0)); });

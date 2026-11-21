@@ -56,7 +56,7 @@ function status(id: Id, c: Ctx): { kind: Kind; text: string } {
       return n ? { kind: 'good', text: `Used by ${n} alert rule${n === 1 ? '' : 's'}` } : { kind: 'neutral', text: 'Set up per alert rule' };
     }
     case 'ai': return c.ai?.configured ? { kind: 'good', text: `${c.ai.provider === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible'} · ${c.ai.model}` } : { kind: 'neutral', text: 'Not set up' };
-    case 'mcp': return c.settings?.mcp?.token ? { kind: 'good', text: 'Ready' } : { kind: 'neutral', text: 'No token' };
+    case 'mcp': return c.settings?.mcp?.tokenPrefix ? { kind: 'good', text: 'Ready' } : { kind: 'neutral', text: 'No token' };
   }
 }
 
@@ -275,14 +275,28 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
 
 function McpDetail({ ctx }: { ctx: Ctx }) {
   const m = ctx.settings.mcp;
-  const mcpJson = JSON.stringify({ mcpServers: { obzerver: { type: 'http', url: m.url, headers: { Authorization: `Bearer ${m.token}` } } } }, null, 2);
-  const claudeCmd = `claude mcp add --transport http obzerver ${m.url} --header "Authorization: Bearer ${m.token}"`;
+  // The token is stored as a hash: it can only be shown right after it is made.
+  const [fresh, setFresh] = useState<string | null>(null);
+  const token = fresh ?? '<your MCP token>';
+  const mcpJson = JSON.stringify({ mcpServers: { obzerver: { type: 'http', url: m.url, headers: { Authorization: `Bearer ${token}` } } } }, null, 2);
+  const claudeCmd = `claude mcp add --transport http obzerver ${m.url} --header "Authorization: Bearer ${token}"`;
   return (
     <>
       <Card title="Connect an agent" sub="read-only: nothing can be changed over MCP"
-        right={<button className="btn h-7" onClick={async () => { if (window.confirm('Rotate the MCP token? Existing agent configs stop working.')) { await api('/api/settings/mcp-token', { method: 'POST' }); ctx.reload(); } }}>Rotate token</button>}>
+        right={<button className="btn h-7" onClick={async () => {
+          if (m.tokenPrefix && !window.confirm('Make a new MCP token? The current one stops working, so agents using it need the new one.')) return;
+          setFresh((await api<{ token: string }>('/api/settings/mcp-token', { method: 'POST' })).token); ctx.reload();
+        }}>{m.tokenPrefix ? 'New token' : 'Create token'}</button>}>
         <div className="flex flex-col gap-3">
           <div className="text-ink2 text-[12.5px]">Let Claude Code, Cursor or any MCP client investigate regressions, follow a trace into its logs, or check whether an error is still happening, using the same data you see here.</div>
+          {fresh ? (
+            <div className="rounded-lg border border-[#3b3315] bg-[#1d1a0e] p-3 flex flex-col gap-2">
+              <div className="text-[12.5px]"><b>Copy the token now.</b> <span className="text-ink2">Only its hash is stored, so it can't be shown again.</span></div>
+              <div className="flex items-center gap-2"><div className="code flex-1 !py-2 break-all">{fresh}</div><CopyButton text={fresh} className="btn h-8" /></div>
+            </div>
+          ) : (
+            <div className="text-[12.5px] text-ink2">{m.tokenPrefix ? <>Current token starts with <span className="mono">{m.tokenPrefix}…</span>. It is stored as a hash: if you don't have it, make a new one and the commands below fill it in.</> : 'Create a token to connect an agent.'}</div>
+          )}
           <div>
             <div className="flex items-center justify-between mb-1"><span className="text-ink2 text-[12px]">Claude Code</span><CopyButton text={claudeCmd} className="btn h-6 text-[11px]" /></div>
             <div className="code">{claudeCmd}</div>

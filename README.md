@@ -17,7 +17,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 |---|---|
 | ![Simple mode releases](docs/screenshots/simple-releases.png) | ![Simple mode alerts](docs/screenshots/simple-alerts.png) |
 | ![Simple mode metrics](docs/screenshots/simple-metrics.png) | ![Simple mode logs](docs/screenshots/simple-logs.png) |
-| ![Advanced overview](docs/screenshots/overview.png) | |
+| ![Advanced overview](docs/screenshots/overview.png) | ![API keys](docs/screenshots/api-keys.png) |
 | ![Requests with normal range, release markers and filters](docs/screenshots/requests.png) | ![Operation with its usual numbers](docs/screenshots/operation.png) |
 | ![Distributed execution](docs/screenshots/execution-distributed.png) | ![Error with source](docs/screenshots/execution-error.png) |
 | ![Ask Obzeri](docs/screenshots/ask-obzeri.png) | ![Secrets in logs](docs/screenshots/secrets.png) |
@@ -33,6 +33,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 |---|---|
 | **Simple mode** | A plain-language home for people who just want to know if their app is fine: a health verdict with four vitals (requests working, speed, traffic, server load, each next to what's usual for this time), **what broke** (secrets leaking into logs, apps that stopped reporting, crashes with how many users they hit, failing endpoints and jobs, SLOs missing their goal), **what changed** (deploys that made things better or worse, new kinds of errors, traffic and speed against usual) and **what to do**, most urgent first, with steps and a **Copy fix prompt** for Cursor, Claude Code or Copilot. Alerts become switches (*"Tell me when my app goes down"*) plus an email or Slack field. **Releases** shows each deploy as *Looks good / Made things worse / Behaves differently*, with a before/after table, the new errors it brought and what to do (roll back, fix, ship). Metrics, Logs and Settings are simplified the same way. Ask Obzeri answers in plain words here. Pick the default with `OBZERVER_DASHBOARD_MODE`. |
 | **Projects** | Separate products, clients or teams in one server. Each project has its own apps, ingest keys, alerts, SLOs, issues, status pages, integrations and MCP token, stored in its own database file. Switch from the sidebar. |
+| **Security** | No open dashboard by default (a password is generated and printed once). Keys and tokens are stored as hashes and shown once. **Ingest keys** can be limited to one environment, **read keys** give scripts and CI read-only API access to one project, and any key can expire, be rotated or revoked. Rate limits on password guesses, wrong keys and requests per key. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working), grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
@@ -63,7 +64,7 @@ Requires **Node.js 22.18+**, which runs TypeScript files directly and ships `nod
 ```bash
 npm install           # also builds the SDK, so the server type-checks right away
 npm run build          # SDK + server to dist/, dashboard to packages/server/public
-npm start              # http://localhost:4319, prints your ingest key
+npm start              # http://localhost:4319, prints your ingest key (once) and, unless HOST is localhost, a dashboard password
 ```
 
 To explore without an app, load 24 hours of realistic demo data:
@@ -125,13 +126,15 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.10.2`), the minor line (`0.10`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.11.0`), the minor line (`0.11`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.10
+  ghcr.io/kfiross/obzerver:0.11
 ```
+
+Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
 
 Or with compose, without cloning anything (settings via env or a `.env` file next to it):
 
@@ -141,7 +144,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.10.2`.
+- **Pinning a version:** `OBZERVER_VERSION=0.11.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -155,7 +158,7 @@ Your apps keep using the npm SDK and point at the container: `OBZERVER_ENDPOINT=
 
 ```bash
 docker compose -f docker-compose.demo.yml up --build
-# open http://localhost:4319
+# open http://localhost:4319 (password: demo)
 docker compose -f docker-compose.demo.yml down -v   # remove it again
 ```
 
@@ -200,14 +203,17 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 |---|---|---|
 | `PORT` | `4319` | |
 | `OBZERVER_DB` | `./.obzerver/obzerver.db` (`/data/obzerver.db` in Docker) | SQLite file |
-| `OBZERVER_PASSWORD` | — | Protects the dashboard and API with a session cookie |
+| `HOST` | `0.0.0.0` | Listen address. On `127.0.0.1`/`localhost` the dashboard needs no password |
+| `OBZERVER_PASSWORD` | generated | Dashboard and API password (session cookie). Unset: `obzerver start` generates one, prints it once and keeps its hash; `obzerver password` sets a new one. `off` leaves the dashboard open |
+| `OBZERVER_INGEST_RATE` | `20` | Telemetry requests per second per ingest key (bursts up to 10× that); `0` turns it off. An SDK that hits it waits for `Retry-After` and keeps its data |
+| `OBZERVER_TRUST_PROXY` | private networks | Which proxies may set `X-Forwarded-For` (used for rate limits by address): `true`, `false`, or addresses/CIDRs. Defaults to loopback and private ranges, so a reverse proxy on the same host or Docker network works and a client on the internet can't fake its address |
 | `OBZERVER_RETENTION_DAYS` | `7` | Raw data: traces, spans, logs, errors |
 | `OBZERVER_HISTORY_DAYS` | `400` | Long-term roll-ups for baselines and history (13 months, so a date can be compared with the same date last year) |
 | `OBZERVER_HISTORY_HOURLY_DAYS` | `90` | Hourly roll-ups older than this are merged into daily ones |
 | `OBZERVER_PUBLIC_URL` | — | Used in alert links |
 | `OBZERVER_DASHBOARD_MODE` | `simple` | Mode for visitors who haven't picked one: `simple` or `advanced`. Each browser remembers its own choice; `?mode=advanced` in a link switches it. |
 | `OBZERVER_OPEN_INGEST` | `false` | Accept telemetry without a key |
-| `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run |
+| `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run (stored as a hash like any other) |
 | `OBZERVER_SMTP_URL` | — | `smtp://user:pass@host:587` or `smtps://…:465` for email alerts. Can also be set in **Integrations → Email**; the env var wins. |
 | `OBZERVER_MAIL_FROM` | `Obzerver <alerts@…>` | Sender address for alert emails |
 | `OBZERVER_GITHUB_TOKEN`, `OBZERVER_GITHUB_REPO` | — | Connect GitHub Issues (`owner/name`) without the dashboard. Optional `OBZERVER_GITHUB_LABELS` (comma-separated) and `OBZERVER_GITHUB_API_URL` (GitHub Enterprise, e.g. `https://ghe.acme.io/api/v3`) |
@@ -217,7 +223,18 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `OBZERVER_TRACKER_AUTO_CREATE` | off | `github`, `linear`, `clickup` or `trello`: issues opened by alerts get a ticket there |
 | `OBZERVER_TICKET_SYNC_SECONDS` | `120` | How often linked tickets are polled for status |
 
-CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys`, `obzerver version`.
+CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys [--project]`, `obzerver keys create [--kind ingest|read] [--name] [--env production] [--days 90] [--project]`, `obzerver keys revoke <id>`, `obzerver mcp-token [--project]`, `obzerver password [--set <password>]`, `obzerver projects`, `obzerver version`.
+
+### Security and API keys
+
+- **No open dashboard by default.** `obzerver start` (and the Docker image) without `OBZERVER_PASSWORD` generates a password, prints it once and stores only its hash. Listening on localhost needs none, and `OBZERVER_PASSWORD=off` opts out explicitly. Changing the password signs every session out.
+- **Keys and tokens are stored as SHA-256 hashes** and shown once, when created. The dashboard and `obzerver keys` show the first characters (`obz_live_Ab12Cd…`). A lost key can't be recovered: rotate it. Databases from before 0.11 are converted on start, and their existing keys keep working.
+- **Two kinds of keys**, per project, in **Settings → API keys** or with `obzerver keys create`:
+  - **Ingest keys** (`obz_live_…`) only send telemetry. They can be **limited to one environment**: a `production` key refuses an app reporting `staging` (`OBZERVER_ENV`, else `NODE_ENV`), so a leaked staging key can't write into production data.
+  - **Read keys** (`obz_read_…`) read the HTTP API without the dashboard password, for scripts, CI and your own dashboards: `curl -H "Authorization: Bearer obz_read_…" https://obzerver.example.com/api/overview`. GET requests only, only their own project, and never settings, keys, projects, alert rules (which hold webhook URLs) or the assistant.
+  - Any key can **expire** (30 days, 90 days, a year, or never), be **rotated** (a new key with the same settings, and the old one stops) or **revoked**. Last use is recorded.
+- **Rate limits**, per address: 10 wrong passwords per 15 minutes; 30 wrong keys or MCP tokens per 10 minutes. Per key: `OBZERVER_INGEST_RATE` telemetry requests per second, and 10 requests per second for read keys (bursts of 120). Over the limit: `429` with `Retry-After`.
+- **The MCP token** is per project, read-only, and also stored as a hash. Make a new one in **Integrations → MCP server** or with `obzerver mcp-token`.
 
 ### Issue trackers: GitHub, Linear, ClickUp, Trello
 
@@ -253,7 +270,7 @@ One Obzerver server can hold several **projects**: products, clients or teams th
 - **Storage:** the default project is the main database file. Every other project is `projects/<slug>.db` next to it, so deleting a project deletes its file.
 - Status page addresses (`/status/<slug>`) are unique across projects.
 - In the dashboard the project is part of the URL (`?project=acme-shop`), so links and bookmarks keep it. The API takes it from the `x-obzerver-project` header or `?project=`.
-- CLI: `obzerver projects` lists them, and `obzerver keys --project <slug>` prints a project's ingest keys and MCP token.
+- CLI: `obzerver projects` lists them, and `obzerver keys --project <slug>` lists a project's keys. A new project's ingest key and MCP token are shown once, when it is created.
 
 ### Status pages
 
@@ -344,7 +361,7 @@ Copy the config from **Integrations → MCP server**, or:
 claude mcp add --transport http obzerver http://localhost:4319/mcp --header "Authorization: Bearer <mcp token>"
 ```
 
-The token can only read, and only its own project: each project has its own token. Rotating it from the dashboard revokes the old one.
+The token can only read, and only its own project: each project has its own token. It is stored as a hash, so it's shown once: making a new one (dashboard or `obzerver mcp-token`) revokes the old one.
 
 ## Project layout
 
@@ -379,7 +396,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.10.2`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.11.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
@@ -388,7 +405,7 @@ Every release is tagged in git, and all packages share one version number. Versi
 ## Differences from NestJS Observe, and current limits
 
 - Express and Fastify have no DI container, so service classes are found by **file name** (`*.service.ts`, `*.repository.ts`, or your own `autoInstrument` globs) instead of by Nest providers. Other classes take one `instrument(MyClass)` call. Bundled apps (one file from esbuild/webpack) need `instrument()`, since there are no separate files to match.
-- Single tenant: one installation is one project. Multiple ingest keys are supported, but teams, SSO and billing are not.
+- Projects, but no user accounts: one dashboard password per installation. Teams, roles, SSO and billing are not included.
 - Not included: Jira (GitHub, Linear, ClickUp and Trello are), production "rules", custom domains for status pages, and email subscriptions to status pages.
 - SQLite is fine for a few million events a day on one box. For more, put the collector behind a queue or shard by service.
 - Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `obzerver.wrap()` or `obzerver.span()`.

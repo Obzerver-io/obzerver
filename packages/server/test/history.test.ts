@@ -196,7 +196,7 @@ test('the API, the dashboard data and MCP expose what is normal and the long-ter
   assert.equal(settings.history.hourlyDays, 90);
   assert.ok(settings.history.rows > 0);
 
-  const token = db.get<Json>("SELECT v FROM settings WHERE k = 'mcp_token'")!.v;
+  const token = (await srv.app.inject({ method: 'POST', url: '/api/settings/mcp-token' })).json().token as string;
   const mcp = async (name: string, args: Json) => {
     const r = await srv.app.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${token}` }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } });
     return JSON.parse(r.json().result.content[0].text);

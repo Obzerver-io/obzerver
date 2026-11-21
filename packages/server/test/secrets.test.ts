@@ -84,7 +84,7 @@ test('a password in a log line is redacted, grouped, alerted on and turned into 
   const ov = (await srv.app.inject({ method: 'GET', url: `/api/overview?from=${now - 3600e3}&to=${later + 5000}` })).json();
   assert.equal(ov.secrets.open, 1);
 
-  const token = db.get<Json>("SELECT v FROM settings WHERE k = 'mcp_token'")!.v;
+  const token = (await srv.app.inject({ method: 'POST', url: '/api/settings/mcp-token' })).json().token as string;
   const m = (await srv.app.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${token}` }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_secret_leaks', arguments: { minutes: 120 } } } })).json();
   const leaks = JSON.parse(m.result.content[0].text);
   assert.deepEqual(leaks.map((x: Json) => x.rule).sort(), ['jwt', 'password']);

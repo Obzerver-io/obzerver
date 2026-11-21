@@ -205,7 +205,7 @@ test('GitHub Issues: connect, create, two-way status, verification results', asy
     const issue = (await req('GET', `/api/issues/${issueId}`)).json();
     assert.deepEqual([issue.ticket.provider, issue.ticket.key, issue.ticket.state], ['github', '#1', 'open']);
     assert.equal((await req('POST', `/api/issues/${issueId}/ticket`, { provider: 'github' })).status, 409, 'cannot link twice');
-    const mcp = await srv.app.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${(await req('GET', '/api/settings')).json().mcp.token}`, accept: 'application/json, text/event-stream' },
+    const mcp = await srv.app.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${(await req('POST', '/api/settings/mcp-token')).json().token}`, accept: 'application/json, text/event-stream' },
       payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_issues', arguments: {} } } });
     const listed = JSON.parse(JSON.parse(mcp.body).result.content[0].text) as Json[];
     assert.deepEqual(listed.find((i) => i.id === issueId)!.ticket, { provider: 'github', key: '#1', url: 'https://github.com/acme/shop/issues/1', state: 'open' }, 'MCP list_issues shows the ticket');

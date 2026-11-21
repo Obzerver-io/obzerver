@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { openSecretCount, secretFindings, secretGroups } from './secrets.js';
 import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
-import { Db, getSetting, setSetting, randomKey, retention, type Row } from './db.js';
+import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, type Row } from './db.js';
+import { createKey, listKeys, revokeKey, rotateKey, KeyError, type NewKey, type KeyMatch } from './keys.js';
+import { RateLimiter } from './ratelimit.js';
 import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
 import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
 import { createIngest, type Ingest } from './ingest.js';
@@ -34,7 +36,19 @@ export interface ServerOptions {
   host?: string;
   dbFile?: string;
   password?: string;
+  /** SHA-256 of the dashboard password, when it is stored rather than passed in. */
+  passwordHash?: string | null;
+  /**
+   * Never serve an open dashboard on a network address: with no OBZERVER_PASSWORD, use the stored password or
+   * generate one (ObzerverServer.generatedPassword). The CLI and the Docker image turn this on.
+   * OBZERVER_PASSWORD=off opts out; listening on localhost needs no password.
+   */
+  requirePassword?: boolean;
   openIngest?: boolean;
+  /** Telemetry requests per second per ingest key (burst: 10× that). 0 turns the limit off. OBZERVER_INGEST_RATE, default 20. */
+  ingestRate?: number | string;
+  /** Which proxies may set X-Forwarded-For: true, false, or addresses/CIDRs. OBZERVER_TRUST_PROXY, default private networks. */
+  trustProxy?: boolean | string;
   retentionDays?: number | string;
   /** How long long-term roll-ups are kept, in days. Default 400 (OBZERVER_HISTORY_DAYS). */
   historyDays?: number | string;
@@ -55,6 +69,7 @@ export interface ServerConfig {
   port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number; historyDays: number; historyHourlyDays: number;
   publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
   dashboardMode: 'simple' | 'advanced';
+  ingestRate: number; trustProxy: boolean | string;
 }
 
 export interface ObzerverServer {
@@ -65,6 +80,10 @@ export interface ObzerverServer {
   /** Ingest into the default project. */
   ingest: Ingest;
   projects: Projects;
+  /** A dashboard password generated on this start (shown once; only its hash is kept). */
+  generatedPassword: string | null;
+  /** Where the dashboard password comes from: env (OBZERVER_PASSWORD), stored (generated or set with `obzerver password`), or none. */
+  passwordSource: 'env' | 'stored' | 'none';
   listen(): Promise<FastifyInstance>;
 }
 
@@ -74,6 +93,15 @@ type IdParam = { Params: { id: string } };
 interface RuleBody { name?: string; type?: string; params?: RuleParams; channels?: Channel[]; enabled?: boolean; create_issue?: boolean }
 interface IssueBody { title?: string; severity?: string; owner?: string; due?: number | null; description?: string; sourceType?: string; sourceRef?: string; service?: string; tracker?: Provider }
 interface IssuePatch { title?: string; status?: string; severity?: string; owner?: string; due?: number | null; description?: string; fixVersion?: string; comment?: string }
+
+const isLoopback = (host: string) => ['127.0.0.1', '::1', 'localhost'].includes(host) || host.startsWith('127.');
+
+/** A password people can type: 4 groups of 5 letters and digits (about 100 bits). */
+export function newPassword(): string {
+  const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const bytes = crypto.randomBytes(20);
+  return Array.from(bytes, (b) => abc[b % abc.length]).join('').match(/.{5}/g)!.join('-');
+}
 
 const badRequest = (msg: string) => Object.assign(new Error(msg), { statusCode: 400 });
 
@@ -97,6 +125,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     logger: opts.logger ?? false,
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
     dashboardMode: (opts.dashboardMode ?? env.OBZERVER_DASHBOARD_MODE) === 'advanced' ? 'advanced' : 'simple',
+    ingestRate: (() => { const v = Number(opts.ingestRate ?? env.OBZERVER_INGEST_RATE ?? 20); return Number.isFinite(v) && v >= 0 ? v : 20; })(),
+    trustProxy: (() => {
+      const v = opts.trustProxy ?? env.OBZERVER_TRUST_PROXY;
+      if (v === undefined) return 'loopback,linklocal,uniquelocal';
+      return v === true || v === 'true' ? true : v === false || v === 'false' ? false : String(v);
+    })(),
   };
 
   config.historyHourlyDays = Math.min(config.historyHourlyDays, config.historyDays);
@@ -124,10 +158,24 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const mcp = mcpHandler(db);
   const secret = getSetting(root, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
 
-  const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: true });
+  const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: config.trustProxy });
 
   // ---------------------------------------------------------------- auth
-  const sign = (exp: number | string): string => `${exp}.${crypto.createHmac('sha256', secret).update(String(exp)).digest('hex')}`;
+  // The dashboard password is kept only as a hash. Sessions are signed with it too, so changing the password
+  // signs everyone out.
+  const passwordOff = /^(off|none|false|disabled)$/i.test(config.password);
+  if (passwordOff) config.password = '';
+  let generatedPassword: string | null = null;
+  let storedHash = opts.passwordHash || (config.password || passwordOff ? null : getSetting(root, 'password_hash'));
+  if (!config.password && !passwordOff && !storedHash && opts.requirePassword && !isLoopback(config.host)) {
+    generatedPassword = newPassword();
+    storedHash = hashSecret(generatedPassword);
+    setSetting(root, 'password_hash', storedHash);
+  }
+  const passwordSource: ObzerverServer['passwordSource'] = config.password ? 'env' : storedHash ? 'stored' : 'none';
+  const pwHash = config.password ? hashSecret(config.password) : storedHash;
+  const authOn = !!pwHash;
+  const sign = (exp: number | string): string => `${exp}.${crypto.createHmac('sha256', secret + (pwHash ?? '')).update(String(exp)).digest('hex')}`;
   const validSession = (cookie: string | undefined): boolean => {
     const m = cookie ? /(?:^|;\s*)obz_session=([^;]+)/.exec(cookie) : null;
     if (!m) return false;
@@ -136,9 +184,48 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return Number(exp) > Date.now() && m[1].length === expected.length && crypto.timingSafeEqual(Buffer.from(m[1]), Buffer.from(expected));
   };
 
+  // Rate limits: password guesses per address, wrong keys per address, and requests per key.
+  const limits = {
+    login: new RateLimiter({ capacity: 10, perSecond: 10 / 900 }), // 10 wrong passwords per 15 minutes
+    badKey: new RateLimiter({ capacity: 30, perSecond: 30 / 600 }), // 30 wrong keys or tokens per 10 minutes
+    ingest: new RateLimiter({ capacity: config.ingestRate * 10, perSecond: config.ingestRate }),
+    read: new RateLimiter({ capacity: 120, perSecond: 10 }),
+  };
+  const tooMany = (reply: FastifyReply, seconds: number) =>
+    reply.code(429).header('retry-after', String(seconds)).send({ error: `Too many requests. Try again in ${seconds} s.` });
+  const markUsed = (k: KeyMatch) => {
+    const now = Date.now();
+    const tag = `${k.slug}:${k.id}`;
+    if ((lastUsed.get(tag) ?? 0) < now - 60000) { lastUsed.set(tag, now); projects.db(k.slug).run('UPDATE keys SET last_used = ? WHERE id = ?', now, k.id); }
+  };
+  // Last-used stamps are written at most once a minute per key.
+  const lastUsed = new Map<string, number>();
+
+  // Read keys: GET-only access to one project's data, never to settings, keys, projects or alert channels.
+  const READ_KEY_DENIED = ['/api/settings', '/api/projects', '/api/simple/alerts', '/api/alerts', '/api/ai'];
+  const bearerOf = (req: FastifyRequest) => (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth') || req.url.startsWith('/api/public/') || req.url.startsWith('/api/integrations/') || !config.password) return;
-    if (!validSession(req.headers.cookie)) await reply.code(401).send({ error: 'unauthorized' });
+    if (!req.url.startsWith('/api/') || req.url.startsWith('/api/auth') || req.url.startsWith('/api/public/') || req.url.startsWith('/api/integrations/')) return;
+    const bearer = bearerOf(req);
+    if (bearer.startsWith('obz_')) {
+      const wait = limits.badKey.peek(req.ip);
+      if (wait) return tooMany(reply, wait);
+      const k = projects.byKey(bearer);
+      if (!k || k.kind !== 'read') {
+        limits.badKey.take(req.ip);
+        return reply.code(401).send({ error: k ? 'Ingest keys only send telemetry. Read the API with a read key (obz_read_…).' : 'Invalid, revoked or expired API key' });
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') return reply.code(403).send({ error: 'Read keys can only read (GET requests)' });
+      const path = req.url.split('?')[0];
+      if (READ_KEY_DENIED.some((p) => path === p || path.startsWith(`${p}/`))) return reply.code(403).send({ error: 'Read keys cannot open settings, keys, projects, alert rules or the assistant' });
+      const slow = limits.read.take(`${k.slug}:${k.id}`);
+      if (slow) return tooMany(reply, slow);
+      markUsed(k);
+      (req as FastifyRequest & { keyProject?: string }).keyProject = k.slug;
+      return;
+    }
+    if (authOn && !validSession(req.headers.cookie)) return reply.code(401).send({ error: 'unauthorized' });
   });
 
   // Liveness/readiness for Docker, Kubernetes and load balancers. Never needs the dashboard password.
@@ -159,7 +246,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (!req.url.startsWith('/api/') || GLOBAL_API.some((p) => req.url.startsWith(p))) return done();
     const q = (req.query as Record<string, unknown> | undefined)?.project;
     const h = req.headers['x-obzerver-project'];
-    const slug = String((Array.isArray(h) ? h[0] : h) || q || DEFAULT_PROJECT);
+    const asked = (Array.isArray(h) ? h[0] : h) || q;
+    // A read key belongs to one project: it decides, and naming another one is refused.
+    const keyProject = (req as FastifyRequest & { keyProject?: string }).keyProject;
+    if (keyProject && asked && asked !== keyProject) { reply.code(403).send({ error: `This key belongs to project "${keyProject}"` }); return; }
+    const slug = String(keyProject || asked || DEFAULT_PROJECT);
     if (!projects.has(slug)) { reply.code(404).send({ error: `Unknown project "${slug}"` }); return; }
     projects.run(slug, () => done());
   });
@@ -174,8 +265,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.post<{ Body: { name?: string; slug?: string } }>('/api/projects', async (req, reply) => {
     try {
       const p = projects.create(String(req.body?.name || ''), req.body?.slug || undefined);
-      const key = projects.db(p.slug).get<{ key: string }>('SELECT key FROM keys WHERE revoked = 0 ORDER BY id LIMIT 1')!.key;
-      return { ...p, ingestKey: key };
+      // Shown once: only their hashes are stored.
+      const first = projects.firstSecrets(p.slug);
+      return { ...p, ingestKey: first.ingestKey, mcpToken: first.mcpToken };
     } catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
   app.patch<{ Params: { slug: string }; Body: { name?: string } }>('/api/projects/:slug', async (req, reply) => {
@@ -187,39 +279,57 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
 
-  app.get('/api/auth', async (req) => ({ required: !!config.password, ok: !config.password || validSession(req.headers.cookie) }));
+  app.get('/api/auth', async (req) => ({ required: authOn, ok: !authOn || validSession(req.headers.cookie) }));
   app.post<{ Body: { password?: string } }>('/api/auth/login', async (req, reply) => {
-    const a = Buffer.from(String(req.body?.password || ''));
-    const b = Buffer.from(config.password);
-    if (!config.password || (a.length === b.length && crypto.timingSafeEqual(a, b))) {
+    const wait = limits.login.peek(req.ip);
+    if (wait) return tooMany(reply, wait);
+    const given = Buffer.from(hashSecret(String(req.body?.password || '')));
+    if (!authOn || crypto.timingSafeEqual(given, Buffer.from(pwHash!))) {
+      limits.login.reset(req.ip);
       reply.header('set-cookie', `obz_session=${sign(Date.now() + 30 * 86400e3)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 86400}`);
       return { ok: true };
     }
-    return reply.code(401).send({ ok: false });
+    limits.login.take(req.ip);
+    return reply.code(401).send({ ok: false, error: 'Wrong password' });
   });
   app.post('/api/auth/logout', async (_req, reply) => { reply.header('set-cookie', 'obz_session=; Path=/; Max-Age=0'); return { ok: true }; });
 
   // ---------------------------------------------------------------- ingest
-  // Last-used stamps are written at most once a minute per key.
-  const lastUsed = new Map<string, number>();
+  type IngestReq = FastifyRequest & { ingestKey?: KeyMatch | null };
   await app.register(async (scope) => {
+    // Check the key and its rate before reading (and unzipping) the body.
+    scope.addHook('onRequest', async (req: IngestReq, reply) => {
+      const header = req.headers['x-obzerver-key'];
+      const key = (Array.isArray(header) ? header[0] : header) || bearerOf(req);
+      const wait = limits.badKey.peek(req.ip);
+      if (wait) return tooMany(reply, wait);
+      const k = projects.byKey(key);
+      if (!k) {
+        if (config.openIngest) { req.ingestKey = null; return; }
+        limits.badKey.take(req.ip);
+        return reply.code(401).send({ error: 'invalid app key' });
+      }
+      if (k.kind !== 'ingest') return reply.code(403).send({ error: 'This is a read key. Apps send telemetry with an ingest key (obz_live_…).' });
+      const slow = limits.ingest.take(`${k.slug}:${k.id}`);
+      if (slow) return tooMany(reply, slow);
+      req.ingestKey = k;
+    });
     scope.addHook('preParsing', async (req, _reply, payload) => {
       if (req.headers['content-encoding'] !== 'gzip') return payload;
       delete req.headers['content-length'];
       return payload.pipe(zlib.createGunzip());
     });
     scope.post<{ Body: IngestPayload }>('/v1/ingest', async (req, reply) => {
-      const header = req.headers['x-obzerver-key'];
-      const key = (Array.isArray(header) ? header[0] : header) || (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-      const slug = projects.byIngestKey(key) ?? (config.openIngest ? DEFAULT_PROJECT : null);
-      if (!slug) return reply.code(401).send({ error: 'invalid app key' });
+      const k = (req as IngestReq).ingestKey ?? null;
       if (!req.body || typeof req.body !== 'object') return reply.code(400).send({ error: 'expected JSON body' });
       const body = req.body;
-      return projects.run(slug, () => {
-        const now = Date.now();
-        if (key && (lastUsed.get(key) ?? 0) < now - 60000) { lastUsed.set(key, now); db.run('UPDATE keys SET last_used = ? WHERE key = ?', now, key); }
-        return { ok: true, project: slug, accepted: ingestFor(slug)(body) };
-      });
+      const envName = body.service?.environment ?? null;
+      if (k?.environment && envName !== k.environment) {
+        return reply.code(403).send({ error: `This key only accepts the "${k.environment}" environment, and this app reports ${envName ? `"${envName}"` : 'none'}. Use that environment's key.` });
+      }
+      const slug = k?.slug ?? DEFAULT_PROJECT;
+      if (k) markUsed(k);
+      return projects.run(slug, () => ({ ok: true, project: slug, accepted: ingestFor(slug)(body) }));
     });
   });
 
@@ -227,8 +337,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.post('/mcp', async (req, reply) => {
     const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
     // The token decides the project: an agent only ever sees the project its token belongs to.
+    const wait = limits.badKey.peek(req.ip);
+    if (wait) return tooMany(reply, wait);
     const slug = projects.byMcpToken(token);
-    if (!slug) return reply.code(401).send({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: pass the MCP token as a Bearer token' } });
+    if (!slug) {
+      limits.badKey.take(req.ip);
+      return reply.code(401).send({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: pass the MCP token as a Bearer token' } });
+    }
     const body = req.body;
     return projects.run(slug, async () => {
       if (Array.isArray(body)) {
@@ -527,22 +642,31 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const origin = config.publicUrl || `${req.protocol}://${req.headers.host}`;
     return {
       endpoint: origin,
-      keys: db.all('SELECT id, name, key, created, last_used, revoked FROM keys ORDER BY id'),
-      mcp: { url: `${origin}/mcp`, token: getSetting(db, 'mcp_token'), tools: MCP_TOOL_NAMES },
+      keys: listKeys(db),
+      mcp: { url: `${origin}/mcp`, tokenPrefix: getSetting(db, 'mcp_token_prefix'), tools: MCP_TOOL_NAMES },
+      ingestRate: config.ingestRate,
       retentionDays: config.retentionDays,
       history: historyInfo(db, historyCfg),
       email: (() => { const m = mailConfig(root); return { configured: !!m.url, source: m.source, smtp: maskSmtpUrl(m.url), from: m.from }; })(),
-      passwordProtected: !!config.password,
+      passwordProtected: authOn,
+      passwordSource,
       openIngest: config.openIngest,
     };
   });
-  app.post<{ Body: { name?: string } }>('/api/keys', async (req) => {
-    const key = randomKey('obz_live');
-    const id = db.run('INSERT INTO keys(name, key, created) VALUES(?, ?, ?)', String(req.body?.name || 'key'), key, Date.now()).lastId;
-    projects.invalidate();
-    return { id, key };
+  // Keys are shown once, in the response that creates them.
+  app.post<{ Body: NewKey }>('/api/keys', async (req, reply) => {
+    try {
+      const { id, key, info } = createKey(db, req.body || {});
+      projects.invalidate();
+      return { id, key, info };
+    } catch (e) { return reply.code(e instanceof KeyError ? 400 : 500).send({ error: (e as Error).message }); }
   });
-  app.delete<IdParam>('/api/keys/:id', async (req) => { db.run('UPDATE keys SET revoked = 1 WHERE id = ?', Number(req.params.id)); projects.invalidate(); return { ok: true }; });
+  app.post<IdParam>('/api/keys/:id/rotate', async (req, reply) => {
+    const r = rotateKey(db, Number(req.params.id));
+    projects.invalidate();
+    return r ? { id: r.id, key: r.key, info: r.info } : notFound(reply);
+  });
+  app.delete<IdParam>('/api/keys/:id', async (req) => { revokeKey(db, Number(req.params.id)); projects.invalidate(); return { ok: true }; });
   app.put<{ Body: { smtpUrl?: string; from?: string } }>('/api/settings/email', async (req, reply) => {
     if (mailConfig(root).source === 'env') return reply.code(409).send({ error: 'Email is configured with OBZERVER_SMTP_URL; change it there' });
     const url = String(req.body?.smtpUrl || '').trim();
@@ -647,7 +771,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     reply.raw.end();
   });
 
-  app.post('/api/settings/mcp-token', async () => { const token = randomKey('obz_mcp'); setSetting(db, 'mcp_token', token); return { token }; });
+  app.post('/api/settings/mcp-token', async () => ({ token: newMcpToken(db), prefix: getSetting(db, 'mcp_token_prefix') }));
 
   // ---------------------------------------------------------------- dashboard
   if (fs.existsSync(path.join(config.publicDir, 'index.html'))) {
@@ -677,7 +801,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db: root, config, alerts, ingest, projects,
+    app, db: root, config, alerts, ingest, projects, generatedPassword, passwordSource,
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');

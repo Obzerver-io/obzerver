@@ -2,6 +2,39 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.11.0
+
+Security: no open dashboard by default, rate limits, keys stored as hashes, read-only API keys and ingest keys limited to one environment.
+
+### Upgrading
+- **Keys and the MCP token are converted to hashes on first start.** Apps and agents keep working with their current key and token. They are no longer shown in full anywhere: the dashboard and `obzerver keys` show the first characters. If you don't have a key written down, rotate it (or create a new one) and copy it then.
+- **`obzerver start` and the Docker image no longer serve an open dashboard.** Without `OBZERVER_PASSWORD`, a password is generated on first start, printed once (`docker logs`) and kept as a hash. Set your own with `OBZERVER_PASSWORD`, or a new one with `obzerver password`. Listening on localhost (`HOST=127.0.0.1`) still needs none. `OBZERVER_PASSWORD=off` keeps the old behaviour. `createServer()` used as a library is unchanged unless you pass `requirePassword: true`.
+
+### Added
+- **Generated dashboard password** (see above). Passwords are compared by hash, and sessions are signed with the password's hash, so changing it signs everyone out.
+- **Rate limits** (in memory, nothing to configure), answering `429` with `Retry-After`:
+  - 10 wrong passwords per 15 minutes per address.
+  - 30 wrong ingest keys, read keys or MCP tokens per 10 minutes per address.
+  - `OBZERVER_INGEST_RATE` telemetry requests per second per ingest key (default 20, bursts of 10×, `0` = off), checked before the body is read.
+  - 10 requests per second per read key (bursts of 120).
+- **`OBZERVER_TRUST_PROXY`**: only proxies on loopback and private networks may set `X-Forwarded-For` by default (it was any). Without this, a client could fake its address to get around the per-address limits.
+- **Read keys** (`obz_read_…`): `Authorization: Bearer obz_read_…` reads the HTTP API without the dashboard password, for scripts, CI and your own dashboards.
+  - GET only, and only the key's own project. Naming another project is refused.
+  - Never settings, keys, projects, alert rules (they hold webhook URLs) or the assistant.
+  - Ingest keys can't read, and read keys can't send telemetry.
+- **Ingest keys limited to one environment**: a key created for `production` refuses telemetry from an app reporting another environment (`OBZERVER_ENV`, else `NODE_ENV`) with a clear `403`.
+- **Expiry** (30 days, 90 days, 1 year or never) and **rotation** (a new key with the same settings, and the old one stops) for every key.
+- **Settings → API keys** replaces the ingest-keys table: kind, environment, expiry and last use. A new key is shown once with ready-to-copy usage. The setup snippet creates a key for you instead of showing an existing one.
+- **Integrations → MCP server**: the token is shown once when made, and the copy-paste commands fill it in.
+- CLI: `obzerver keys create [--kind ingest|read] [--name] [--env] [--days] [--project]`, `obzerver keys revoke <id>`, `obzerver mcp-token`, `obzerver password [--set]`. `obzerver keys` lists keys with kind, prefix, environment, state and last use.
+- SDK: on `429` it keeps the batch and waits for `Retry-After` before sending again; that isn't counted as a failure. `401`/`403` are logged once (with the collector's reason), not on every batch.
+- New project: the response (and the dialog) carries its ingest key and MCP token, once.
+- Screenshot `api-keys.png`; README section *Security and API keys*.
+
+### Changed
+- `docker-compose.demo.yml` sets the password `demo`.
+- README: the *current limits* line about being single-tenant was outdated (projects exist). It now says what's missing: user accounts, roles, SSO.
+
 ## v0.10.2
 
 ### Fixed

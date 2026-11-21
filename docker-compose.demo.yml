@@ -19,6 +19,8 @@ services:
     environment:
       OBZERVER_DEFAULT_KEY: obz_demo_key
       OBZERVER_PUBLIC_URL: http://localhost:4319
+      # Demo data only: a fixed password so you can sign in right away
+      OBZERVER_PASSWORD: demo
 
   postgres:
     image: postgres:17-alpine

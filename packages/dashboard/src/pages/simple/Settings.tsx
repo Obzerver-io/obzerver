@@ -63,8 +63,9 @@ export default function SimpleSettings() {
             )}
           </Question>
           <Question title="Privacy & data">
-            <div className="flex items-start gap-3 text-[13px]"><Lock size={15} className="text-mute mt-0.5" /><div>{s.passwordProtected ? 'The dashboard is password protected.' : <>Anyone who can reach this address can open the dashboard. Set <span className="mono">OBZERVER_PASSWORD</span> to lock it.</>}</div></div>
+            <div className="flex items-start gap-3 text-[13px]"><Lock size={15} className="text-mute mt-0.5" /><div>{s.passwordProtected ? 'The dashboard is password protected.' : <>No password: anyone who can reach this address can open the dashboard. Set <span className="mono">OBZERVER_PASSWORD</span> to lock it.</>}</div></div>
             <div className="flex items-start gap-3 text-[13px]"><Clock size={15} className="text-mute mt-0.5" /><div>Details are kept for {s.retentionDays} days{s.history ? `, daily summaries for ${s.history.days} days` : ''}. Passwords and keys found in logs are hidden before saving.</div></div>
+            <div className="flex items-start gap-3 text-[13px]"><SlidersHorizontal size={15} className="text-mute mt-0.5" /><div>Your app keys are stored as hashes and shown only once. Create, rotate or limit them to one environment in <button className="link" onClick={() => openAdvanced('/settings')}>Advanced → Settings</button>.</div></div>
           </Question>
           <button className="card p-4 text-left flex items-center gap-3 hover:border-line2 group" onClick={() => openAdvanced('/settings')}>
             <SlidersHorizontal size={17} className="text-mute" />
