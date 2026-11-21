@@ -1,7 +1,7 @@
 {
   "name": "obzerver",
   "private": true,
-  "version": "0.10.1",
+  "version": "0.10.2",
   "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
   "repository": {
@@ -21,7 +21,8 @@
   ],
   "scripts": {
     "build": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && npm run build -w @obzerver/dashboard",
-    "typecheck": "tsc -p packages/sdk --noEmit && tsc -p packages/server --noEmit && tsc -p packages/dashboard --noEmit && tsc -p tsconfig.json",
+    "prepare": "node -e \"require('fs').existsSync('packages/sdk/src') && require('child_process').execSync('npm run build -w @obzerver/node', { stdio: 'inherit' })\"",
+    "typecheck": "tsc -b packages/server && tsc -p packages/dashboard --noEmit && tsc -p tsconfig.json",
     "test": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/sdk/test/jobs.test.mts packages/sdk/test/release.test.mts packages/sdk/test/autoinstrument.test.mts packages/sdk/test/runtime.test.mts packages/sdk/test/secrets.test.mts packages/server/test/server.test.ts packages/server/test/trackers.test.ts packages/server/test/projects.test.ts packages/server/test/ai.test.ts packages/server/test/history.test.ts packages/server/test/runtime.test.ts packages/server/test/secrets.test.ts packages/server/test/simple.test.ts",
     "start": "node packages/server/dist/cli.js",
     "seed": "node packages/server/dist/cli.js seed",

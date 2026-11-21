@@ -26,7 +26,7 @@ RUN npm run build -w @obzerver/node \
 
 # Production dependencies only, for the server and the SDK it depends on.
 RUN rm -rf node_modules \
- && npm ci --omit=dev --workspace @obzerver/server --workspace @obzerver/node --no-audit --no-fund \
+ && npm ci --omit=dev --ignore-scripts --workspace @obzerver/server --workspace @obzerver/node --no-audit --no-fund \
  && rm -rf node_modules/@obzerver \
  && mkdir -p node_modules/@obzerver \
  && cp -r packages/sdk node_modules/@obzerver/node \

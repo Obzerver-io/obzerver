@@ -6,7 +6,10 @@
     "esModuleInterop": false,
     "rootDir": "src",
     "outDir": "dist",
-    "resolveJsonModule": false
+    "resolveJsonModule": false,
+    // Referenced by the server, so editors and `tsc -b` follow its types from source, not from a dist that may not exist yet.
+    "composite": true,
+    "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
   "include": ["src"]
 }

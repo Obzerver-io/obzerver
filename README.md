@@ -61,7 +61,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 Requires **Node.js 22.18+**, which runs TypeScript files directly and ships `node:sqlite`, so there are no native modules. Everything in this repo is TypeScript; `npm run build` compiles the packages to `dist/`.
 
 ```bash
-npm install
+npm install           # also builds the SDK, so the server type-checks right away
 npm run build          # SDK + server to dist/, dashboard to packages/server/public
 npm start              # http://localhost:4319, prints your ingest key
 ```
@@ -125,7 +125,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.10.1`), the minor line (`0.10`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.10.2`), the minor line (`0.10`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -141,7 +141,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.10.1`.
+- **Pinning a version:** `OBZERVER_VERSION=0.10.2`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -379,7 +379,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.10.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.10.2`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

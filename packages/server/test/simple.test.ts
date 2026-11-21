@@ -7,7 +7,7 @@ import { generate } from '../dist/seed.js';
 type Json = Record<string, any>;
 
 const clean = (n: number, now = Date.now()): IngestPayload => ({
-  sdk: { name: '@obzerver/node', version: '0.10.1' },
+  sdk: { name: '@obzerver/node', version: '0.10.2' },
   service: { id: 'site', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
   traces: Array.from({ length: n }, (_, i) => ({
     traceId: i.toString(16).padStart(32, '0'), spanId: i.toString(16).padStart(16, '0'), parentSpanId: null, kind: 'http', name: 'GET /', method: 'GET', route: '/', path: '/',

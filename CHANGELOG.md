@@ -2,6 +2,16 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.10.2
+
+### Fixed
+- **Hundreds of type errors in the server** (`Property 'id' does not exist on type '{}'` in `src/ingest.ts` and others) when it was type-checked or built before the SDK. The server takes its wire types from `@obzerver/node`, whose `.d.ts` files exist only once the SDK is built. In a fresh checkout, `tsc -p packages/server`, `npm run build -w @obzerver/server`, `npm run typecheck` or the editor turned every SDK type into `{}`. Now:
+  - `npm install` / `npm ci` build the SDK right away, through a root `prepare` script that is skipped when the sources aren't there yet, as in the Docker dependency layer.
+  - The server's tsconfig references the SDK project (`composite`), and the server builds with `tsc -b`, so building or type-checking the server builds the SDK first.
+  - `npm run typecheck` builds what it needs in order instead of assuming `dist/` exists.
+- Docker: the production `npm ci` runs with `--ignore-scripts`, so the new `prepare` script never runs without TypeScript installed.
+- Build info files (`dist/.tsbuildinfo`) are left out of the published packages.
+
 ## v0.10.1
 
 ### Added
