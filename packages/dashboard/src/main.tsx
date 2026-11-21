@@ -58,15 +58,20 @@ function Login({ onDone }: { onDone: () => void }) {
   const [pw, setPw] = useState('');
   const [err, setErr] = useState('');
   return (
-    <div className="h-full flex items-center justify-center">
-      <form className="card p-6 w-[340px] flex flex-col gap-4" onSubmit={async (e) => {
+    <div className="h-full overflow-y-auto flex flex-col items-center justify-center gap-10 px-6 py-10">
+      {/* The brand banner (docs/brand/obzerver-banner.png) at half size, drawn live so it stays sharp. */}
+      <div className="flex flex-col items-center gap-6 text-center">
+        <div className="flex items-center gap-[18px] max-[480px]:scale-[0.72]"><Logo size={88} /><Wordmark size={64} /></div>
+        <p className="m-0 text-[15px] text-[#a3a3b8]">Know your app is healthy. Zero-config observability for Express and Fastify.</p>
+      </div>
+      <form className="card p-5 w-full max-w-[340px] flex flex-col gap-3" onSubmit={async (e) => {
         e.preventDefault();
         try { await api('/api/auth/login', { method: 'POST', json: { password: pw } }); onDone(); } catch (e) { setErr((e as Error).message || 'Wrong password'); }
       }}>
-        <div className="flex items-center gap-1.5"><Logo size={30} /><Wordmark size={22} /></div>
-        <input type="password" autoFocus className="input" placeholder="Dashboard password" value={pw} onChange={(e) => setPw(e.target.value)} />
+        <label className="text-[12.5px] text-ink2" htmlFor="obz-password">Dashboard password</label>
+        <input id="obz-password" type="password" autoFocus className="input h-9" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} />
         {err && <div className="text-[#ff8a8a] text-[12px]">{err}</div>}
-        <button className="btn btn-primary justify-center">Sign in</button>
+        <button className="btn btn-primary justify-center h-9">Sign in</button>
       </form>
     </div>
   );

@@ -2,6 +2,11 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.11.4
+
+### Changed
+- **Sign-in page with the brand banner.** Above the password card are the large logo, the wordmark and *Know your app is healthy. Zero-config observability for Express and Fastify.*: the banner from `docs/brand/obzerver-banner.png` at half size, drawn live so it stays sharp. The password field has a visible label, and on phones the logo scales down to fit.
+
 ## v0.11.3
 
 ### Fixed
