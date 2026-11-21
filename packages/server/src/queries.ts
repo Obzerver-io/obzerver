@@ -7,8 +7,9 @@ import { band, baseline, typical, historySplit, hybridOperations, hybridSeries, 
 
 // ------------------------------------------------------------------ types
 
-export interface Window { from: number; to: number; service: string | null }
-export interface WindowQuery { from?: string | number; to?: string | number; range?: string | number; service?: string }
+/** service and env narrow every view to one app and/or one environment (production, staging…). */
+export interface Window { from: number; to: number; service: string | null; env?: string | null }
+export interface WindowQuery { from?: string | number; to?: string | number; range?: string | number; service?: string; env?: string }
 
 /** Minimal shape of a traces row used by stats/series. */
 interface TimedRow { ts: number; duration: number; failed: number | boolean; status?: number | null; queue_wait?: number | null }
@@ -108,7 +109,7 @@ const group = <T, K>(items: T[], key: (t: T) => K): Map<K, T[]> => {
 export function windowOf(q: WindowQuery = {}): Window {
   const to = Number(q.to) || Date.now();
   const from = Number(q.from) || to - (Number(q.range) || 3600e3);
-  return { from, to, service: q.service || null };
+  return { from, to, service: q.service || null, env: q.env || null };
 }
 
 function scope(w: Window, alias = ''): { sql: string; args: Array<string | number> } {
@@ -116,6 +117,7 @@ function scope(w: Window, alias = ''): { sql: string; args: Array<string | numbe
   const cond = [`${a}ts >= ?`, `${a}ts <= ?`];
   const args: Array<string | number> = [w.from, w.to];
   if (w.service) { cond.push(`${a}service = ?`); args.push(w.service); }
+  if (w.env) { cond.push(`${a}env = ?`); args.push(w.env); }
   return { sql: cond.join(' AND '), args };
 }
 
@@ -182,11 +184,22 @@ export function meta(db: Db) {
   const counts = db.get<{ traces: number; errors: number; logs: number }>('SELECT (SELECT COUNT(*) FROM traces) traces, (SELECT COUNT(*) FROM errors) errors, (SELECT COUNT(*) FROM logs) logs')!;
   const unreadAlerts = db.get<{ n: number }>('SELECT COUNT(*) n FROM alert_events WHERE read = 0 AND state = ?', 'firing')!.n;
   const openIssues = db.get<{ n: number }>("SELECT COUNT(*) n FROM issues WHERE status NOT IN ('closed','resolved')")!.n;
-  return { version: VERSION, services, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), now: Date.now() };
+  // Environments seen, most recent first, with the apps that report from each.
+  const envRows = db.all<{ service: string; env: string; last_seen: number }>('SELECT service, env, last_seen FROM service_envs ORDER BY last_seen DESC');
+  const environments = [...new Set(envRows.map((r) => r.env))].map((env) => ({
+    id: env, services: envRows.filter((r) => r.env === env).map((r) => r.service), lastSeen: Math.max(...envRows.filter((r) => r.env === env).map((r) => r.last_seen)),
+  }));
+  return { version: VERSION, services, environments, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), now: Date.now() };
 }
 
+/**
+ * Long-term roll-ups and baselines are kept per app, not per environment, so with an environment picked
+ * views use raw data only and show no "usual" comparison (it would mix environments).
+ */
+const histSplit = (db: Db, w: Window) => (w.env ? null : historySplit(db, w.from));
+
 export function overview(db: Db, w: Window) {
-  const split = historySplit(db, w.from);
+  const split = histSplit(db, w);
   if (split != null) return overviewFromHistory(db, w, split);
   const s = scope(w);
   const http = db.all<TimedRow>(`SELECT ts, duration, failed, status FROM traces WHERE kind = 'http' AND ${s.sql}`, ...s.args);
@@ -215,14 +228,14 @@ export function overview(db: Db, w: Window) {
       avg: cur.avg, p95: cur.p95, p99: cur.p99, errors: errorCount, users,
       prev: prevCovered ? { requests: pre.calls, failureRate: pre.failureRate, avg: pre.avg, p95: pre.p95 } : null,
       /** The same window on earlier weeks (or days): what is usual, from long-term history. */
-      usual: usualWindow(db, { series: 'op', kind: 'http', service: w.service }, w.from, w.to),
+      usual: w.env ? null : usualWindow(db, { series: 'op', kind: 'http', service: w.service }, w.from, w.to),
       jobs: jobs.length, jobsFailed: jobs.filter((j) => j.failed).length,
     },
     series: httpSeries,
     /** Normal range per bucket (same hour on earlier weeks/days), or null without enough history. */
-    band: band(db, { series: 'op', kind: 'http', service: w.service }, httpSeries.points.map((p) => p.t), httpSeries.bucketMs),
+    band: w.env ? [] : band(db, { series: 'op', kind: 'http', service: w.service }, httpSeries.points.map((p) => p.t), httpSeries.bucketMs),
     jobSeries: jobSeries,
-    jobBand: band(db, { series: 'op', kind: 'job', service: w.service }, jobSeries.points.map((p) => p.t), jobSeries.bucketMs),
+    jobBand: w.env ? [] : band(db, { series: 'op', kind: 'job', service: w.service }, jobSeries.points.map((p) => p.t), jobSeries.bucketMs),
     topByTime: [...ops].sort((a, b) => b.totalTime - a.totalTime).slice(0, 6),
     slowest: ops.filter((o) => o.calls >= 3).sort((a, b) => (b.p95 ?? 0) - (a.p95 ?? 0)).slice(0, 6),
     mostFailing: ops.filter((o) => o.failed > 0).sort((a, b) => b.failureRate - a.failureRate).slice(0, 6),
@@ -280,7 +293,7 @@ function secretSummary(db: Db, w: Window) {
 
 export function operations(db: Db, w: Window, kind = 'http'): OperationRow[] {
   // Older than raw retention: the long-term roll-ups answer (latency within ~5%), raw data for the rest.
-  const split = historySplit(db, w.from);
+  const split = histSplit(db, w);
   if (split != null) return hybridOperations(db, w, kind, split) as unknown as OperationRow[];
   const s = scope(w);
   type R = TimedRow & { service: string; name: string; method: string | null; route: string | null; queue: string | null };
@@ -337,7 +350,7 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
   const errors = db.all(`SELECT fingerprint, class, MAX(message) message, COUNT(*) n, MIN(handled) handled FROM errors WHERE operation = ? AND ${s.sql}${svcCond} GROUP BY fingerprint ORDER BY n DESC LIMIT 10`, name, ...s.args, ...svcArgs);
   const hf = { series: 'op' as const, kind, service, name };
   // Past raw retention, the numbers and charts come from roll-ups; executions exist only for the raw period.
-  const split = historySplit(db, w.from);
+  const split = histSplit(db, w);
   const hw = { from: w.from, to: w.to, service: service || null, name };
   const opSeries = split != null ? hybridSeries(db, hw, kind, split) : series(rows, w, kind);
   const fullStats = split != null ? hybridTotals(db, hw, kind, split) : st;
@@ -345,9 +358,9 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
     name, kind, service, stats: { ...fullStats, rpm: round(fullStats.calls / ((w.to - w.from) / 60000)) }, statuses, histogram: hist,
     series: opSeries, executions, total,
     fromHistory: split != null ? { until: split, note: 'Older than raw data: numbers and charts come from hourly summaries (latency within ~5%). Executions, status codes and the breakdown cover only the raw-data period.' } : null,
-    band: band(db, hf, opSeries.points.map((p) => p.t as number), opSeries.bucketMs),
+    band: w.env ? [] : band(db, hf, opSeries.points.map((p) => p.t as number), opSeries.bucketMs),
     /** What is normal: for this hour (seasonal) and over the last 4 weeks, from long-term roll-ups. */
-    usual: { thisHour: baseline(db, hf, w.to), last4Weeks: typical(db, hf, w.to) },
+    usual: w.env ? { thisHour: null, last4Weeks: null } : { thisHour: baseline(db, hf, w.to), last4Weeks: typical(db, hf, w.to) },
     breakdown: breakdown.map((b) => ({ ...b, self: round(b.self), total: round(b.total), perExec: round(b.execs / sampled), avgSelf: round(b.self / sampled) })),
     errors,
   };
@@ -455,7 +468,7 @@ export function traces(db: Db, w: Window, { q, failed, minDuration, kind, limit 
       args.push(`%${term}%`, `%${term}%`, term, `%${term}%`);
     }
   }
-  return db.all(`SELECT t.id, t.trace_id, t.service, t.kind, t.name, t.status, t.duration, t.ts, t.failed, t.user_id, t.error_message, t.sampled,
+  return db.all(`SELECT t.id, t.trace_id, t.service, t.kind, t.name, t.status, t.duration, t.ts, t.failed, t.user_id, t.error_message, t.sampled, t.env,
     (SELECT COUNT(*) FROM traces t2 WHERE t2.trace_id = t.trace_id) parts
     FROM traces t WHERE ${where} ORDER BY t.ts DESC LIMIT ?`, ...args, Number(limit));
 }
@@ -530,8 +543,8 @@ export function errorGroup(db: Db, w: Window, fp: string) {
 
 export function errorTrend(db: Db, w: Window, fp?: string) {
   const half = (w.from + w.to) / 2;
-  const cond = fp ? 'fingerprint = ? AND ' : '';
-  const a = fp ? [fp] : [];
+  const cond = (fp ? 'fingerprint = ? AND ' : '') + (w.env ? 'env = ? AND ' : '');
+  const a = [...(fp ? [fp] : []), ...(w.env ? [w.env] : [])];
   const first = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE ${cond}handled = 0 AND ts >= ? AND ts < ?`, ...a, w.from, half)!.n;
   const second = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE ${cond}handled = 0 AND ts >= ? AND ts <= ?`, ...a, half, w.to)!.n;
   let direction: 'growing' | 'decaying' | 'flat' | 'none' = 'flat';
@@ -1049,8 +1062,8 @@ const perSec = (v: number | null, ms: number | null) => (v == null || !ms ? null
  */
 export function runtimeView(db: Db, w: Window, { service, instance }: { service: string; instance?: string | null }) {
   const load = (from: number, to: number) => db.all<RtRow>(`SELECT ts, instance, cpu, rss, heap_used, heap_total, el_p50, el_p99, el_max, elu, gc_count, gc_ms, handles, inflight,
-      cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit FROM runtime WHERE service = ?${instance ? ' AND instance = ?' : ''} AND ts >= ? AND ts <= ? ORDER BY ts`,
-  service, ...(instance ? [instance] : []), from, to);
+      cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit FROM runtime WHERE service = ?${instance ? ' AND instance = ?' : ''}${w.env ? ' AND env = ?' : ''} AND ts >= ? AND ts <= ? ORDER BY ts`,
+  service, ...(instance ? [instance] : []), ...(w.env ? [w.env] : []), from, to);
   const rows = load(w.from, w.to);
   const size = bucketFor(w.from, w.to, 90);
   const mean = (v: Array<number | null>) => { const x = v.filter((y): y is number => y != null && Number.isFinite(y)); return x.length ? x.reduce((a, b) => a + b, 0) / x.length : null; };

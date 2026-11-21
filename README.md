@@ -33,6 +33,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 |---|---|
 | **Simple mode** | A plain-language home for people who just want to know if their app is fine: a health verdict with four vitals (requests working, speed, traffic, server load, each next to what's usual for this time), **what broke** (secrets leaking into logs, apps that stopped reporting, crashes with how many users they hit, failing endpoints and jobs, SLOs missing their goal), **what changed** (deploys that made things better or worse, new kinds of errors, traffic and speed against usual) and **what to do**, most urgent first, with steps and a **Copy fix prompt** for Cursor, Claude Code or Copilot. Alerts become switches (*"Tell me when my app goes down"*) plus an email or Slack field. **Releases** shows each deploy as *Looks good / Made things worse / Behaves differently*, with a before/after table, the new errors it brought and what to do (roll back, fix, ship). Metrics, Logs and Settings are simplified the same way. Ask Obzeri answers in plain words here. Pick the default with `OBZERVER_DASHBOARD_MODE`. |
 | **Projects** | Separate products, clients or teams in one server. Each project has its own apps, ingest keys, alerts, SLOs, issues, status pages, integrations and MCP token, stored in its own database file. Switch from the sidebar. |
+| **Environments** | Apps report their environment (`OBZERVER_ENV` or `NODE_ENV`), and a picker next to the app picker narrows every view to one: overview, requests, jobs, traces, errors, logs, queries, profiler, metrics, service map, Simple mode and the assistant's tools (`environment` argument). The same app can report from several environments. Shown once apps report from more than one; the choice is part of the URL. Baselines (*usual*), long-term history, releases, alerts, SLOs and secret leaks still cover all of an app's environments, so with an environment picked the *vs usual* comparisons are hidden rather than mixed. |
 | **Security** | No open dashboard by default (a password is generated and printed once). Keys and tokens are stored as hashes and shown once. **Ingest keys** can be limited to one environment, **read keys** give scripts and CI read-only API access to one project, and any key can expire, be rotated or revoked. Rate limits on password guesses, wrong keys and requests per key. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
@@ -126,7 +127,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.11.0`), the minor line (`0.11`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.11.1`), the minor line (`0.11`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -144,7 +145,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.11.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.11.1`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -177,6 +178,7 @@ What the image does:
 | `appKey` | `OBZERVER_KEY` | Ingest key from **Setup & settings** |
 | `endpoint` | `OBZERVER_ENDPOINT` or `http://localhost:4319` | Collector URL |
 | `serviceId` | `OBZERVER_SERVICE` or package name | |
+| `environment` | `OBZERVER_ENV`, else `NODE_ENV`, else `development` | Which environment the app runs in (`production`, `staging`…). The dashboard filters every view by it, and an ingest key can be limited to one |
 | `serviceVersion` | inferred | Tags every request with its release (≤ 50 characters). When unset, the first of: `OBZERVER_VERSION`, a CI/platform commit (`GITHUB_SHA`, `CI_COMMIT_SHA`, `VERCEL_GIT_COMMIT_SHA`, `RENDER_GIT_COMMIT`, `RAILWAY_GIT_COMMIT_SHA`, `SOURCE_VERSION`, …), the commit checked out in `.git` (no git binary needed), a container revision (`K_REVISION`, `CONTAINER_APP_REVISION`), then `version` in package.json. Commit SHAs are shortened to 12 characters. `false` reports none |
 | `autoInstrument` | `['**/*.service.{ts,js,…}', '**/*.repository.{ts,js,…}']` | Globs (relative to the working directory) whose exported classes are timed method by method in **Services**, with no code. Works for `import` (Node 22.15+) and `require`. `node_modules` never matches. `false` turns it off. Env: `OBZERVER_AUTO_INSTRUMENT` (comma-separated globs, or `false`) |
 | `tracesSampleRate` | `1` | Share of executions that keep full spans. Failed and slow executions always keep them. Counts are always exact. |
@@ -396,7 +398,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.11.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.11.1`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

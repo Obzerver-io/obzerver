@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS services (
   sdk TEXT, node TEXT, frameworks TEXT, instances TEXT
 );
 
+-- Which environments each app reports from (production, staging…), for the dashboard's environment picker.
+CREATE TABLE IF NOT EXISTS service_envs (service TEXT NOT NULL, env TEXT NOT NULL, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY(service, env));
+
 CREATE TABLE IF NOT EXISTS traces (
   id INTEGER PRIMARY KEY,
   trace_id TEXT NOT NULL, span_id TEXT, parent_span_id TEXT,
@@ -167,8 +170,11 @@ export class Db {
 
   /** Columns added after a table first shipped; added in place so existing databases keep their data. */
   private migrate(): void {
+    // Telemetry rows carry the environment they came from (0.11.1), so every view can filter by it.
+    const ENV: Array<[string, string]> = [['env', 'TEXT']];
     const add: Record<string, Array<[string, string]>> = {
-      runtime: [
+      traces: ENV, spans: ENV, errors: ENV, logs: ENV, metrics: ENV,
+      runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'],
       ],
       issues: [
@@ -181,6 +187,17 @@ export class Db {
       for (const [name, type] of cols) if (!have.has(name)) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
     }
     this.raw.exec('CREATE INDEX IF NOT EXISTS issues_ext ON issues(ext_provider, ext_id)');
+    this.raw.exec('CREATE INDEX IF NOT EXISTS traces_env_ts ON traces(env, ts)');
+    // Rows from before 0.11.1 take their app's environment, as far as it is known.
+    if (!(this.raw.prepare("SELECT v FROM settings WHERE k = 'env_backfill'").get())) {
+      this.tx(() => {
+        for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics']) {
+          this.raw.exec(`UPDATE ${t} SET env = (SELECT environment FROM services WHERE services.id = ${t}.service) WHERE env IS NULL`);
+        }
+        this.raw.exec(`INSERT OR IGNORE INTO service_envs(service, env, first_seen, last_seen) SELECT id, environment, first_seen, last_seen FROM services WHERE environment IS NOT NULL`);
+        this.raw.exec("INSERT INTO settings(k, v) VALUES('env_backfill', '1') ON CONFLICT(k) DO NOTHING");
+      });
+    }
     // Before 0.11 keys were stored as plain text: keep them working, but keep only their hash.
     const keyCols = new Set((this.raw.prepare('PRAGMA table_info(keys)').all() as Array<{ name: string }>).map((c) => c.name));
     if (keyCols.has('key')) {

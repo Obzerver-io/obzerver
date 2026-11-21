@@ -25,10 +25,11 @@ export type JsonRpcResponse =
   | { jsonrpc: '2.0'; id: string | number | null; result: unknown }
   | { jsonrpc: '2.0'; id: string | number | null; error: { code: number; message: string } };
 
-const win = (a: Args): Q.Window => Q.windowOf({ range: (Number(a.minutes) || 60) * 60000, service: a.service });
+const win = (a: Args): Q.Window => Q.windowOf({ range: (Number(a.minutes) || 60) * 60000, service: a.service, env: a.environment });
 const common = {
   minutes: { type: 'number', description: 'Look-back window in minutes (default 60)' },
   service: { type: 'string', description: 'Restrict to one service id' },
+  environment: { type: 'string', description: 'Restrict to one environment (e.g. production, staging); list_services shows which exist' },
 };
 const schema = (properties: Record<string, unknown>, required?: string[]): Tool['inputSchema'] => ({ type: 'object', properties, ...(required ? { required } : {}) });
 const withoutSpark = <T extends { spark?: unknown }>({ spark: _spark, ...rest }: T) => rest;
@@ -41,9 +42,9 @@ const TOOLS: Tool[] = [
     run: (db, a) => { const { timeline: _t, ...h } = simpleHome(db, win(a)); return h; },
   },
   {
-    name: 'list_services', description: 'Services reporting telemetry, with frameworks, versions and instances.',
+    name: 'list_services', description: 'Services reporting telemetry, with frameworks, versions, instances and the environments they report from (pass one as `environment` to other tools).',
     inputSchema: schema({}),
-    run: (db) => Q.meta(db).services,
+    run: (db) => { const m = Q.meta(db); return m.services.map((s) => ({ ...s, environments: m.environments.filter((e) => e.services.includes(s.id)).map((e) => e.id) })); },
   },
   {
     name: 'get_overview', description: 'Headline numbers for a window: requests, rpm, 5xx failure rate, avg/p95 latency, error count, jobs, firing alerts.',

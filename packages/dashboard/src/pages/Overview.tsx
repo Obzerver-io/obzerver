@@ -6,11 +6,13 @@ import { ms, num, pct, delta, ago, enc } from '../lib/format';
 import { Card, Stat, Spinner, ErrorBox, DataTable, OpName, Spark, StateTag, Empty, PageHeader } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { SetupSnippets } from './Settings';
+import { useAppsInEnv } from '../components/EnvPicker';
 
 export const opLink = (kind: string, service: string, name: string) => `/operations/${kind}/${enc(service)}/${enc(name)}`;
 
 export default function Overview() {
   const win = useWin();
+  const apps = useAppsInEnv();
   const link = useLinkQS();
   const nav = useNavigate();
   const { data, error } = useApi<any>(`/api/overview${win.q()}`, [win.tick]);
@@ -34,11 +36,11 @@ export default function Overview() {
   // Compare with what is usual for this window (same window on earlier weeks/days); without enough
   // history, with the previous window, but only when raw data covers it and it had enough traffic.
   const ref = k.usual && k.usual.requests >= 50 ? k.usual : k.prev && k.prev.requests >= 50 ? k.prev : null;
-  const refTitle = ref === k.usual ? `vs usual: ${k.usual.description}` : 'vs the previous window of the same length';
+  const refTitle = ref && ref === k.usual ? `vs usual: ${k.usual.description}` : 'vs the previous window of the same length';
   const d = (a: number, b: number | null | undefined) => (ref && b != null ? delta(a, b) : null);
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Overview" sub={`${win.meta?.services.length || 0} application${win.meta?.services.length === 1 ? '' : 's'} reporting · ${ref === k.usual && ref ? `changes vs ${k.usual.description}` : ref ? 'changes vs the previous window' : 'drag across any chart to zoom'}`} />
+      <PageHeader title="Overview" sub={`${apps.length} application${apps.length === 1 ? '' : 's'} reporting${win.env ? ` in ${win.env}` : ''} · ${ref === k.usual && ref ? `changes vs ${k.usual.description}` : ref ? 'changes vs the previous window' : 'drag across any chart to zoom'}`} />
       {data.fromHistory && <HistoryNote note={data.fromHistory.note} />}
       {data.secrets?.open > 0 && (
         <button className="text-left rounded-xl border px-4 py-3 flex items-center gap-3 hover:brightness-110" style={{ borderColor: '#6b2330', background: 'rgba(208,59,59,.12)' }} onClick={() => nav(link('/secrets'))}>

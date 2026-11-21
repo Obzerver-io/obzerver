@@ -2,6 +2,25 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.11.1
+
+### Added
+- **Environment filter.** A picker next to the app picker (Simple and Advanced) narrows every view to one environment, such as production or staging.
+  - Covers overview, requests, jobs, traces, errors, logs, queries, functions, outbound calls, users, profiler, custom metrics, service map and Simple mode.
+  - It appears once apps report from more than one environment, and the choice is kept in the URL (`?env=staging`) like the app and time range.
+  - Environments get a colour: production pink, staging/QA yellow, development blue.
+  - The app picker then offers only apps that report from that environment.
+- **The same app can report from several environments.** Telemetry rows now store their environment (`OBZERVER_ENV`, else `NODE_ENV`), where only the app's last-seen environment was kept before. `/api/meta` lists `environments` and which apps report from each.
+- **API and MCP:** every windowed endpoint takes `env=`, MCP tools take an `environment` argument, and `list_services` shows each app's environments.
+- **Demo:** a small staging copy of shop-api, so the picker has something to switch to.
+
+### Notes
+- Rows stored before 0.11.1 take their app's environment on first start.
+- Baselines (*usual*), long-term history, releases, alerts, SLOs and secret leaks still cover all of an app's environments. With an environment picked, *vs usual* comparisons are hidden instead of mixing environments, and windows older than raw retention use raw data only.
+
+### Fixed
+- Overview crashed when there was neither a usual baseline nor a previous window to compare with.
+
 ## v0.11.0
 
 Security: no open dashboard by default, rate limits, keys stored as hashes, read-only API keys and ingest keys limited to one environment.

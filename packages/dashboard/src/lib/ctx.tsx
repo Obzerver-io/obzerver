@@ -14,6 +14,8 @@ export const RANGES = [
 export interface Meta {
   version: string;
   services: { id: string; lastSeen: number; frameworks: string[]; instances: string[]; environment: string; sdk: string; node: string }[];
+  /** Environments apps report from (OBZERVER_ENV / NODE_ENV), most recent first. */
+  environments?: { id: string; services: string[]; lastSeen: number }[];
   versions: { service: string; version: string; first: number; last: number }[];
   counts: { traces: number; errors: number; logs: number };
   unreadAlerts: number;
@@ -29,10 +31,13 @@ interface Ctx {
   from: number;
   to: number;
   service: string;
+  /** Environment filter ('' = all). */
+  env: string;
   tick: number;
   live: boolean;
   setRange(r: string): void;
   setService(s: string): void;
+  setEnv(e: string): void;
   setLive(v: boolean): void;
   setCustom(from: number, to: number): void;
   refresh(): void;
@@ -47,6 +52,7 @@ export function WindowProvider({ children }: { children: ReactNode }) {
   const [sp, setSp] = useSearchParams();
   const range = sp.get('range') || '1h';
   const service = sp.get('service') || '';
+  const env = sp.get('env') || '';
   const customFrom = Number(sp.get('from')) || 0;
   const customTo = Number(sp.get('to')) || 0;
   const [tick, setTick] = useState(0);
@@ -76,15 +82,18 @@ export function WindowProvider({ children }: { children: ReactNode }) {
   };
 
   const value: Ctx = {
-    range: customFrom ? 'custom' : range, rangeMs: to - from, from, to, service, tick, live, meta,
+    range: customFrom ? 'custom' : range, rangeMs: to - from, from, to, service, env, tick, live, meta,
     setRange: (r) => update({ range: r, from: null, to: null }),
     setService: (s) => update({ service: s }),
+    // Switching environment keeps the app only if it reports from there too.
+    setEnv: (e) => update({ env: e, ...(service && e && !meta?.environments?.find((x) => x.id === e)?.services.includes(service) ? { service: null } : {}) }),
     setLive,
     setCustom: (f, t) => update({ from: String(Math.round(f)), to: String(Math.round(t)) }),
     refresh: () => setTick((x) => x + 1),
     q: (extra = {}) => {
       const p = new URLSearchParams({ from: String(from), to: String(to) });
       if (service) p.set('service', service);
+      if (env) p.set('env', env);
       for (const [k, v] of Object.entries(extra)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
       return `?${p}`;
     },
@@ -101,7 +110,7 @@ export function useLinkQS() {
     const own = new URLSearchParams(path.split('?')[1] || '');
     const keep = new URLSearchParams();
     // Carry the project and time window along; a parameter the link sets itself wins.
-    for (const k of ['project', 'range', 'service', 'from', 'to']) { const v = sp.get(k); if (v && !own.has(k)) keep.set(k, v); }
+    for (const k of ['project', 'range', 'service', 'env', 'from', 'to']) { const v = sp.get(k); if (v && !own.has(k)) keep.set(k, v); }
     const s = keep.toString();
     if (!s) return path;
     return path.includes('?') ? `${path}&${s}` : `${path}?${s}`;

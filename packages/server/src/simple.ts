@@ -57,7 +57,10 @@ function article(label: string): string {
 
 export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
   const meta = Q.meta(db);
-  const services = w.service ? meta.services.filter((s) => s.id === w.service) : meta.services;
+  const inEnv = w.env ? new Set(meta.environments.find((e) => e.id === w.env)?.services ?? []) : null;
+  const envSeen = new Map((w.env ? db.all<{ service: string; last_seen: number }>('SELECT service, last_seen FROM service_envs WHERE env = ?', w.env) : []).map((r) => [r.service, r.last_seen]));
+  const services = meta.services.filter((s) => (!w.service || s.id === w.service) && (!inEnv || inEnv.has(s.id)))
+    .map((s) => (w.env ? { ...s, lastSeen: envSeen.get(s.id) ?? s.lastSeen } : s));
   const apps = services.map((s) => ({ id: s.id, lastSeen: s.lastSeen, reporting: now - s.lastSeen < 15 * 60000 }));
   if (!meta.counts.traces) {
     return {
@@ -120,8 +123,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
   }
   if (leaks.length > 3) broke.push({ id: 'secret:more', kind: 'secret', tone: 'bad', title: `${leaks.length - 3} more places leak secrets`, detail: 'Each one needs the same fix.', link: '/secrets' });
 
-  for (const s of meta.services) {
-    if (w.service && s.id !== w.service) continue;
+  for (const s of services) {
     if (now - s.lastSeen >= 15 * 60000 && now - s.lastSeen < 2 * 86400e3) {
       broke.push({
         id: `silent:${s.id}`, kind: 'silent', tone: 'bad', ts: s.lastSeen, title: `${s.id} stopped reporting`,
@@ -336,8 +338,8 @@ function releaseInPlainWords(v: Q.ReleaseVerdict): string {
 /** Latest CPU and memory utilization across the apps' instances (the worst one counts). */
 function serverLoad(db: Db, w: Q.Window, services: string[]): { cpu: number | null; mem: number | null; worst: number; instances: number } | null {
   if (!services.length) return null;
-  const rows = db.all<Row>(`SELECT r.* FROM runtime r JOIN (SELECT service, instance, MAX(ts) mts FROM runtime WHERE ts >= ? AND ts <= ? AND service IN (${services.map(() => '?').join(',')}) GROUP BY service, instance) m
-    ON r.service = m.service AND r.instance = m.instance AND r.ts = m.mts`, Math.max(w.from, w.to - 30 * 60000), w.to, ...services);
+  const rows = db.all<Row>(`SELECT r.* FROM runtime r JOIN (SELECT service, instance, MAX(ts) mts FROM runtime WHERE ts >= ? AND ts <= ? AND service IN (${services.map(() => '?').join(',')})${w.env ? ' AND env = ?' : ''} GROUP BY service, instance) m
+    ON r.service = m.service AND r.instance = m.instance AND r.ts = m.mts`, Math.max(w.from, w.to - 30 * 60000), w.to, ...services, ...(w.env ? [w.env] : []));
   if (!rows.length) return null;
   let cpu: number | null = null, mem: number | null = null;
   for (const r of rows) {

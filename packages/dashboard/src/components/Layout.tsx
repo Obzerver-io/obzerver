@@ -6,6 +6,7 @@ import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollTex
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
+import { EnvPicker, useAppsInEnv } from './EnvPicker';
 import { useEffect, useState } from 'react';
 
 const NAV = [
@@ -102,6 +103,7 @@ function useAsk() {
 
 function SimpleLayout() {
   const win = useWin();
+  const apps = useAppsInEnv();
   const link = useLinkQS();
   const { setMode } = useMode();
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
@@ -140,10 +142,11 @@ function SimpleLayout() {
         <header className="h-[56px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14]">
           <ModeToggle />
           <div className="flex-1" />
-          {(win.meta?.services.length || 0) > 1 && (
+          <EnvPicker tall />
+          {(apps.length > 1 || win.service) && (
             <select className="select h-8" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="App">
               <option value="">All apps</option>
-              {win.meta?.services.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+              {apps.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
             </select>
           )}
           {askOpen ? (
@@ -172,6 +175,7 @@ function SimpleLayout() {
 
 function AdvancedLayout() {
   const win = useWin();
+  const apps = useAppsInEnv();
   const link = useLinkQS();
   const nav = useNavigate();
   const [traceQ, setTraceQ] = useState('');
@@ -229,9 +233,10 @@ function AdvancedLayout() {
             <input id="global-search" className="input pl-8 pr-7 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
             <span className="kbd absolute right-2 top-1/2 -translate-y-1/2">/</span>
           </form>
-          <select className="select ml-auto" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
+          <EnvPicker className="ml-auto" short />
+          <select className={`select ${(win.meta?.environments?.length ?? 0) < 2 && !win.env ? 'ml-auto' : ''}`} value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
             <option value="">All applications</option>
-            {win.meta?.services.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+            {apps.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
           </select>
           {askOpen ? (
             // Narrow bar while the assistant is open: the same ranges as a compact list.

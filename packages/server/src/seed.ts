@@ -376,6 +376,22 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     }
   }
   flush();
+
+  // A small staging copy of shop-api, so the demo has a second environment to switch to.
+  const stagingFrom = release; // same version as production, from the release on (versions are ordered by first sighting)
+  const staging = (): IngestPayload => ({ sdk: { name: '@obzerver/node', version: VERSION }, service: { id: 'shop-api', version: '1.5.0', instance: 'shop-api-staging:1', environment: 'staging', node: 'v22.11.0', frameworks: ['express@5', 'pg', 'ioredis'] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] });
+  let sb = staging();
+  let n = 0;
+  for (let ts = stagingFrom; ts < now; ts += 45000 + Math.random() * 30000) {
+    const op = Math.random() < 0.7 ? 'GET /products' : 'GET /orders/:id';
+    const [method, route] = op.split(' ');
+    const id = (Date.now().toString(16) + Math.random().toString(16).slice(2)).padEnd(32, '0').slice(0, 32);
+    sb.traces!.push({ traceId: id, spanId: id.slice(0, 16), parentSpanId: null, kind: 'http', name: op, method, route, path: route.replace(':id', String(1000 + (n % 50))), status: 200, ts: Math.round(ts), duration: logn(op === 'GET /products' ? 30 : 18, 0.5), userId: null, failed: false, errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: false, spans: [] } as never);
+    if (n % 40 === 0) sb.logs!.push({ ts: Math.round(ts), level: 'warn', message: 'Using test payment provider (staging)', traceId: id, spanId: id.slice(0, 16), logger: 'PaymentService' } as never);
+    if (n % 4 === 0) sb.runtime!.push({ ts: Math.round(ts), cpu: 4 + Math.random() * 3, rss: 120e6, heapUsed: 60e6 + Math.random() * 5e6, heapTotal: 90e6, external: 2e6, elP50: 0.6, elP99: 4, elMax: 9, elu: 0.05, gcCount: 1, gcMs: 2, handles: 40, inflight: 0, heapLimit: 2.1e9 } as never);
+    if (++n % 200 === 0) { ingest(sb); sb = staging(); }
+  }
+  ingest(sb);
   return { requests: count, release };
 }
 
