@@ -226,39 +226,47 @@ function AdvancedLayout() {
         </div>
       </aside>
       <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen ? 480 : 0 }}>
-        <header className="h-[52px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14]">
-          <ModeToggle compact={askOpen} />
-          <form className="relative flex-1 min-w-[110px] max-w-[300px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
-            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
-            <input id="global-search" className="input pl-8 pr-7 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
-            <span className="kbd absolute right-2 top-1/2 -translate-y-1/2">/</span>
-          </form>
-          <EnvPicker className="ml-auto" short />
-          <select className={`select ${(win.meta?.environments?.length ?? 0) < 2 && !win.env ? 'ml-auto' : ''}`} value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
-            <option value="">All applications</option>
-            {apps.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
-          </select>
-          {askOpen ? (
-            // Narrow bar while the assistant is open: the same ranges as a compact list.
-            <select className="select w-[74px]" value={win.range === 'custom' ? '' : win.range} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
-              {win.range === 'custom' && <option value="">custom</option>}
-              {RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+        {/* Two rows: search and actions on top, then what the page shows (environment, app, time). */}
+        <header className="shrink-0 border-b border-line bg-[#0e0e14]">
+          <div className="h-[52px] flex items-center gap-3 px-5">
+            <ModeToggle />
+            <form className="relative flex-1 min-w-[200px] max-w-[560px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
+              <input id="global-search" className="input pl-8 pr-7 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
+              <span className="kbd absolute right-2 top-1/2 -translate-y-1/2">/</span>
+            </form>
+            <div className="flex-1" />
+            {/* With the panel open the bar is narrower: the button keeps only its icon (the panel says what it is). */}
+            <button className={`btn ask-btn ${askOpen ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
+              <Sparkles size={13} className="text-brand" />{!askOpen && 'Ask Obzeri'}
+            </button>
+            <button className="btn" onClick={() => win.setLive(!win.live)} title="Auto-refresh every 30s">
+              <span className={`w-1.5 h-1.5 rounded-full ${win.live && win.range !== 'custom' ? 'live-dot' : ''}`} style={{ background: win.live && win.range !== 'custom' ? '#0ca30c' : '#55556a' }} />
+              {win.live && win.range !== 'custom' ? 'Live' : 'Paused'}
+            </button>
+            <button className="btn px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={13} /></button>
+          </div>
+          <div className="h-[42px] flex items-center gap-2.5 px-5 border-t border-[#1b1b24] bg-[#0c0c11]">
+            <span className="text-[11px] uppercase tracking-wider text-mute font-semibold mr-1">Showing</span>
+            <EnvPicker />
+            <select className="select" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
+              <option value="">All applications</option>
+              {apps.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
             </select>
-          ) : (
-            <div className="seg">
-              {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
-            </div>
-          )}
-          <RangePicker />
-          {/* With the panel open the bar is narrower: the button keeps only its icon (the panel says what it is). */}
-          <button className={`btn ask-btn ${askOpen ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
-            <Sparkles size={13} className="text-brand" />{!askOpen && 'Ask Obzeri'}
-          </button>
-          <button className="btn" onClick={() => win.setLive(!win.live)} title="Auto-refresh every 30s">
-            <span className={`w-1.5 h-1.5 rounded-full ${win.live && win.range !== 'custom' ? 'live-dot' : ''}`} style={{ background: win.live && win.range !== 'custom' ? '#0ca30c' : '#55556a' }} />
-            {win.live && win.range !== 'custom' ? 'Live' : 'Paused'}
-          </button>
-          <button className="btn px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={13} /></button>
+            <div className="flex-1" />
+            {askOpen ? (
+              // Narrow bar while the assistant is open: the same ranges as a compact list.
+              <select className="select w-[74px]" value={win.range === 'custom' ? '' : win.range} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
+                {win.range === 'custom' && <option value="">custom</option>}
+                {RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
+              </select>
+            ) : (
+              <div className="seg">
+                {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
+              </div>
+            )}
+            <RangePicker />
+          </div>
         </header>
         <main className="flex-1 overflow-y-auto">
           <div className="max-w-[1500px] mx-auto px-5 py-5"><Outlet /></div>

@@ -259,7 +259,8 @@ export const randomKey = (prefix: string): string => `${prefix}_${crypto.randomB
 /** Keys, tokens and passwords are stored as SHA-256 hashes (they are long and random, so no slow hash is needed). */
 export const hashSecret = (s: string): string => crypto.createHash('sha256').update(s).digest('hex');
 /** The recognisable start of a key, safe to show: "obz_live_Ab12Cd". */
-export const secretPrefix = (s: string): string => { const i = s.lastIndexOf('_'); return s.slice(0, (i >= 0 ? i + 1 : 0) + 6); };
+// The type prefix is "obz_live_", "obz_read_", "obz_mcp_"; the random part may itself contain "_", so match the start.
+export const secretPrefix = (s: string): string => { const m = /^[a-z]+_[a-z]+_/.exec(s); return s.slice(0, (m ? m[0].length : 0) + 6); };
 
 /** A new MCP token for this project: its hash is stored, the token is returned once. */
 export function newMcpToken(db: Db): string {

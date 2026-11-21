@@ -2,6 +2,18 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.11.2
+
+### Changed
+- **Advanced top bar is now two rows**, because the search box had been squeezed to a sliver.
+  - First row: the Simple/Advanced switch, a wide trace search (up to 560px), Ask Obzeri, Live and refresh.
+  - Second row, labelled *Showing*: environment, application and time range.
+  - The mode switch keeps its labels even with the assistant open.
+- **Production is green** in the environment picker (staging yellow, development blue).
+
+### Fixed
+- The visible start of a key (`obz_live_Ab12Cd…`) was cut in the wrong place when the random part of the key contained an underscore. Keys still worked, but the prefix shown in the list didn't match the key.
+
 ## v0.11.1
 
 ### Added

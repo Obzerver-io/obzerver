@@ -3,7 +3,7 @@ import { useWin } from '../lib/ctx';
 /** A colour per kind of environment, so production is never mistaken for staging. */
 export function envColor(env: string): string {
   const e = env.toLowerCase();
-  if (/^(prod|production|live|prd)$/.test(e)) return '#ff6b8a';
+  if (/^(prod|production|live|prd)$/.test(e)) return '#3ccf7a';
   if (/^(stag|staging|stage|preprod|pre-prod|uat|qa|test|testing)$/.test(e)) return '#f5c04e';
   if (/^(dev|development|local|sandbox|preview)$/.test(e)) return '#7fb2f0';
   return '#a3a3b8';
