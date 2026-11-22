@@ -6,6 +6,8 @@ import { ms, num, pct } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, ShareBar, Seg } from '../components/ui';
 import { KIND_STYLE } from '../components/Waterfall';
 import { SERIES } from '../components/charts';
+import { AppFrameworks, FrameworkBadges } from '../components/Frameworks';
+import { ago } from '../lib/format';
 
 export default function Services() {
   const win = useWin();
@@ -18,6 +20,7 @@ export default function Services() {
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Boxes size={18} className="text-brand" />} title="Services"
         sub="Time per service class method, route handler and middleware. Own time excludes awaited work (queries, HTTP calls, nested methods), so the top of this list is where your own code spends time." />
+      <Apps />
       <Card pad={false} title={
         <div className="flex items-center gap-2">
           <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><input className="input pl-8 w-[260px] h-7" placeholder="Filter by name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -31,7 +34,7 @@ export default function Services() {
               cols={[
                 { key: 'n', label: 'Name', sort: (r: any) => r.name, render: (r: any) => { const st = KIND_STYLE[r.kind] || KIND_STYLE.function; return <span className="inline-flex items-center gap-2"><st.Icon size={12} style={{ color: st.color }} /><span className="mono text-[12px]">{r.name}</span></span>; } },
                 { key: 'k', label: 'Kind', sort: (r: any) => r.kind, render: (r: any) => <span className="text-mute">{r.kind === 'function' ? 'Class method' : KIND_STYLE[r.kind]?.label}</span> },
-                { key: 's', label: 'Application', sort: (r: any) => r.service, render: (r: any) => <span className="text-ink2">{r.service}</span> },
+                { key: 's', label: 'Application', sort: (r: any) => r.service, render: (r: any) => <span className="inline-flex items-center gap-2"><span className="text-ink2">{r.service}</span><AppFrameworks app={r.service} web /></span> },
                 { key: 'calls', label: 'Calls', num: true, sort: (r: any) => r.calls, render: (r: any) => num(r.calls) },
                 { key: 'avgSelf', label: 'Avg own', num: true, sort: (r: any) => r.avgSelf, render: (r: any) => ms(r.avgSelf) },
                 { key: 'avgTotal', label: 'Avg total', num: true, sort: (r: any) => r.avgTotal, render: (r: any) => ms(r.avgTotal) },
@@ -43,6 +46,35 @@ export default function Services() {
           )}
         </div>
       </Card>
+    </div>
+  );
+}
+
+/** Each app and what the SDK found it runs on: framework, libraries, Node, instances, environments. */
+function Apps() {
+  const win = useWin();
+  const envs = win.meta?.environments ?? [];
+  const apps = (win.meta?.services ?? []).filter((s) => !win.service || s.id === win.service)
+    .filter((s) => !win.env || envs.find((e) => e.id === win.env)?.services.includes(s.id));
+  if (!apps.length) return null;
+  return (
+    <div className="grid grid-cols-1 @3xl:grid-cols-2 @6xl:grid-cols-3 gap-3">
+      {apps.map((s) => {
+        const live = Date.now() - s.lastSeen < 15 * 60000;
+        const inEnvs = envs.filter((e) => e.services.includes(s.id)).map((e) => e.id);
+        return (
+          <div key={s.id} className="card px-4 py-3 flex flex-col gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full shrink-0" style={{ background: live ? '#3ccf7a' : '#5c5c70' }} title={live ? 'Reporting' : `Last heard ${ago(s.lastSeen)}`} />
+              <span className="font-medium text-[13.5px] truncate">{s.id}</span>
+              <span className="flex-1" />
+              <span className="text-[11.5px] text-mute shrink-0">{live ? 'reporting' : ago(s.lastSeen)}</span>
+            </div>
+            <FrameworkBadges frameworks={s.frameworks} />
+            <div className="text-[11.5px] text-mute truncate">{[s.node ? `Node ${s.node.replace(/^v/, '')}` : null, `${s.instances.length} instance${s.instances.length === 1 ? '' : 's'}`, inEnvs.length ? inEnvs.join(', ') : s.environment].filter(Boolean).join(' · ')}</div>
+          </div>
+        );
+      })}
     </div>
   );
 }

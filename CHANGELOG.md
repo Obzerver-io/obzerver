@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.11.5
+
+### Added
+- **What each app runs on, where you pick and read apps.** The SDK already detected the web framework and libraries (`express@5`, `fastify@5`, `pg`, `mysql2`, `ioredis`, `bullmq`, cron); now the dashboard shows them:
+  - **App picker** (Simple and Advanced): each option reads *shop-api · Express 5*, and the selected app shows its badges next to the picker (Advanced: framework and libraries; Simple: the framework only).
+  - **Services page**: a card per app on top, with its badges (*Express 5*, *PostgreSQL*, *Redis*), Node version, instances, environments and whether it is reporting. Each row's application carries its framework badge.
+  - **Simple mode → Settings → Your apps**: badges instead of the raw list.
+- The web framework is the prominent badge (Express white, Fastify blue), libraries are quieter. Hover a badge for what the SDK reported.
+
+### Fixed (logo)
+- **Wordmark letters sit on one line.** In the sidebar the wordmark landed on a half pixel, so the round tops of "erver" blurred 1–2px lower than the flat z. The wordmark now snaps to whole pixels (whole-pixel x-height, baseline on a pixel row, whole-pixel position in both sidebars), so every letter shares the same top and baseline.
+- **Brighter z in the sidebar logo.** At sidebar size the z's thin strokes made the brand red (#FF3D7F) look darker than in the banner, so small sizes of the wordmark use a lighter red (#FF5C93). The sign-in page's large wordmark keeps the banner's exact colour.
+
 ## v0.11.4
 
 ### Changed

@@ -6,6 +6,7 @@ import { useMode, useOpenAdvanced, type Mode } from '../../lib/mode';
 import { Spinner, ErrorBox } from '../../components/ui';
 import { SetupSnippets } from '../Settings';
 import { Question, agoText } from './shared';
+import { FrameworkBadges } from '../../components/Frameworks';
 
 export default function SimpleSettings() {
   const win = useWin();
@@ -37,7 +38,8 @@ export default function SimpleSettings() {
                       <Boxes size={17} className="text-mute shrink-0" />
                       <div className="min-w-0 flex-1">
                         <div className="font-medium text-[14px]">{a.id}</div>
-                        <div className="text-mute text-[12px]">{[a.frameworks.join(', '), versions.length ? `version ${versions[versions.length - 1].version}` : null, a.instances.length > 1 ? `${a.instances.length} instances` : null].filter(Boolean).join(' · ') || 'Node.js'}</div>
+                        <FrameworkBadges frameworks={a.frameworks} className="mt-1" />
+                        <div className="text-mute text-[12px] mt-1">{[versions.length ? `version ${versions[versions.length - 1].version}` : null, a.instances.length > 1 ? `${a.instances.length} instances` : null].filter(Boolean).join(' · ') || 'Node.js'}</div>
                       </div>
                       <span className={`tone-${live ? 'good' : 'neutral'} text-[12px] font-medium flex items-center gap-1.5`} style={{ color: 'var(--tone)' }}>
                         <span className={`w-2 h-2 rounded-full ${live ? 'live-dot' : ''}`} style={{ background: 'var(--tone)' }} />{live ? 'Reporting' : `Last heard ${agoText(a.lastSeen)}`}

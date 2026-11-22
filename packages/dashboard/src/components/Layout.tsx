@@ -7,6 +7,7 @@ import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
 import { EnvPicker, useAppsInEnv } from './EnvPicker';
+import { AppFrameworks, webFrameworkText } from './Frameworks';
 import { useEffect, useId, useState } from 'react';
 
 const NAV = [
@@ -91,11 +92,20 @@ const WORD = {
   erver: 'M192.9 1.4L192.9 1.4Q185.5 1.4 179.8-1.8Q174.2-4.9 171.1-10.7Q167.9-16.4 167.9-24.1L167.9-24.1L167.9-25.3Q167.9-33.1 171-38.8Q174.1-44.5 179.7-47.7Q185.3-50.8 192.6-50.8L192.6-50.8Q199.8-50.8 205.2-47.7Q210.6-44.5 213.6-38.8Q216.6-33.1 216.6-25.5L216.6-25.5L216.6-21.4L179.5-21.4Q179.7-15.6 183.6-12.1Q187.5-8.6 193.2-8.6L193.2-8.6Q198.8-8.6 201.5-11.1Q204.2-13.5 205.6-16.6L205.6-16.6L215.1-11.7Q213.7-9 211.1-6.0Q208.4-2.9 204-0.8Q199.6 1.4 192.9 1.4ZM179.6-30.1L179.6-30.1L204.9-30.1Q204.5-35 201.2-37.9Q197.8-40.8 192.5-40.8L192.5-40.8Q187-40.8 183.7-37.9Q180.4-35 179.6-30.1ZM235.9 0L224.4 0L224.4-49.4L235.7-49.4L235.7-43.7L237.4-43.7Q238.5-46.8 241.1-48.2Q243.7-49.6 247.3-49.6L247.3-49.6L253.3-49.6L253.3-39.4L247.1-39.4Q242.1-39.4 239-36.8Q235.9-34.1 235.9-28.6L235.9-28.6L235.9 0ZM288.6 0L270.4 0L254.2-49.4L266.4-49.4L278.6-8.4L280.3-8.4L292.6-49.4L304.8-49.4L288.6 0ZM331.1 1.4L331.1 1.4Q323.7 1.4 318.1-1.8Q312.4-4.9 309.3-10.7Q306.1-16.4 306.1-24.1L306.1-24.1L306.1-25.3Q306.1-33.1 309.2-38.8Q312.3-44.5 317.9-47.7Q323.5-50.8 330.8-50.8L330.8-50.8Q338-50.8 343.4-47.7Q348.8-44.5 351.8-38.8Q354.8-33.1 354.8-25.5L354.8-25.5L354.8-21.4L317.7-21.4Q317.9-15.6 321.8-12.1Q325.7-8.6 331.4-8.6L331.4-8.6Q337-8.6 339.7-11.1Q342.4-13.5 343.8-16.6L343.8-16.6L353.3-11.7Q351.9-9 349.3-6.0Q346.6-2.9 342.2-0.8Q337.8 1.4 331.1 1.4ZM317.8-30.1L317.8-30.1L343.1-30.1Q342.7-35 339.3-37.9Q336-40.8 330.7-40.8L330.7-40.8Q325.2-40.8 321.9-37.9Q318.6-35 317.8-30.1ZM374.1 0L362.6 0L362.6-49.4L373.9-49.4L373.9-43.7L375.6-43.7Q376.7-46.8 379.3-48.2Q381.9-49.6 385.5-49.6L385.5-49.6L391.5-49.6L391.5-39.4L385.3-39.4Q380.3-39.4 377.2-36.8Q374.1-34.1 374.1-28.6L374.1-28.6L374.1 0Z',
 };
 export function Wordmark({ size = 15 }: { size?: number }) {
-  const h = size * 0.73;
+  // Snap to the pixel grid: whole-pixel x-height, baseline on a pixel row, whole-pixel box.
+  // Otherwise the round tops of "erver" blur a pixel lower than the flat z at sidebar sizes.
+  const xh = Math.max(1, Math.round((size * 0.73 * 49.4) / 73));
+  const s = xh / 49.4; // px per font unit (x-height = 49.4 units)
+  const asc = Math.ceil(71 * s); // px from top of box to baseline
+  const desc = Math.ceil(1.5 * s); // room for the o/e overshoot below the baseline
+  const h = asc + desc;
+  const w = Math.ceil(397 * s);
+  // Thin strokes at sidebar size read darker than the banner's big z, so small sizes get a lighter red.
+  const z = size < 32 ? '#ff5c93' : '#ff3d7f';
   return (
-    <svg height={h} width={(h * 397) / 73} viewBox="-1 -71 397 73" role="img" aria-label="Obzerver" className="shrink-0 block">
+    <svg height={h} width={w} viewBox={`-1 ${-asc / s} ${w / s} ${h / s}`} role="img" aria-label="Obzerver" className="shrink-0 block">
       <path d={WORD.ob} fill="#f4f4f8" />
-      <path d={WORD.z} fill="#ff3d7f" />
+      <path d={WORD.z} fill={z} />
       <path d={WORD.erver} fill="#f4f4f8" />
     </svg>
   );
@@ -138,7 +148,8 @@ function SimpleLayout() {
         {/* Same proportions as the brand banner: word at 0.73× the mark, gap 0.2×. */}
         <div className="h-[56px] flex items-center gap-1.5 px-4 border-b border-line">
           <Logo size={28} />
-          <Wordmark size={20} />
+          {/* 1px top margin keeps the wordmark on whole pixels in the 55px header. */}
+          <span className="mt-px"><Wordmark size={20} /></span>
         </div>
         <ProjectSwitcher />
         <nav className="flex-1 overflow-y-auto px-2.5 py-3 flex flex-col gap-1">
@@ -171,9 +182,10 @@ function SimpleLayout() {
           {(apps.length > 1 || win.service) && (
             <select className="select h-8" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="App">
               <option value="">All apps</option>
-              {apps.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+              {apps.map((s) => <option key={s.id} value={s.id}>{s.id}{webFrameworkText(s.frameworks) ? ` · ${webFrameworkText(s.frameworks)}` : ''}</option>)}
             </select>
           )}
+          {win.service && <AppFrameworks app={win.service} web />}
           {askOpen ? (
             <select className="select h-8" value={SIMPLE_RANGES.some((r) => r.id === win.range) ? win.range : ''} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
               {!SIMPLE_RANGES.some((r) => r.id === win.range) && <option value="">{win.range === 'custom' ? 'Custom' : win.range}</option>}
@@ -218,9 +230,9 @@ function AdvancedLayout() {
       <aside className="w-[214px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14]">
         <div className="h-[52px] flex items-center gap-2 px-4 border-b border-line">
           <Logo size={28} />
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col gap-[5px]">
             <Wordmark size={18} />
-            <div className="text-[10.5px] text-mute">Express · Fastify{win.meta?.version ? ` · v${win.meta.version}` : ''}</div>
+            <div className="text-[10.5px] leading-[14px] text-mute">Express · Fastify{win.meta?.version ? ` · v${win.meta.version}` : ''}</div>
           </div>
         </div>
         <ProjectSwitcher />
@@ -276,8 +288,9 @@ function AdvancedLayout() {
             <EnvPicker />
             <select className="select" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
               <option value="">All applications</option>
-              {apps.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+              {apps.map((s) => <option key={s.id} value={s.id}>{s.id}{webFrameworkText(s.frameworks) ? ` · ${webFrameworkText(s.frameworks)}` : ''}</option>)}
             </select>
+            {win.service && <AppFrameworks app={win.service} />}
             <div className="flex-1" />
             {askOpen ? (
               // Narrow bar while the assistant is open: the same ranges as a compact list.
