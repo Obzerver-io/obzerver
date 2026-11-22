@@ -25,6 +25,8 @@ export interface Meta {
   defaultMode?: "simple" | "advanced";
   /** The usage plan and where this month stands (0.12+). */
   usage?: UsageSummary;
+  /** Why Ask Obzeri can't take questions now (budget used), or null (0.13+). */
+  aiBlocked?: string | null;
 }
 
 export type UsageState = 'unlimited' | 'ok' | 'paced' | 'reduced' | 'refused' | 'overage' | 'paused';
@@ -56,6 +58,8 @@ interface Ctx {
   setLive(v: boolean): void;
   setCustom(from: number, to: number): void;
   refresh(): void;
+  /** Re-read /api/meta only (plan state, budgets), without reloading the page's data. */
+  reloadMeta(): void;
   /** query string for the current window (from/to/service) */
   q: (extra?: Record<string, unknown>) => string;
   meta: Meta | null;
@@ -105,6 +109,7 @@ export function WindowProvider({ children }: { children: ReactNode }) {
     setLive,
     setCustom: (f, t) => update({ from: String(Math.round(f)), to: String(Math.round(t)) }),
     refresh: () => setTick((x) => x + 1),
+    reloadMeta: () => { api<Meta>('/api/meta').then(setMeta).catch(() => {}); },
     q: (extra = {}) => {
       const p = new URLSearchParams({ from: String(from), to: String(to) });
       if (service) p.set('service', service);

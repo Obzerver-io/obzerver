@@ -1,7 +1,7 @@
 {
   "name": "obzerver",
   "private": true,
-  "version": "0.12.0",
+  "version": "0.13.0",
   "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
   "repository": {
@@ -23,7 +23,7 @@
     "build": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && npm run build -w @obzerver/dashboard",
     "prepare": "node -e \"require('fs').existsSync('packages/sdk/src') && require('child_process').execSync('npm run build -w @obzerver/node', { stdio: 'inherit' })\"",
     "typecheck": "tsc -b packages/server && tsc -p packages/dashboard --noEmit && tsc -p tsconfig.json",
-    "test": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/sdk/test/jobs.test.mts packages/sdk/test/release.test.mts packages/sdk/test/autoinstrument.test.mts packages/sdk/test/runtime.test.mts packages/sdk/test/secrets.test.mts packages/sdk/test/transport.test.mts packages/server/test/server.test.ts packages/server/test/trackers.test.ts packages/server/test/projects.test.ts packages/server/test/ai.test.ts packages/server/test/history.test.ts packages/server/test/runtime.test.ts packages/server/test/secrets.test.ts packages/server/test/simple.test.ts packages/server/test/security.test.ts packages/server/test/environments.test.ts packages/server/test/usage.test.ts",
+    "test": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/sdk/test/jobs.test.mts packages/sdk/test/release.test.mts packages/sdk/test/autoinstrument.test.mts packages/sdk/test/runtime.test.mts packages/sdk/test/secrets.test.mts packages/sdk/test/transport.test.mts packages/server/test/server.test.ts packages/server/test/trackers.test.ts packages/server/test/projects.test.ts packages/server/test/ai.test.ts packages/server/test/history.test.ts packages/server/test/runtime.test.ts packages/server/test/secrets.test.ts packages/server/test/simple.test.ts packages/server/test/security.test.ts packages/server/test/environments.test.ts packages/server/test/usage.test.ts packages/server/test/aiusage.test.ts",
     "start": "node packages/server/dist/cli.js",
     "seed": "node packages/server/dist/cli.js seed",
     "demo": "node scripts/demo.ts",

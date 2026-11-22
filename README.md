@@ -26,7 +26,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | ![Releases with runtime comparison](docs/screenshots/releases.png) | ![Profiler](docs/screenshots/profiler.png) |
 | ![Service map](docs/screenshots/service-map.png) | ![SLO with error budget burn-down](docs/screenshots/slo.png) |
 | ![Integrations](docs/screenshots/integrations.png) | ![Public status page](docs/screenshots/status-page.png) |
-| ![Usage in Observability Events](docs/screenshots/usage.png) | |
+| ![Usage in Observability Events](docs/screenshots/usage.png) | ![Ask Obzeri tokens and budgets](docs/screenshots/usage-ask-obzeri.png) |
 
 *Screenshots are regenerated from the seeded demo for every release: `npm run build && npm run screenshots` (needs Playwright with Chromium).*
 
@@ -131,12 +131,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.12.0`), the minor line (`0.12`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.13.0`), the minor line (`0.13`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.12
+  ghcr.io/kfiross/obzerver:0.13
 ```
 
 Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
@@ -149,7 +149,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.12.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.13.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -356,9 +356,20 @@ One model serves every project; each question only sees the project it was asked
 - **Confidence** (high / medium / low, with a reason) is lowered when anything was dropped. An answer that read no telemetry is always *low*.
 - Whatever was removed is listed under the answer ("Checked by Obzerver: …").
 
+**Cost control.** Ask Obzeri runs on your model key, and every step sends the instructions, the tool list and everything read so far again, so a long investigation costs far more than a short one. Set the limits in **Usage → Ask Obzeri**:
+
+- **Tokens** are counted from what the provider reports on every call (estimated at about four characters a token when a local model reports none), and shown on each answer, with the dollar cost once you enter the model's prices per million input and output tokens.
+- **Tokens per question** (default 150k): past it, the model has to answer with what it has read, and the answer says it stopped early.
+- **Daily and monthly budgets**, in tokens or dollars. When one is used up, new questions are refused (`402`) until 00:00 UTC or the 1st, the panel says so, and the rest of the dashboard keeps working.
+- **Questions per hour per signed-in browser** (default 30, `0` for none), so a loop or a bug can't drain the budget (`429` with `Retry-After`).
+- **Earlier messages** sent with each question (default 6, each cut to 1,500 characters).
+- Up to five **thresholds** of the monthly budget, each emailed once a month.
+
+Questions from MCP clients cost nothing here: they bring their own model and only run the tools. `GET`/`PUT /api/ai/usage` reads and sets all of it.
+
 **Privacy.** Your question and what the tools return (route names, error messages, SQL with values stripped) go to the model provider you chose. Point it at a local model if nothing may leave your network. Nothing is sent until a model is configured.
 
-**API.** `POST /api/ai/ask` with `{ "question": "…", "history": [] }` streams Server-Sent Events: `step`, `step_done`, `note`, `answer`, `error`, `done`.
+**API.** `POST /api/ai/ask` with `{ "question": "…", "history": [] }` streams Server-Sent Events: `step`, `step_done`, `note`, `answer`, `usage` (tokens, steps, cost), `error`, `done`.
 
 ### Usage and plans
 
@@ -423,7 +434,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.12.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.13.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

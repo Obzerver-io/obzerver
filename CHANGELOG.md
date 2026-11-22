@@ -2,6 +2,20 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.13.0
+
+### Added
+- **Cost control for Ask Obzeri** (Usage → Ask Obzeri). The assistant runs on your own model key, so:
+  - **Tokens are counted** from what Anthropic or the OpenAI-compatible endpoint reports on every call (estimated when a local model reports none), per day, project and model. Each answer shows its tokens, and its cost once you enter the model's prices per million tokens.
+  - **Tokens per question** (default 150k): past it, the model is asked to answer with what it has, and the answer says it stopped early.
+  - **Daily and monthly budgets**, in tokens or dollars. When one is used up, new questions get a `402` until 00:00 UTC or the 1st; the panel shows why, and the rest of the dashboard keeps working.
+  - **Questions per hour per signed-in browser** (default 30), `429` with `Retry-After` past it.
+  - Up to five **thresholds** of the monthly budget, each emailed once a month.
+- `usage` event in the `/api/ai/ask` stream; `GET`/`PUT /api/ai/usage`; `aiBlocked` in `/api/meta`; `get_usage` also reports the assistant's tokens.
+
+### Changed
+- Fewer earlier messages go back to the model with each question (default 6 instead of 8, each cut to 1,500 characters), since they are re-sent on every step.
+
 ## v0.12.0
 
 ### Added

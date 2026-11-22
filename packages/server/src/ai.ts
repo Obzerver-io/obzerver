@@ -10,6 +10,7 @@
 import { getSetting, setSetting, type Db } from './db.js';
 import { MCP_TOOLS, runTool, type McpOptions, type Tool } from './mcp.js';
 import * as Q from './queries.js';
+import { estimateTokens, HISTORY_CHARS, type Tokens } from './aiusage.js';
 
 export type AiProvider = 'anthropic' | 'openai';
 export interface AiConfig { provider: AiProvider; apiKey: string; model: string; baseUrl: string | null; source: 'env' | 'settings' }
@@ -78,7 +79,13 @@ type Part =
   | { type: 'tool_result'; id: string; content: string; isError: boolean };
 interface Msg { role: 'user' | 'assistant'; content: Part[] }
 interface ToolDef { name: string; description: string; inputSchema: Record<string, unknown> }
-interface ModelTurn { parts: Part[]; stop: 'tool' | 'end' }
+interface ModelTurn { parts: Part[]; stop: 'tool' | 'end'; tokens: Tokens }
+
+/** What the provider reports, or an estimate when it reports nothing (some local models). */
+function tokensOf(reported: { input?: number; output?: number } | null, body: unknown, parts: Part[]): Tokens {
+  if (reported && (reported.input || reported.output)) return { input: reported.input || 0, output: reported.output || 0 };
+  return { input: estimateTokens(JSON.stringify(body)), output: estimateTokens(JSON.stringify(parts)) };
+}
 
 async function post(url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal): Promise<any> {
   let res: Response;
@@ -108,14 +115,15 @@ async function callAnthropic(cfg: AiConfig, system: string, msgs: Msg[], tools: 
       : p.type === 'tool_call' ? { type: 'tool_use', id: p.id, name: p.name, input: p.input }
       : { type: 'tool_result', tool_use_id: p.id, content: p.content, is_error: p.isError }),
   }));
+  const body = { model: cfg.model, max_tokens: 4096, system, messages, tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) };
   const r = await post(`${cfg.baseUrl || 'https://api.anthropic.com'}/v1/messages`,
-    { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01' },
-    { model: cfg.model, max_tokens: 4096, system, messages, tools: tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })) },
-    signal);
+    { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01' }, body, signal);
   const parts: Part[] = (r.content || []).map((b: any) => b.type === 'tool_use'
     ? { type: 'tool_call', id: b.id, name: b.name, input: b.input || {} }
     : { type: 'text', text: b.text || '' });
-  return { parts, stop: r.stop_reason === 'tool_use' ? 'tool' : 'end' };
+  const u = r.usage;
+  const tokens = tokensOf(u ? { input: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0), output: u.output_tokens || 0 } : null, body, parts);
+  return { parts, stop: r.stop_reason === 'tool_use' ? 'tool' : 'end', tokens };
 }
 
 async function callOpenAi(cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal): Promise<ModelTurn> {
@@ -132,10 +140,9 @@ async function callOpenAi(cfg: AiConfig, system: string, msgs: Msg[], tools: Too
       }
     }
   }
+  const body = { model: cfg.model, messages, tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })), tool_choice: 'auto' };
   const r = await post(`${cfg.baseUrl || 'https://api.openai.com/v1'}/chat/completions`,
-    cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {},
-    { model: cfg.model, messages, tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } })), tool_choice: 'auto' },
-    signal);
+    cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}, body, signal);
   const msg = r.choices?.[0]?.message || {};
   const parts: Part[] = [];
   if (msg.content) parts.push({ type: 'text', text: msg.content });
@@ -144,7 +151,8 @@ async function callOpenAi(cfg: AiConfig, system: string, msgs: Msg[], tools: Too
     try { input = JSON.parse(c.function?.arguments || '{}'); } catch { /* model sent bad JSON: run with no args */ }
     parts.push({ type: 'tool_call', id: c.id, name: c.function?.name, input });
   }
-  return { parts, stop: parts.some((p) => p.type === 'tool_call') ? 'tool' : 'end' };
+  const u = r.usage;
+  return { parts, stop: parts.some((p) => p.type === 'tool_call') ? 'tool' : 'end', tokens: tokensOf(u ? { input: u.prompt_tokens, output: u.completion_tokens } : null, body, parts) };
 }
 
 const callModel = (cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal) =>
@@ -279,6 +287,8 @@ export type AiEvent =
   | { type: 'step_done'; id: string; ok: boolean; summary: string; ms: number }
   | { type: 'note'; text: string }
   | { type: 'answer'; answer: Answer }
+  /** Tokens this question used (cost is added by the server when prices are set). */
+  | { type: 'usage'; tokens: Tokens; steps: number; capped: boolean; cost?: number | null }
   | { type: 'error'; message: string };
 
 export interface ChatTurn { role: 'user' | 'assistant'; text: string }
@@ -315,16 +325,21 @@ const summarize = (out: unknown): string => {
 };
 
 /** Run one question to a verified answer, emitting progress. Tools run against `db` (the current project). */
-export async function ask(db: Db, cfg: AiConfig, opts: { project: string; question: string; history?: ChatTurn[]; plain?: boolean; emit: (e: AiEvent) => void; signal?: AbortSignal; now?: number; tools?: McpOptions }): Promise<Answer | null> {
+export async function ask(db: Db, cfg: AiConfig, opts: { project: string; question: string; history?: ChatTurn[]; plain?: boolean; emit: (e: AiEvent) => void; signal?: AbortSignal; now?: number; tools?: McpOptions;
+  /** Cost control: tokens per question, earlier turns to send, a count per model call, and the daily/monthly budget. */
+  limits?: { perQuestion: number; historyTurns: number }; onTokens?: (t: Tokens, first: boolean) => void; overBudget?: () => boolean }): Promise<Answer | null> {
   const now = opts.now ?? Date.now();
   const tools: ToolDef[] = [...MCP_TOOLS.map((t: Tool) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })), ANSWER_TOOL];
   const msgs: Msg[] = [];
-  for (const h of (opts.history || []).slice(-8)) {
+  // Earlier turns are sent again with every step, so only the last few go, each cut short.
+  const historyTurns = opts.limits?.historyTurns ?? 8;
+  for (const h of historyTurns > 0 ? (opts.history || []).slice(-historyTurns) : []) {
     if (!h.text?.trim()) continue;
     const role = h.role === 'assistant' ? 'assistant' : 'user';
+    const text = h.text.length > HISTORY_CHARS ? `${h.text.slice(0, HISTORY_CHARS)}…` : h.text;
     // Keep strict user/assistant alternation for the providers.
-    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content.push({ type: 'text', text: h.text });
-    else msgs.push({ role, content: [{ type: 'text', text: h.text }] });
+    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content.push({ type: 'text', text });
+    else msgs.push({ role, content: [{ type: 'text', text }] });
   }
   if (msgs.length && msgs[0].role === 'assistant') msgs.shift();
   if (msgs.length && msgs[msgs.length - 1].role === 'user') msgs.pop();
@@ -335,17 +350,35 @@ export async function ask(db: Db, cfg: AiConfig, opts: { project: string; questi
   let corpus = '';
   let nudged = false;
   const system = systemPrompt(db, opts.project, now, !!opts.plain);
+  const used: Tokens = { input: 0, output: 0 };
+  let steps = 0;
+  let capped = false;
+  const done = (answer: Answer): Answer => {
+    if (capped) answer.checks = [...(answer.checks || []), `Answered early: this question reached its ${opts.limits ? `${Math.round(opts.limits.perQuestion / 1000)}k-token` : 'token'} limit or the assistant's budget.`];
+    opts.emit({ type: 'answer', answer });
+    opts.emit({ type: 'usage', tokens: { ...used }, steps, capped });
+    return answer;
+  };
 
   for (let step = 0; step < MAX_STEPS; step++) {
     if (opts.signal?.aborted) return null;
-    const turn = await callModel(cfg, system, msgs, step === MAX_STEPS - 1 ? [ANSWER_TOOL] : tools, opts.signal);
+    // Out of steps, past the per-question cap or over budget: the model may only answer, with what it has read.
+    const mustAnswer = step === MAX_STEPS - 1 || (step > 0 && ((opts.limits && used.input + used.output >= opts.limits.perQuestion) || !!opts.overBudget?.()));
+    if (mustAnswer && step < MAX_STEPS - 1 && !capped) {
+      capped = true;
+      const last = msgs[msgs.length - 1];
+      if (last?.role === 'user') last.content.push({ type: 'text', text: 'This question has reached its token limit. Call `answer` now with what you have found, and say what you could not check.' });
+    }
+    const turn = await callModel(cfg, system, msgs, mustAnswer ? [ANSWER_TOOL] : tools, opts.signal);
+    used.input += turn.tokens.input;
+    used.output += turn.tokens.output;
+    steps++;
+    opts.onTokens?.(turn.tokens, step === 0);
     msgs.push({ role: 'assistant', content: turn.parts });
     const calls = turn.parts.filter((p) => p.type === 'tool_call') as Array<Extract<Part, { type: 'tool_call' }>>;
     const final = calls.find((c) => c.name === 'answer');
     if (final) {
-      const answer = verifyAnswer(final.input as Record<string, any>, { called, corpus, windows, now, model: cfg.model });
-      opts.emit({ type: 'answer', answer });
-      return answer;
+      return done(verifyAnswer(final.input as Record<string, any>, { called, corpus, windows, now, model: cfg.model }));
     }
     if (!calls.length) {
       // The model answered in prose. Ask once for the structured answer; otherwise wrap the prose.
@@ -355,9 +388,7 @@ export async function ask(db: Db, cfg: AiConfig, opts: { project: string; questi
         msgs.push({ role: 'user', content: [{ type: 'text', text: 'Now call the `answer` tool with your findings (summary, evidence, links, confidence).' }] });
         continue;
       }
-      const answer = verifyAnswer({ summary: text, evidence: [], links: [], confidence: 'low', confidenceReason: 'The model did not return a structured answer.' }, { called, corpus, windows, now, model: cfg.model });
-      opts.emit({ type: 'answer', answer });
-      return answer;
+      return done(verifyAnswer({ summary: text, evidence: [], links: [], confidence: 'low', confidenceReason: 'The model did not return a structured answer.' }, { called, corpus, windows, now, model: cfg.model }));
     }
     for (const t of turn.parts) if (t.type === 'text' && t.text.trim()) opts.emit({ type: 'note', text: t.text.trim() });
     const results: Part[] = [];
@@ -389,5 +420,6 @@ export async function ask(db: Db, cfg: AiConfig, opts: { project: string; questi
     msgs.push({ role: 'user', content: results });
   }
   opts.emit({ type: 'error', message: 'The assistant used all its steps without answering. Try a narrower question.' });
+  opts.emit({ type: 'usage', tokens: { ...used }, steps, capped });
   return null;
 }

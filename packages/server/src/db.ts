@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS services (
 -- Which environments each app reports from (production, staging…), for the dashboard's environment picker.
 CREATE TABLE IF NOT EXISTS service_envs (service TEXT NOT NULL, env TEXT NOT NULL, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY(service, env));
 
+-- Ask Obzeri tokens per UTC day, project and model (kept in the server's main database).
+CREATE TABLE IF NOT EXISTS ai_usage_daily (
+  day TEXT NOT NULL, project TEXT NOT NULL, model TEXT NOT NULL,
+  questions INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(day, project, model)
+);
+
 -- Observability Events per UTC day, app and environment ('' = none). billed counts toward the plan's allowance.
 CREATE TABLE IF NOT EXISTS usage_daily (
   day TEXT NOT NULL, service TEXT NOT NULL, env TEXT NOT NULL DEFAULT '',

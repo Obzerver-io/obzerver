@@ -5,7 +5,8 @@ import {
   Activity, Bug, GitBranch, Rocket, ListTodo, Link2,
 } from 'lucide-react';
 import { useApi, currentProject } from '../lib/api';
-import { useLinkQS } from '../lib/ctx';
+import { useLinkQS, useWin } from '../lib/ctx';
+import { events as fmtTokens } from './Plan';
 import { Markdown } from '../lib/markdown';
 
 // ---------------------------------------------------------------- types (mirror the server's ai.ts)
@@ -30,6 +31,8 @@ interface Turn {
   notes: string[];
   answer?: Answer;
   error?: string;
+  /** Tokens (and dollars, when prices are set) this question used. */
+  usage?: { tokens: { input: number; output: number }; steps: number; capped: boolean; cost: number | null };
   running?: boolean;
   started: number;
   ended?: number;
@@ -82,6 +85,7 @@ const save = (turns: Turn[]) => { try { sessionStorage.setItem(storeKey(), JSON.
 export function AskPanel({ open, onClose, pending, onPending, simple }: { open: boolean; onClose: () => void; pending?: string | null; onPending?: () => void; simple?: boolean }) {
   const cfg = useApi<{ configured: boolean; provider?: string; model?: string }>(open ? '/api/settings/ai' : null, [open]);
   const [turns, setTurns] = useState<Turn[]>(load);
+  const win = useWin();
   const [q, setQ] = useState('');
   const abort = useRef<AbortController | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -138,6 +142,7 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
           else if (e.type === 'note') patchLast((t) => ({ ...t, notes: [...t.notes, e.text] }));
           else if (e.type === 'answer') patchLast((t) => ({ ...t, answer: e.answer }));
           else if (e.type === 'error') patchLast((t) => ({ ...t, error: e.message }));
+          else if (e.type === 'usage') patchLast((t) => ({ ...t, usage: { tokens: e.tokens, steps: e.steps, capped: e.capped, cost: e.cost ?? null } }));
         }
       }
     } catch (e) {
@@ -146,11 +151,14 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
     } finally {
       patchLast((t) => ({ ...t, running: false, ended: Date.now() }));
       abort.current = null;
+      // A budget may have just run out: the panel shows it before the next question.
+      win.reloadMeta();
     }
   }
 
   if (!open) return null;
   const configured = cfg.data?.configured;
+  const blocked = win.meta?.aiBlocked ?? null;
   return (
     <aside className="fixed top-0 right-0 bottom-0 w-[480px] max-w-[100vw] z-40 flex flex-col bg-[#0f0f15] border-l border-line2 shadow-2xl" aria-label="Ask Obzeri">
       <div className="h-[52px] shrink-0 flex items-center gap-2 px-4 border-b border-line">
@@ -186,9 +194,10 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
 
       {configured && (
         <div className="shrink-0 border-t border-line p-3">
+          {blocked && <div className="mb-2 rounded-lg border border-[#5a4320] bg-[#1d1810] px-3 py-2 text-[12px] text-[#f5c04e]">{blocked}</div>}
           <form className="relative" onSubmit={(e) => { e.preventDefault(); askQuestion(q); }}>
             <textarea ref={input} dir="auto" rows={Math.min(6, Math.max(2, q.split('\n').length))} className="input w-full resize-none !h-auto py-2 pe-11 leading-snug"
-              placeholder="Ask about errors, latency, releases, jobs…" value={q} onChange={(e) => setQ(e.target.value)}
+              placeholder={blocked ? 'Paused: budget used' : 'Ask about errors, latency, releases, jobs…'} disabled={!!blocked} value={q} onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); askQuestion(q); } }} />
             {running
               ? <button type="button" className="absolute right-2 bottom-2 btn h-7 w-7 !p-0 justify-center" title="Stop" onClick={() => abort.current?.abort()}><Square size={12} fill="currentColor" /></button>
@@ -227,7 +236,7 @@ function TurnView({ turn, onAsk, last }: { turn: Turn; onAsk: (q: string) => voi
           <button className="w-full flex items-center gap-2 px-3 py-2 text-[12px] text-ink2 hover:text-ink" onClick={() => setShowSteps((s) => !s)}>
             {turn.running && !turn.answer ? <span className="w-3 h-3 rounded-full border-2 border-brand border-t-transparent animate-spin" /> : <Check size={13} className="text-[#5fd38a]" />}
             <span className="flex-1 text-left">
-              {turn.running && !turn.answer ? (turn.steps.length ? (TOOL_LABEL[turn.steps.at(-1)!.tool] || turn.steps.at(-1)!.tool) + '…' : 'Thinking…') : `Read ${turn.steps.length} source${turn.steps.length === 1 ? '' : 's'} · ${secs.toFixed(1)}s`}
+              {turn.running && !turn.answer ? (turn.steps.length ? (TOOL_LABEL[turn.steps.at(-1)!.tool] || turn.steps.at(-1)!.tool) + '…' : 'Thinking…') : `Read ${turn.steps.length} source${turn.steps.length === 1 ? '' : 's'} · ${secs.toFixed(1)}s${turn.usage ? ` · ${usageText(turn.usage)}` : ''}`}
             </span>
             <ChevronRight size={13} className={`transition-transform ${expanded ? 'rotate-90' : ''}`} />
           </button>
@@ -253,6 +262,13 @@ function TurnView({ turn, onAsk, last }: { turn: Turn; onAsk: (q: string) => voi
       {turn.error && !turn.answer && <div className="rounded-lg border border-[#5a2a2a] bg-[#1d1214] px-3 py-2 text-[12.5px] text-[#ff9c9c]" dir="auto">{turn.error}</div>}
     </div>
   );
+}
+
+/** "14.2k tokens · $0.06", the cost of one question. */
+function usageText(u: NonNullable<Turn['usage']>): string {
+  const t = fmtTokens(u.tokens.input + u.tokens.output);
+  const cost = u.cost == null ? '' : ` · $${u.cost < 0.01 ? u.cost.toFixed(4) : u.cost.toFixed(2)}`;
+  return `${t} tokens${cost}${u.capped ? ' · stopped at the limit' : ''}`;
 }
 
 const CONF: Record<Answer['confidence'], { label: string; color: string }> = {

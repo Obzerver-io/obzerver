@@ -48,7 +48,8 @@ function fakeModel(): Promise<string> {
     req.on('data', (c) => { raw += c; }).on('end', () => {
       const body = JSON.parse(raw) as Json;
       const results = (body.messages as Json[]).filter((m) => m.role === 'user' && Array.isArray(m.content)).flatMap((m) => m.content).filter((c: Json) => c.type === 'tool_result');
-      const send = (j: Json) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(j)); };
+      // Token counts like a real provider's, so the panel and Usage show what a question costs.
+      const send = (j: Json) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ usage: { input_tokens: Math.round(6200 + raw.length / 4), output_tokens: 420 }, ...j })); };
       if (!body.tools?.length) return send({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'OK' }] });
       const tool = (id: string, name: string, input: Json, text?: string) => send({ stop_reason: 'tool_use', content: [...(text ? [{ type: 'text', text }] : []), { type: 'tool_use', id, name, input }] });
       if (results.length === 0) return tool('t1', 'list_operations', { minutes: 1440, sort: 'totalTime', limit: 5 }, 'Looking at which routes spend the most time today.');
@@ -100,6 +101,8 @@ async function main() {
   const secret = db.prepare("SELECT fingerprint FROM secret_groups WHERE status = 'open' ORDER BY last_seen DESC LIMIT 1").get() as Json | undefined;
   db.close();
 
+  // Ask Obzeri's cost controls: prices for the model, and a monthly budget in dollars.
+  await fetch(`${BASE}/api/ai/usage`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prices: { input: 3, output: 15 }, budgetUnit: 'usd', monthly: 20, daily: 2, thresholds: [50, 80, 100] }) });
   await fetch(`${BASE}/api/settings/ai`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'anthropic', apiKey: 'sk-ant-screenshots-000000000000', baseUrl: await fakeModel() }) });
 
   const browser = await pw.chromium.launch();
@@ -155,6 +158,10 @@ async function main() {
   // Usage on the Free plan, where the demo month sits at about three quarters of the allowance.
   await fetch(`${BASE}/api/usage`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plan: 'free', thresholds: [50, 80, 100] }) });
   await shot('usage', '/usage?mode=advanced');
+  await shot('usage-ask-obzeri', '/usage?mode=advanced', async () => {
+    await page.locator('text=Tokens on your own model key').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'center' }));
+    await wait(300);
+  });
 
   await browser.close();
   stop();

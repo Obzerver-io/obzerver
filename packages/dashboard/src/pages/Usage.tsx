@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Gauge, Check, Lock, Pause, Play, Bell, ShieldCheck, Info } from 'lucide-react';
+import { Gauge, Check, Lock, Pause, Play, Bell, ShieldCheck, Info, Sparkles } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine } from 'recharts';
 import { api, useApi } from '../lib/api';
 import { useWin } from '../lib/ctx';
@@ -118,6 +118,8 @@ export default function UsagePage() {
       </div>
 
       <ByProject report={u} />
+
+      <AskObzeriUsage />
 
       <Card title="What counts" right={<Info size={14} className="text-mute" />}>
         <div className="text-[12.8px] text-ink2 leading-relaxed flex flex-col gap-2 max-w-[860px]">
@@ -287,6 +289,157 @@ function ByProject({ report }: { report: UsageReport }) {
   return (
     <Card title="By project and app" sub="This month" pad={false}>
       <DataTable rows={rows} cols={cols} initialSort="billed" rowKey={(r) => r.key} empty={<div className="px-3.5 py-4 text-mute text-[12.5px]">No events yet this month.</div>} />
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------- Ask Obzeri: tokens on your own model key
+
+interface AiLimits {
+  perQuestion: number; perHour: number; daily: number | null; monthly: number | null; budgetUnit: 'tokens' | 'usd';
+  prices: { input: number | null; output: number | null }; thresholds: number[]; notify: string; historyTurns: number;
+}
+interface AiSum { input: number; output: number; questions: number; tokens: number; cost: number | null }
+interface AiReport {
+  limits: AiLimits; month: AiSum; today: AiSum; perQuestion: number | null;
+  spent: { month: number; today: number }; pct: { month: number | null; today: number | null };
+  blocked: { kind: string; error: string } | null; notified: number[];
+  byModel: (AiSum & { name: string })[]; byProject: (AiSum & { name: string })[]; resetsAt: number;
+}
+const dollars = (n: number | null | undefined) => (n == null ? null : `$${n < 1 ? n.toFixed(n < 0.01 ? 4 : 2) : n.toFixed(2)}`);
+const str = (n: number | null | undefined) => (n == null ? '' : String(n));
+
+function AskObzeriUsage() {
+  const win = useWin();
+  const { data, error, reload } = useApi<AiReport>('/api/ai/usage', [win.tick]);
+  const [f, setF] = useState<Record<string, string>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (!data) return;
+    const l = data.limits;
+    setF({
+      perQuestion: str(l.perQuestion), perHour: str(l.perHour), historyTurns: str(l.historyTurns), budgetUnit: l.budgetUnit,
+      daily: str(l.daily), monthly: str(l.monthly), priceIn: str(l.prices.input), priceOut: str(l.prices.output),
+      thresholds: l.thresholds.join(', '), notify: l.notify,
+    });
+  }, [data]);
+  if (error) return <ErrorBox error={error} />;
+  if (!data) return null;
+  const d = data;
+  const l = d.limits;
+  const set = (k: string) => (e: { target: { value: string } }) => { setSaved(false); setF({ ...f, [k]: e.target.value }); };
+  const save = async () => {
+    setErr(null);
+    try {
+      await api('/api/ai/usage', { method: 'PUT', json: {
+        perQuestion: f.perQuestion, perHour: f.perHour || 0, historyTurns: f.historyTurns, budgetUnit: f.budgetUnit,
+        daily: f.daily.trim() || null, monthly: f.monthly.trim() || null,
+        prices: { input: f.priceIn.trim() || null, output: f.priceOut.trim() || null },
+        thresholds: f.thresholds.split(/[\s,%]+/).filter(Boolean).map(Number), notify: f.notify,
+      } });
+      await reload(); win.reloadMeta(); setSaved(true);
+    } catch (e) { setErr((e as Error).message); }
+  };
+  const usd = l.budgetUnit === 'usd';
+  const amount = (n: number) => (usd ? dollars(n) : `${events(n)} tokens`);
+  const stat = (label: string, s: AiSum) => (
+    <div className="rounded-lg bg-[#14141b] border border-line px-3 py-2">
+      <div className="text-[11px] text-mute">{label}</div>
+      <div className="text-[15px] font-semibold tabular-nums">{events(s.tokens)} <span className="text-[11.5px] font-normal text-ink2">tokens</span></div>
+      <div className="text-[11.5px] text-ink2 tabular-nums">{s.questions} question{s.questions === 1 ? '' : 's'}{s.cost != null ? ` · ${dollars(s.cost)}` : ''}</div>
+    </div>
+  );
+  return (
+    <Card title={<span className="inline-flex items-center gap-1.5"><Sparkles size={14} className="text-brand" />Ask Obzeri</span>}
+      sub="Tokens on your own model key. Questions over MCP use the client's model and cost nothing here."
+      right={d.blocked ? <StateTag kind="serious">Paused</StateTag> : null}>
+      <div className="flex flex-col gap-4">
+        {d.blocked && <div className="text-[12.5px] rounded-lg px-3 py-2 bg-[rgba(250,178,25,.08)] border border-[rgba(250,178,25,.25)]">{d.blocked.error}</div>}
+        <div className="grid grid-cols-1 @lg:grid-cols-3 gap-2">
+          {stat('This month', d.month)}
+          {stat('Today', d.today)}
+          <div className="rounded-lg bg-[#14141b] border border-line px-3 py-2">
+            <div className="text-[11px] text-mute">Per question, on average</div>
+            <div className="text-[15px] font-semibold tabular-nums">{d.perQuestion == null ? '—' : <>{events(d.perQuestion)} <span className="text-[11.5px] font-normal text-ink2">tokens</span></>}</div>
+            <div className="text-[11.5px] text-ink2">Capped at {events(l.perQuestion)}</div>
+          </div>
+        </div>
+        {(l.monthly != null || l.daily != null) && (
+          <div className="grid grid-cols-1 @3xl:grid-cols-2 gap-4">
+            {l.monthly != null && (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex justify-between text-[12.5px]"><span>Monthly budget</span><span className="text-ink2 tabular-nums">{amount(d.spent.month)} of {amount(l.monthly)}</span></div>
+                <UsageBar used={d.spent.month} included={l.monthly} thresholds={l.thresholds} height={8} />
+              </div>
+            )}
+            {l.daily != null && (
+              <div className="flex flex-col gap-1.5">
+                <div className="flex justify-between text-[12.5px]"><span>Daily budget</span><span className="text-ink2 tabular-nums">{amount(d.spent.today)} of {amount(l.daily)}</span></div>
+                <UsageBar used={d.spent.today} included={l.daily} height={8} />
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-x-4 gap-y-3 text-[12.8px]">
+          <Field label="Tokens per question" hint="Past this, Obzeri answers with what it has.">
+            <input className="input h-8 w-full" inputMode="numeric" value={f.perQuestion ?? ''} onChange={set('perQuestion')} />
+          </Field>
+          <Field label="Questions per hour, per browser" hint="0 turns the limit off.">
+            <input className="input h-8 w-full" inputMode="numeric" value={f.perHour ?? ''} onChange={set('perHour')} />
+          </Field>
+          <Field label="Earlier messages sent with a question" hint="Each one is sent again on every step.">
+            <input className="input h-8 w-full" inputMode="numeric" value={f.historyTurns ?? ''} onChange={set('historyTurns')} />
+          </Field>
+          <Field label="Budgets in">
+            <select className="input h-8 w-full" value={f.budgetUnit ?? 'tokens'} onChange={set('budgetUnit')}>
+              <option value="tokens">Tokens</option>
+              <option value="usd">Dollars (needs prices)</option>
+            </select>
+          </Field>
+          <Field label={`Daily budget${f.budgetUnit === 'usd' ? ' ($)' : ''}`} hint="Empty: none. Resets 00:00 UTC.">
+            <input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.daily ?? ''} onChange={set('daily')} />
+          </Field>
+          <Field label={`Monthly budget${f.budgetUnit === 'usd' ? ' ($)' : ''}`} hint="Empty: none. Resets on the 1st.">
+            <input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.monthly ?? ''} onChange={set('monthly')} />
+          </Field>
+          <Field label="Price per million input tokens ($)" hint="From your provider's price list for this model.">
+            <input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceIn ?? ''} onChange={set('priceIn')} />
+          </Field>
+          <Field label="Price per million output tokens ($)">
+            <input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceOut ?? ''} onChange={set('priceOut')} />
+          </Field>
+          <div />
+          <Field label="Notify at, % of the monthly budget (up to five)">
+            <input className="input h-8 w-full" placeholder="50, 80, 100" value={f.thresholds ?? ''} onChange={set('thresholds')} />
+          </Field>
+          <Field label="Email to" hint="Needs email set up in Integrations → Email.">
+            <input className="input h-8 w-full" placeholder="you@example.com" value={f.notify ?? ''} onChange={set('notify')} />
+          </Field>
+          <div className="flex items-end gap-2">
+            <button className="btn btn-primary h-8" onClick={save}>Save limits</button>
+            {saved && <span className="text-[12px]" style={{ color: '#3ccf7a' }}>Saved</span>}
+          </div>
+        </div>
+        {err && <div className="text-[12.5px]" style={{ color: '#f2a0a0' }}>{err}</div>}
+
+        {(d.byModel.length > 0 || d.byProject.length > 1) && (
+          <div className="grid grid-cols-1 @3xl:grid-cols-2 gap-4 text-[12.5px]">
+            {[['By model', d.byModel], ['By project', d.byProject]].filter(([, rows]) => (rows as unknown[]).length > 0).map(([title, rows]) => (
+              <div key={title as string}>
+                <div className="text-[11.5px] text-mute mb-1">{title as string}</div>
+                {(rows as (AiSum & { name: string })[]).map((r) => (
+                  <div key={r.name} className="flex justify-between py-1 border-b border-line last:border-0">
+                    <span className="mono text-[12px]">{r.name}</span>
+                    <span className="text-ink2 tabular-nums">{events(r.tokens)} tokens · {r.questions} q{r.cost != null ? ` · ${dollars(r.cost)}` : ''}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </Card>
   );
 }

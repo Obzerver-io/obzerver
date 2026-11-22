@@ -1,6 +1,6 @@
-# On a version tag (v0.12.0, …): test, build the server image for amd64 + arm64,
+# On a version tag (v0.13.0, …): test, build the server image for amd64 + arm64,
 # smoke-test it, then push it to GitHub Container Registry as
-#   ghcr.io/kfiross/obzerver:0.12.0, :0.12 and :latest
+#   ghcr.io/kfiross/obzerver:0.13.0, :0.13 and :latest
 #
 # Docker Hub too (optional): set the repository variable DOCKERHUB_IMAGE (e.g. obzerver/obzerver)
 # and the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (an access token with Read & Write).

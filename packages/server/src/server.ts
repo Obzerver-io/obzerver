@@ -28,6 +28,7 @@ import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule, simpleRelea
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
+import { AiMeter, type AiLimits } from './aiusage.js';
 import { UsageMeter, pruneSpanTrees, SPAN_TREE_DAYS, type Feature, type UsageSettings } from './usage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -85,6 +86,8 @@ export interface ObzerverServer {
   projects: Projects;
   /** Usage in Observability Events against the plan. */
   usage: UsageMeter;
+  /** Ask Obzeri tokens, budgets and rate limit. */
+  aiMeter: AiMeter;
   /** Run the retention pass (plan window, span-tree pruning) for every project now. */
   runRetention(): Promise<void>;
   /** A dashboard password generated on this start (shown once; only its hash is kept). */
@@ -154,6 +157,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     log: log0,
     email: async (to, subject, text) => { await sendMail(root, { to: parseRecipients(to), subject, text, html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>${config.publicUrl ? `<p><a href="${config.publicUrl}/usage">Open Usage in Obzerver</a></p>` : ''}` }); },
   });
+  // Ask Obzeri runs on the server's own model key: tokens, budgets and a per-browser rate limit.
+  const aiMeter = new AiMeter(root, {
+    log: log0,
+    email: async (to, subject, text) => { await sendMail(root, { to: parseRecipients(to), subject, text, html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>` }); },
+  });
   const FEATURE_TEXT: Record<Feature, { label: string; from: string }> = {
     logs: { label: 'Logs', from: 'Pro' }, alerts: { label: 'Alerts', from: 'Pro' }, slos: { label: 'SLOs', from: 'Scale' },
   };
@@ -191,7 +199,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const r = meteredIngest(DEFAULT_PROJECT, payload);
     return r.refuse ? { traces: 0, spans: 0, errors: 0, logs: 0, runtime: 0, metrics: 0 } : r.accepted;
   };
-  const toolOpts = { usage: () => usage.report(), locked: lockedText };
+  const toolOpts = { usage: () => ({ ...usage.report(), askObzeri: aiMeter.report() }), locked: lockedText };
   const mcp = mcpHandler(db, toolOpts);
   const secret = getSetting(root, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
 
@@ -411,7 +419,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const w = (q: Q.WindowQuery) => Q.windowOf(q);
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: 'not found' });
   app.get('/api/health', async () => ({ ok: true }));
-  app.get('/api/meta', async () => ({ ...Q.meta(db), defaultMode: config.dashboardMode, usage: usage.summary() }));
+  app.get('/api/meta', async () => ({ ...Q.meta(db), defaultMode: config.dashboardMode, usage: usage.summary(), aiBlocked: aiMeter.overBudget()?.error ?? null }));
 
   // ---------------------------------------------------------------- usage
   app.get('/api/usage', async () => usage.report());
@@ -816,20 +824,38 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const question = String(req.body?.question || '').trim();
     if (!question) return reply.code(400).send({ error: 'Ask a question' });
     if (question.length > 4000) return reply.code(400).send({ error: 'Keep the question under 4,000 characters' });
+    // Who is asking, for the per-hour limit: the signed-in browser's session, or its address without a password.
+    const session = /(?:^|;\s*)obz_session=([^;]+)/.exec(req.headers.cookie || '')?.[1];
+    const block = aiMeter.check(session ? `s:${crypto.createHash('sha256').update(session).digest('hex').slice(0, 24)}` : `ip:${req.ip}`);
+    if (block) {
+      if (block.retryAfter) reply.header('retry-after', String(block.retryAfter));
+      return reply.code(block.status).send({ error: block.error, limit: block.kind });
+    }
     const project = currentProjectSlug();
+    const limits = aiMeter.limits();
     const ac = new AbortController();
     // The request's own 'close' fires once its body is read; the response's 'close' before the end means the client left.
     reply.raw.on('close', () => { if (!reply.raw.writableEnded) ac.abort(); });
     reply.hijack();
     reply.raw.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-    const send = (e: AiEvent | { type: 'done' }) => { if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(e)}\n\n`); };
+    const send = (e: AiEvent | { type: 'done' }) => {
+      if (e.type === 'usage') e = { ...e, cost: aiMeter.cost(e.tokens) };
+      if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(e)}\n\n`);
+    };
     try {
-      await ask(db, cfg, { project: projects.get(project)?.name || project, question, history: Array.isArray(req.body?.history) ? req.body!.history : [], plain: req.body?.mode === 'simple', emit: send, signal: ac.signal, tools: toolOpts });
+      await ask(db, cfg, { project: projects.get(project)?.name || project, question, history: Array.isArray(req.body?.history) ? req.body!.history : [], plain: req.body?.mode === 'simple', emit: send, signal: ac.signal, tools: toolOpts,
+        limits, onTokens: (t, first) => aiMeter.record(project, cfg.model, t, first), overBudget: () => !!aiMeter.overBudget() });
     } catch (e) {
       if (!ac.signal.aborted) send({ type: 'error', message: (e as Error).message });
     }
     send({ type: 'done' });
     reply.raw.end();
+  });
+
+  app.get('/api/ai/usage', async () => aiMeter.report());
+  app.put<{ Body: Partial<AiLimits> }>('/api/ai/usage', async (req, reply) => {
+    try { aiMeter.save(req.body || {}); return aiMeter.report(); }
+    catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
   });
 
   app.post('/api/settings/mcp-token', async () => ({ token: newMcpToken(db), prefix: getSetting(db, 'mcp_token_prefix') }));
@@ -869,7 +895,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db: root, config, alerts, ingest, projects, usage, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
+    app, db: root, config, alerts, ingest, projects, usage, aiMeter, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');

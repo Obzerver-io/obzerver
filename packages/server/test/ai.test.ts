@@ -14,7 +14,7 @@ let seq = 0;
 function traffic(service: string, route: string, n: number, opts: { fail?: boolean; duration?: number } = {}): IngestPayload {
   const ts = Date.now() - 5 * 60000;
   return {
-    sdk: { name: '@obzerver/node', version: '0.12.0' }, service: { id: service, version: '1.2.0', instance: 'h:1' },
+    sdk: { name: '@obzerver/node', version: '0.13.0' }, service: { id: service, version: '1.2.0', instance: 'h:1' },
     traces: Array.from({ length: n }, (_, i) => ({
       traceId: (++seq).toString(16).padStart(32, 'c'), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http' as const, name: `GET ${route}`, method: 'GET', route, path: route,
       status: opts.fail ? 500 : 200, ts: ts + i * 100, duration: opts.duration ?? 20, userId: null, failed: !!opts.fail, errorClass: null, fingerprint: null, errorMessage: null,
@@ -89,7 +89,7 @@ test('Anthropic: tools run against the project, the answer is verified before it
     const r = await req('POST', '/api/ai/ask', { question: 'Which endpoint wastes the most time?' });
     assert.equal(r.status, 200);
     evs = events(r.body);
-    assert.deepEqual(evs.map((e) => e.type), ['note', 'step', 'step_done', 'step', 'step_done', 'answer', 'done']);
+    assert.deepEqual(evs.map((e) => e.type), ['note', 'step', 'step_done', 'step', 'step_done', 'answer', 'usage', 'done']);
     assert.deepEqual(evs.filter((e) => e.type === 'step').map((e) => e.tool), ['list_operations', 'get_overview']);
     // What the model was given.
     const first = model.seen[0];
@@ -190,7 +190,7 @@ test('streams over a real HTTP connection (not just in-process inject)', async (
     const res = await fetch(`http://127.0.0.1:${port}/api/ai/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: 'Which apps?' }) });
     assert.equal(res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
     const evs = events(await res.text());
-    assert.deepEqual(evs.map((e) => e.type), ['step', 'step_done', 'answer', 'done'], 'a POST body being read must not cancel the question');
+    assert.deepEqual(evs.map((e) => e.type), ['step', 'step_done', 'answer', 'usage', 'done'], 'a POST body being read must not cancel the question');
   } finally { await srv.app.close(); model.srv.close(); }
 });
 
