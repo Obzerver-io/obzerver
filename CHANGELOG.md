@@ -2,6 +2,18 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.12.0
+
+### Added
+- **Usage in Observability Events**, metered the way NestJS Observe meters it: one event per request, background job run, error, log entry or trace span an app reports. Events add up (a request through three of your own methods, with two log lines and one error, is seven events). Database-query and outbound-HTTP spans, runtime samples and custom metrics don't count. Counted per UTC day, project, app and environment; data already stored is counted on the first start after the upgrade.
+- **Plans**: Self-hosted (the default: no allowance, your own retention, everything on), Free (300k events, 3 days, no logs, alerts or SLOs), Pro (25M, 30 days, logs and alerts), Scale (200M, 90 days, plus SLOs) and Enterprise (your own allowance and retention). Set with `OBZERVER_PLAN` on first start or from the Usage page. Retention follows the plan; past 7 days, fast successful executions lose their span tree and slow or failed ones keep it.
+- **Past the allowance.** Free reduces detail in stages: after 30k events in a UTC day most waterfalls pause until midnight, past 300k most traces arrive without spans, and at 600k new telemetry is refused with a `429` until the 1st. Server errors, failed jobs and anything slower than 1 s keep full traces. Pro, Scale and Enterprise collect overage within **spend controls**: spike protection (on for Pro, and for the first month on Scale), a monthly overage budget, and pause/resume. While paused, server errors, failed jobs, runtime and custom metrics continue unbilled.
+- **Usage page** (sidebar → Usage): the month against the allowance with a projection, events per day, the plan table to switch plans, spend controls, up to five **quota-notification thresholds** emailed once a month, and the breakdown by project and app. A banner on every page says when data is being held back, Simple mode's Settings shows the plan in plain words, and pages a plan doesn't include show a lock.
+- API: `GET`/`PUT /api/usage`, `POST /api/usage/pause` and `/resume`; `usage` in `/api/meta`. MCP and the assistant get `get_usage` (29 tools), and their log, alert and SLO tools follow the plan.
+
+### Changed
+- The SDK drops a batch the collector refuses for the plan (`429` with `"usage": "refused"`) instead of queueing it, logs why once, and waits for `Retry-After`.
+
 ## v0.11.5
 
 ### Added

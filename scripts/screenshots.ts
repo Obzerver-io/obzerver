@@ -152,6 +152,9 @@ async function main() {
     await wait(300);
   });
   await shot('status-page', '/status/acme');
+  // Usage on the Free plan, where the demo month sits at about three quarters of the allowance.
+  await fetch(`${BASE}/api/usage`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plan: 'free', thresholds: [50, 80, 100] }) });
+  await shot('usage', '/usage?mode=advanced');
 
   await browser.close();
   stop();

@@ -11,6 +11,7 @@ const { hashSecret, setSetting, newMcpToken } = await import('./db.js');
 const { createKey, listKeys, revokeKey } = await import('./keys.js');
 const { generate, seedConfig } = await import('./seed.js');
 const { rebuild, seedHistory } = await import('./history.js');
+const { backfillUsage } = await import('./db.js');
 const { VERSION } = await import('./version.js');
 
 const args = process.argv.slice(2);
@@ -44,7 +45,8 @@ Environment:
   OBZERVER_HISTORY_DAYS (400, long-term roll-ups), OBZERVER_HISTORY_HOURLY_DAYS (90, then daily),
   OBZERVER_PUBLIC_URL (links in alerts), OBZERVER_OPEN_INGEST=true (accept telemetry without a key),
   OBZERVER_DEFAULT_KEY (fixed key on first run), OBZERVER_INGEST_RATE (20 requests/s per key, 0 = no limit),
-  OBZERVER_TRUST_PROXY (who may set X-Forwarded-For: private networks by default; true, false or CIDRs)`);
+  OBZERVER_TRUST_PROXY (who may set X-Forwarded-For: private networks by default; true, false or CIDRs),
+  OBZERVER_PLAN (usage plan on first start: self-hosted (default, no limits), free, pro, scale or enterprise)`);
   process.exit(0);
 }
 
@@ -70,6 +72,9 @@ async function seed(): Promise<void> {
   const r = await generate(srv.ingest, { hours, rpm, onProgress: () => process.stdout.write('.') });
   process.stdout.write(` done: ${r.requests} requests in ${((Date.now() - t) / 1000).toFixed(1)}s\n`);
   seedConfig(srv.db);
+  // Usage by the day each event happened (live ingest counts by arrival).
+  backfillUsage(srv.db);
+  srv.usage.invalidate();
   // Long-term memory for the demo: roll up what was generated, then replay it over the 8 weeks before.
   rebuild(srv.db, Date.now() - hours * 3600e3);
   const n = seedHistory(srv.db, { days: 56 });

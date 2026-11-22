@@ -53,3 +53,22 @@ test('403 (wrong environment for the key) is reported once and the data dropped'
   assert.match(logs[0], /403.*production/);
   await t.close(); c.close();
 });
+
+test('429 past the plan limit: the batch is dropped (not queued), reported once, and sending waits', async () => {
+  const body = JSON.stringify({ error: "This month's events are past 2× the Free plan's allowance.", usage: 'refused' });
+  const c = await collector([{ status: 429, headers: { 'retry-after': '1' }, body }, { status: 200 }]);
+  const logs: string[] = [];
+  const t = new Transport({ endpoint: c.url, appKey: 'k', flushInterval: 60000 }, log(logs));
+  t.meta = meta;
+  t.push('logs', { ts: Date.now(), level: 'info', message: 'one' } as any);
+  t.push('traces', { traceId: 'x' } as any);
+  await t.flush();
+  assert.equal(c.hits.length, 1);
+  assert.equal(t.size(), 0, 'dropped, not queued');
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /Free plan/);
+  t.push('logs', { ts: Date.now(), level: 'info', message: 'two' } as any);
+  await t.flush();
+  assert.equal(c.hits.length, 1, 'waits for Retry-After');
+  await t.close(); c.close();
+});

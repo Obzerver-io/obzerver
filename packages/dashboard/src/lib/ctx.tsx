@@ -23,6 +23,21 @@ export interface Meta {
   openSecrets?: number;
   /** Which mode visitors start in (OBZERVER_DASHBOARD_MODE). */
   defaultMode?: "simple" | "advanced";
+  /** The usage plan and where this month stands (0.12+). */
+  usage?: UsageSummary;
+}
+
+export type UsageState = 'unlimited' | 'ok' | 'paced' | 'reduced' | 'refused' | 'overage' | 'paused';
+export type PlanFeature = 'logs' | 'alerts' | 'slos';
+export interface UsageSummary {
+  plan: 'self-hosted' | 'free' | 'pro' | 'scale' | 'enterprise';
+  name: string;
+  features: Record<PlanFeature, boolean>;
+  included: number | null;
+  used: number;
+  pct: number | null;
+  state: UsageState;
+  reason: string | null;
 }
 
 interface Ctx {

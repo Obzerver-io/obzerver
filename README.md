@@ -26,6 +26,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | ![Releases with runtime comparison](docs/screenshots/releases.png) | ![Profiler](docs/screenshots/profiler.png) |
 | ![Service map](docs/screenshots/service-map.png) | ![SLO with error budget burn-down](docs/screenshots/slo.png) |
 | ![Integrations](docs/screenshots/integrations.png) | ![Public status page](docs/screenshots/status-page.png) |
+| ![Usage in Observability Events](docs/screenshots/usage.png) | |
 
 *Screenshots are regenerated from the seeded demo for every release: `npm run build && npm run screenshots` (needs Playwright with Chromium).*
 
@@ -58,7 +59,8 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Ask Obzeri** | A chat panel in the dashboard (**Ask Obzeri** in the top bar, ⌘I). Ask in plain language, in any language: *"Which endpoint spends the most time in the database?"*, *"Did the Redis timeouts cause the checkout errors?"*. The model answers only by calling the same read-only tools as the MCP server, and every answer shows its **data sources, time range, evidence, links to traces and executions, and a confidence level**, all checked by the server before you see them. Anthropic or any OpenAI-compatible endpoint (including a local model). |
 | **History & baselines** | Every hour, raw telemetry is rolled up into compact summaries kept for **13 months** (raw data is kept for days). From them Obzerver knows **what is normal for each route, job, database and host at this hour of the week**: charts show the normal range, routes and executions say "usually 180 ms at this hour", anomaly alerts stop firing on the daily 09:00 rush, and the assistant and MCP clients get `get_baseline` and `get_history` ("which version was most stable this month?"). |
 | **Secrets in logs** | When a password, token, API key, private key or card number reaches a log line or an error message, it is **redacted before it leaves your process** (and again on the server, as a safety net). Obzerver then raises a **critical alert and issue** naming the place in your code: service, route or job, and logger. The value is never stored. |
-| **MCP server** | Read-only, 28 tools (`get_health`, `get_overview`, `list_secret_leaks`, `get_baseline`, `get_history`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
+| **Usage & plans** | Metered in **Observability Events**, the same way as NestJS Observe: one per request, job run, error, log entry or own-code span; database and outbound-HTTP spans don't count. A **Usage** page shows the month against the plan's allowance, by day, project and app, with a projection. Plans (Self-hosted, Free, Pro, Scale, Enterprise) set the allowance, the retention window and which features are on, and what happens past the allowance: Free reduces detail in stages and then refuses, paid plans run overage within **spend controls** (spike protection, a monthly overage budget, pause/resume). Up to five **quota-notification thresholds** email you. The default plan, Self-hosted, limits nothing. |
+| **MCP server** | Read-only, 29 tools (`get_health`, `get_usage`, `get_overview`, `list_secret_leaks`, `get_baseline`, `get_history`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
 
 ## Quick start
 
@@ -129,12 +131,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.11.5`), the minor line (`0.11`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.12.0`), the minor line (`0.12`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.11
+  ghcr.io/kfiross/obzerver:0.12
 ```
 
 Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
@@ -147,7 +149,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.11.5`.
+- **Pinning a version:** `OBZERVER_VERSION=0.12.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -211,7 +213,8 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `OBZERVER_PASSWORD` | generated | Dashboard and API password (session cookie). Unset: `obzerver start` generates one, prints it once and keeps its hash; `obzerver password` sets a new one. `off` leaves the dashboard open |
 | `OBZERVER_INGEST_RATE` | `20` | Telemetry requests per second per ingest key (bursts up to 10× that); `0` turns it off. An SDK that hits it waits for `Retry-After` and keeps its data |
 | `OBZERVER_TRUST_PROXY` | private networks | Which proxies may set `X-Forwarded-For` (used for rate limits by address): `true`, `false`, or addresses/CIDRs. Defaults to loopback and private ranges, so a reverse proxy on the same host or Docker network works and a client on the internet can't fake its address |
-| `OBZERVER_RETENTION_DAYS` | `7` | Raw data: traces, spans, logs, errors |
+| `OBZERVER_RETENTION_DAYS` | `7` | Raw data: traces, spans, logs, errors (on Self-hosted; other plans set their own) |
+| `OBZERVER_PLAN` | `self-hosted` | Usage plan on first start: `self-hosted`, `free`, `pro`, `scale` or `enterprise`. After that it's changed in **Usage**, and the stored plan wins |
 | `OBZERVER_HISTORY_DAYS` | `400` | Long-term roll-ups for baselines and history (13 months, so a date can be compared with the same date last year) |
 | `OBZERVER_HISTORY_HOURLY_DAYS` | `90` | Hourly roll-ups older than this are merged into daily ones |
 | `OBZERVER_PUBLIC_URL` | — | Used in alert links |
@@ -357,6 +360,26 @@ One model serves every project; each question only sees the project it was asked
 
 **API.** `POST /api/ai/ask` with `{ "question": "…", "history": [] }` streams Server-Sent Events: `step`, `step_done`, `note`, `answer`, `error`, `done`.
 
+### Usage and plans
+
+Usage is metered in **Observability Events (OEs)**: one per request, background job run, error, log entry or trace span your apps report. Events add up rather than merge: a request that ran through three of your own methods, wrote two log lines and raised one error is seven events. Database-query and outbound-HTTP spans don't count, because they are detail about a method span that is already counted; runtime samples and custom metrics don't count either. Usage is shared by every project on the server.
+
+| Plan | Included events / month | Retention | Logs & alerts | SLOs |
+|---|---|---|---|---|
+| Self-hosted (default) | No limit | `OBZERVER_RETENTION_DAYS` | Yes | Yes |
+| Free | 300k | 3 days | No | No |
+| Pro | 25M | 30 days | Yes | No |
+| Scale | 200M | 90 days | Yes | Yes |
+| Enterprise | Your number | Your number | Yes | Yes |
+
+- **Retention.** On plans with retention past 7 days, the span tree of a fast, successful execution is dropped after 7 days; slow or failed executions keep their full waterfall for the whole window. Long-term roll-ups are kept for the plan's window too.
+- **Past the Free allowance**, Free keeps recording but reduces detail in stages. *Paced day:* after 30k events in one UTC day, most trace waterfalls pause until 00:00 UTC. *Past 300k:* charts stay live, but most traces arrive without spans. *At 600k:* new telemetry is refused with a `429` until the 1st, and dropped, not queued. While paced or reduced, server errors, failed jobs and anything slower than 1 second keep full traces.
+- **Past the allowance on Pro, Scale and Enterprise**, overage is collected within the spend controls: **spike protection** (on by default for Pro, and for the first month on Scale) pauses overage when a surge would push the month's overage past the limit at the current pace ($50 when you set a price per million events, otherwise half the allowance); a **monthly overage budget** pauses it once that many events beyond the allowance are reached (0 collects nothing beyond); and you can **pause or resume** it by hand. While paused, server errors, failed jobs, runtime and custom metrics continue unbilled; other events wait for the 1st, a resume, a budget change or an upgrade.
+- **Quota notifications.** Up to five thresholds (e.g. 50%, 80%, 100%), each emailed once a month to the addresses you set (needs email, see `OBZERVER_SMTP_URL`).
+- `GET /api/usage` returns the whole report, `PUT /api/usage` changes the plan and controls, and MCP clients get `get_usage`.
+
+Obzerver doesn't charge anything: the plan is what this server enforces, so you can run it the way a hosted Obzerver would, or keep Self-hosted and just watch the numbers.
+
 ### MCP
 
 Copy the config from **Integrations → MCP server**, or:
@@ -400,7 +423,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.11.5`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.12.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
@@ -409,7 +432,7 @@ Every release is tagged in git, and all packages share one version number. Versi
 ## Differences from NestJS Observe, and current limits
 
 - Express and Fastify have no DI container, so service classes are found by **file name** (`*.service.ts`, `*.repository.ts`, or your own `autoInstrument` globs) instead of by Nest providers. Other classes take one `instrument(MyClass)` call. Bundled apps (one file from esbuild/webpack) need `instrument()`, since there are no separate files to match.
-- Projects, but no user accounts: one dashboard password per installation. Teams, roles, SSO and billing are not included.
+- Projects, but no user accounts: one dashboard password per installation. Teams, roles, SSO and payment are not included: plans and usage are metered and enforced, but nothing is charged.
 - Not included: Jira (GitHub, Linear, ClickUp and Trello are), production "rules", custom domains for status pages, and email subscriptions to status pages.
 - SQLite is fine for a few million events a day on one box. For more, put the collector behind a queue or shard by service.
 - Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `obzerver.wrap()` or `obzerver.span()`.

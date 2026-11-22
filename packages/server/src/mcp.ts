@@ -42,6 +42,12 @@ const TOOLS: Tool[] = [
     run: (db, a) => { const { timeline: _t, ...h } = simpleHome(db, win(a)); return h; },
   },
   {
+    name: 'get_usage',
+    description: 'Usage this month in Observability Events (one per request, job run, error, log entry or own-code span; database and outbound-HTTP spans are free): the plan, its allowance and retention, events used, projection to month end, overage and spend controls, state (ok, paced, reduced, refused, overage, paused) and the breakdown by project and app.',
+    inputSchema: schema({}),
+    run: () => { throw new Error('Usage is not available here'); },
+  },
+  {
     name: 'list_services', description: 'Services reporting telemetry, with frameworks, versions, instances and the environments they report from (pass one as `environment` to other tools).',
     inputSchema: schema({}),
     run: (db) => { const m = Q.meta(db); return m.services.map((s) => ({ ...s, environments: m.environments.filter((e) => e.services.includes(s.id)).map((e) => e.id) })); },
@@ -212,7 +218,25 @@ export const MCP_TOOL_NAMES: string[] = TOOLS.map((t) => t.name);
 export const MCP_TOOLS: readonly Tool[] = TOOLS;
 
 /** Returns a JSON-RPC response, or null for notifications. */
-export function mcpHandler(db: Db): (msg: unknown) => Promise<JsonRpcResponse | null> {
+/** Which plan feature a tool needs. */
+const TOOL_FEATURE: Record<string, 'logs' | 'alerts' | 'slos'> = { search_logs: 'logs', list_alerts: 'alerts', list_slos: 'slos' };
+
+export interface McpOptions {
+  /** The Usage report, for get_usage. */
+  usage?: () => unknown;
+  /** Why a plan feature is off, or null when it is on. */
+  locked?: (feature: 'logs' | 'alerts' | 'slos') => string | null;
+}
+
+/** Runs one tool for MCP or the assistant: plan features first, get_usage from the server's meter. */
+export function runTool(db: Db, tool: Tool, args: Args, opts: McpOptions = {}): unknown {
+  const need = TOOL_FEATURE[tool.name];
+  const lock = need ? opts.locked?.(need) : null;
+  if (lock) throw new Error(lock);
+  return tool.name === 'get_usage' && opts.usage ? opts.usage() : tool.run(db, args);
+}
+
+export function mcpHandler(db: Db, opts: McpOptions = {}): (msg: unknown) => Promise<JsonRpcResponse | null> {
   return async function handle(raw) {
     const msg = raw as Partial<JsonRpcRequest> | null;
     const id = msg?.id ?? null;
@@ -237,7 +261,7 @@ export function mcpHandler(db: Db): (msg: unknown) => Promise<JsonRpcResponse | 
         const tool = TOOLS.find((t) => t.name === params.name);
         if (!tool) return fail(-32602, `Unknown tool: ${String(params.name)}`);
         try {
-          const out = tool.run(db, (params.arguments as Args) || {});
+          const out = runTool(db, tool, (params.arguments as Args) || {}, opts);
           const text = typeof out === 'string' ? out : JSON.stringify(out ?? null, null, 1);
           return reply({ content: [{ type: 'text', text: text.length > 200000 ? `${text.slice(0, 200000)}\n…(truncated)` : text }], isError: false });
         } catch (e) {

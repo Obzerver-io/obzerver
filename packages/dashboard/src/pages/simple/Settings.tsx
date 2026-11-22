@@ -7,6 +7,7 @@ import { Spinner, ErrorBox } from '../../components/ui';
 import { SetupSnippets } from '../Settings';
 import { Question, agoText } from './shared';
 import { FrameworkBadges } from '../../components/Frameworks';
+import { UsageBar, events, STATE_TEXT, pctText } from '../../components/Plan';
 
 export default function SimpleSettings() {
   const win = useWin();
@@ -53,6 +54,7 @@ export default function SimpleSettings() {
           <SetupSnippets initial="zero" title="Connect an app" />
         </div>
         <div className="@4xl:col-span-2 flex flex-col gap-5">
+          <UsageCard />
           <ModeCard />
           <Question title="Ask Obzeri">
             {!ai.data ? <Spinner /> : ai.data.configured ? (
@@ -77,6 +79,38 @@ export default function SimpleSettings() {
         </div>
       </div>
     </div>
+  );
+}
+
+/** The plan in plain words: how much of this month's events are used, and what happens next. */
+function UsageCard() {
+  const win = useWin();
+  const nav = useNavigate();
+  const link = useLinkQS();
+  const u = win.meta?.usage;
+  if (!u) return null;
+  const left = u.included != null ? Math.max(0, u.included - u.used) : null;
+  const plain: Record<string, string> = {
+    unlimited: 'No monthly limit: everything your apps send is kept.',
+    ok: `${events(left)} events left this month.`,
+    paced: 'You sent a lot today, so most step-by-step timings pause until midnight (UTC). Errors and slow requests still keep theirs.',
+    reduced: 'You used this month\'s events. Charts stay live, but most requests arrive without step-by-step timings.',
+    refused: 'You used twice this month\'s events, so new data is turned away until the 1st.',
+    overage: 'Past this month\'s events: extra ones are collected within your spending limits.',
+    paused: 'Extra events are paused. Server errors and failed jobs are still collected.',
+  };
+  return (
+    <Question title="Your plan" right={<span className="text-[12px] text-mute">{u.name}</span>}>
+      {u.included != null && (
+        <>
+          <div className="flex items-baseline justify-between text-[13px]"><span><b className="text-[16px]">{events(u.used)}</b> of {events(u.included)} events used</span><span className="text-mute">{pctText(u.pct)}</span></div>
+          <UsageBar used={u.used} included={u.included} />
+        </>
+      )}
+      <div className={`text-[13px] leading-relaxed tone-${STATE_TEXT[u.state].tone}`}>{plain[u.state]}</div>
+      <div className="text-[12px] text-mute leading-snug">An event is one request, background job, error, log line or step inside your code. Database calls are free.</div>
+      <button className="btn h-9 self-start" onClick={() => nav(link('/usage'))}>Usage & plans</button>
+    </Question>
   );
 }
 

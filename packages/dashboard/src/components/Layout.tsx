@@ -2,12 +2,14 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight } from 'lucide-react';
+import { LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
 import { EnvPicker, useAppsInEnv } from './EnvPicker';
 import { AppFrameworks, webFrameworkText } from './Frameworks';
+import { UsageBanner, pctText } from './Plan';
+import type { PlanFeature } from '../lib/ctx';
 import { useEffect, useId, useState } from 'react';
 
 const NAV = [
@@ -38,6 +40,22 @@ const NAV = [
     { to: '/issues', label: 'Issues', Icon: ClipboardList, badge: 'issues' },
   ] },
 ];
+
+/** Pages that need a plan feature: a lock shows in the sidebar when the plan doesn't include it. */
+const FEATURE_OF: Record<string, PlanFeature> = { '/logs': 'logs', '/alerts': 'alerts', '/slos': 'slos' };
+function useLocked(to: string): boolean {
+  const { meta } = useWin();
+  const f = FEATURE_OF[to];
+  return !!(f && meta?.usage && !meta.usage.features[f]);
+}
+function NavLock({ to }: { to: string }) {
+  return useLocked(to) ? <Lock size={12} className="text-mute" aria-label="Not in your plan" /> : null;
+}
+/** Badge counts, hidden on pages the plan doesn't include. */
+function NavBadge({ to, n, red }: { to: string; n: number; red: boolean }) {
+  if (useLocked(to) || !(n > 0)) return null;
+  return <span className="text-[10px] font-semibold px-1.5 rounded-full" style={{ background: red ? '#d03b3b' : '#2a2a36', color: '#fff' }}>{n}</span>;
+}
 
 /** Simple mode: a handful of places, named for what people want to know. */
 const SIMPLE_NAV = [
@@ -159,7 +177,8 @@ function SimpleLayout() {
               {({ isActive }) => (<>
                 <it.Icon size={17} style={{ color: isActive ? '#ff3d7f' : undefined }} />
                 <span className="flex-1">{it.label}</span>
-                {it.badge && badge > 0 && <span className="text-[10.5px] font-semibold px-1.5 rounded-full bg-[#d03b3b] text-white">{badge}</span>}
+                <NavLock to={it.to} />
+                {it.badge && <NavBadge to={it.to} n={badge} red />}
               </>)}
             </NavLink>
           ))}
@@ -201,6 +220,7 @@ function SimpleLayout() {
           </button>
           <button className="btn btn-ghost h-8 px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={14} /></button>
         </header>
+        <UsageBanner />
         <main className="flex-1 overflow-y-auto @container">
           <div className="max-w-[1240px] mx-auto px-6 py-6"><Outlet /></div>
         </main>
@@ -246,7 +266,8 @@ function AdvancedLayout() {
                   {({ isActive }) => (<>
                     <it.Icon size={15} style={{ color: isActive ? '#ff3d7f' : undefined }} />
                     <span className="flex-1">{it.label}</span>
-                    {it.badge && badges[it.badge] > 0 && <span className="text-[10px] font-semibold px-1.5 rounded-full" style={{ background: it.badge === 'alerts' || it.badge === 'secrets' ? '#d03b3b' : '#2a2a36', color: '#fff' }}>{badges[it.badge]}</span>}
+                    <NavLock to={it.to} />
+                    {it.badge && <NavBadge to={it.to} n={badges[it.badge]} red={it.badge === 'alerts' || it.badge === 'secrets'} />}
                   </>)}
                 </NavLink>
               ))}
@@ -256,6 +277,9 @@ function AdvancedLayout() {
         <div className="px-2 py-2 border-t border-line flex flex-col gap-0.5">
           <NavLink to={link('/integrations')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
             <Plug size={15} /> Integrations
+          </NavLink>
+          <NavLink to={link('/usage')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
+            <ChartColumn size={15} /> <span className="flex-1">Usage</span><UsagePct />
           </NavLink>
           <NavLink to={link('/settings')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
             <Settings size={15} /> Setup & settings
@@ -306,6 +330,7 @@ function AdvancedLayout() {
             <RangePicker />
           </div>
         </header>
+        <UsageBanner />
         <main className="flex-1 overflow-y-auto @container">
           <div className="max-w-[1500px] mx-auto px-5 py-5"><Outlet /></div>
         </main>
@@ -313,4 +338,13 @@ function AdvancedLayout() {
       </div>
     </div>
   );
+}
+
+/** The month's share of the allowance next to Usage in the sidebar. */
+function UsagePct() {
+  const { meta } = useWin();
+  const u = meta?.usage;
+  if (!u || u.pct == null) return null;
+  const c = u.pct >= 100 ? '#ec835a' : u.pct >= 80 ? '#fab219' : undefined;
+  return <span className="text-[10.5px] tabular-nums text-mute" style={c ? { color: c } : undefined}>{pctText(u.pct)}</span>;
 }

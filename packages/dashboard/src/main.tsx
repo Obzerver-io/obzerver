@@ -16,6 +16,8 @@ import Errors from './pages/Errors';
 import Secrets from './pages/Secrets';
 import ErrorGroup from './pages/ErrorGroup';
 import Logs from './pages/Logs';
+import UsagePage from './pages/Usage';
+import { FeatureGate } from './components/Plan';
 import Services from './pages/Services';
 import Integrations from './pages/Integrations';
 import Projects from './pages/Projects';
@@ -112,7 +114,7 @@ function App() {
             <Route path="errors" element={<Errors />} />
             <Route path="secrets" element={<Secrets />} />
             <Route path="errors/:fp" element={<ErrorGroup />} />
-            <Route path="logs" element={<ByMode simple={<SimpleLogs />} advanced={<Logs />} />} />
+            <Route path="logs" element={<FeatureGate feature="logs"><ByMode simple={<SimpleLogs />} advanced={<Logs />} /></FeatureGate>} />
             <Route path="services" element={<Services />} />
             <Route path="integrations" element={<Integrations />} />
             <Route path="projects" element={<Projects />} />
@@ -124,8 +126,9 @@ function App() {
             <Route path="profiler" element={<Profiler />} />
             <Route path="metrics" element={<ByMode simple={<SimpleMetrics />} advanced={<Metrics />} />} />
             <Route path="releases" element={<ByMode simple={<SimpleReleases />} advanced={<Releases />} />} />
-            <Route path="alerts" element={<ByMode simple={<SimpleAlerts />} advanced={<Alerts />} />} />
-            <Route path="slos" element={<Slos />} />
+            <Route path="alerts" element={<FeatureGate feature="alerts"><ByMode simple={<SimpleAlerts />} advanced={<Alerts />} /></FeatureGate>} />
+            <Route path="slos" element={<FeatureGate feature="slos"><Slos /></FeatureGate>} />
+            <Route path="usage" element={<UsagePage />} />
             <Route path="status-pages" element={<StatusPages />} />
             <Route path="issues" element={<Issues />} />
             <Route path="issues/:id" element={<IssueDetail />} />

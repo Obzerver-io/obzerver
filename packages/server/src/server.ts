@@ -28,6 +28,7 @@ import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule, simpleRelea
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
+import { UsageMeter, pruneSpanTrees, SPAN_TREE_DAYS, type Feature, type UsageSettings } from './usage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -50,6 +51,8 @@ export interface ServerOptions {
   /** Which proxies may set X-Forwarded-For: true, false, or addresses/CIDRs. OBZERVER_TRUST_PROXY, default private networks. */
   trustProxy?: boolean | string;
   retentionDays?: number | string;
+  /** The usage plan when none is stored yet: self-hosted (default), free, pro, scale or enterprise. OBZERVER_PLAN. */
+  plan?: string | null;
   /** How long long-term roll-ups are kept, in days. Default 400 (OBZERVER_HISTORY_DAYS). */
   historyDays?: number | string;
   /** How long hourly roll-ups are kept before they are merged into days. Default 90 (OBZERVER_HISTORY_HOURLY_DAYS). */
@@ -80,6 +83,10 @@ export interface ObzerverServer {
   /** Ingest into the default project. */
   ingest: Ingest;
   projects: Projects;
+  /** Usage in Observability Events against the plan. */
+  usage: UsageMeter;
+  /** Run the retention pass (plan window, span-tree pruning) for every project now. */
+  runRetention(): Promise<void>;
   /** A dashboard password generated on this start (shown once; only its hash is kept). */
   generatedPassword: string | null;
   /** Where the dashboard password comes from: env (OBZERVER_PASSWORD), stored (generated or set with `obzerver password`), or none. */
@@ -134,19 +141,36 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   };
 
   config.historyHourlyDays = Math.min(config.historyHourlyDays, config.historyDays);
-  const historyCfg = { hourlyDays: config.historyHourlyDays, days: config.historyDays };
 
   // One SQLite file per project; `db` resolves to the current request's project (see projects.ts).
   const projects = new Projects(config.dbFile, { defaultKey: config.defaultKey });
   const root = projects.root;
   const db = projects.scoped();
+  const log0 = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
+  // Usage in Observability Events, metered across every project, against the plan's allowance.
+  const usage = new UsageMeter(root, {
+    projects: () => projects.list().map((p) => ({ slug: p.slug, name: p.name, db: projects.db(p.slug) })),
+    defaultPlan: opts.plan ?? env.OBZERVER_PLAN ?? null,
+    log: log0,
+    email: async (to, subject, text) => { await sendMail(root, { to: parseRecipients(to), subject, text, html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>${config.publicUrl ? `<p><a href="${config.publicUrl}/usage">Open Usage in Obzerver</a></p>` : ''}` }); },
+  });
+  const FEATURE_TEXT: Record<Feature, { label: string; from: string }> = {
+    logs: { label: 'Logs', from: 'Pro' }, alerts: { label: 'Alerts', from: 'Pro' }, slos: { label: 'SLOs', from: 'Scale' },
+  };
+  const lockedText = (f: Feature): string | null => (usage.feature(f) ? null
+    : `${FEATURE_TEXT[f].label} aren't included in the ${usage.plan().name} plan. They come with ${FEATURE_TEXT[f].from} and up (Usage → Plan).`);
+  // On a plan, long-term roll-ups are kept for the plan's retention window too; Self-hosted keeps OBZERVER_HISTORY_DAYS.
+  const historyCfg = () => {
+    const days = usage.plan().retentionDays == null ? config.historyDays : Math.min(config.historyDays, usage.retentionDays(config.retentionDays));
+    return { hourlyDays: Math.min(config.historyHourlyDays, days), days };
+  };
   const log = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
   // Issues opened by alerts also get a ticket when auto-create is on.
   const autoTicket = (issueId: number) => {
     const provider = trackerSettings(db).autoCreate;
     if (provider) createTicket(db, issueId, provider, config.publicUrl).catch((e: Error) => log(`auto ticket #${issueId}: ${e.message}`));
   };
-  const alerts = createAlerts(db, { publicUrl: config.publicUrl, log, onIssueOpened: autoTicket, mailDb: root });
+  const alerts = createAlerts(db, { publicUrl: config.publicUrl, log, onIssueOpened: autoTicket, mailDb: root, enabled: (f) => usage.feature(f) });
   // Ingest prepares statements against one database, so there is one per project.
   const ingests = new Map<string, Ingest>();
   const ingestFor = (slug: string): Ingest => {
@@ -154,8 +178,21 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (!i) { i = createIngest(projects.db(slug), { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); }, onSecret: (e) => { void alerts.onSecretLeak(e); } }); ingests.set(slug, i); }
     return i;
   };
-  const ingest: Ingest = (payload) => projects.run(DEFAULT_PROJECT, () => ingestFor(DEFAULT_PROJECT)(payload));
-  const mcp = mcpHandler(db);
+  /** Meter a batch, store what the plan keeps, and count it. */
+  const meteredIngest = (slug: string, payload: IngestPayload) => {
+    const a = usage.admit(payload);
+    if (a.refuse) return a;
+    const svc = payload.service || ({} as IngestPayload['service']);
+    const accepted = projects.run(slug, () => ingestFor(slug)(a.payload));
+    usage.record(projects.db(slug), String(svc?.id || 'unknown').slice(0, 200), svc?.environment ? String(svc.environment).slice(0, 40) : null, a);
+    return { ...a, accepted };
+  };
+  const ingest: Ingest = (payload) => {
+    const r = meteredIngest(DEFAULT_PROJECT, payload);
+    return r.refuse ? { traces: 0, spans: 0, errors: 0, logs: 0, runtime: 0, metrics: 0 } : r.accepted;
+  };
+  const toolOpts = { usage: () => usage.report(), locked: lockedText };
+  const mcp = mcpHandler(db, toolOpts);
   const secret = getSetting(root, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
 
   const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: config.trustProxy });
@@ -228,6 +265,16 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (authOn && !validSession(req.headers.cookie)) return reply.code(401).send({ error: 'unauthorized' });
   });
 
+  // Plan features: Logs and Alerts need Pro, SLOs need Scale (Self-hosted has everything).
+  const FEATURE_PATHS: [string, Feature][] = [['/api/logs', 'logs'], ['/api/alerts', 'alerts'], ['/api/simple/alerts', 'alerts'], ['/api/slos', 'slos']];
+  app.addHook('onRequest', async (req, reply) => {
+    if (!req.url.startsWith('/api/')) return;
+    const p = req.url.split('?')[0];
+    const hit = FEATURE_PATHS.find(([pre]) => p === pre || p.startsWith(`${pre}/`));
+    const lock = hit ? lockedText(hit[1]) : null;
+    if (lock) return reply.code(402).send({ error: lock, feature: hit![1], plan: usage.plan().id });
+  });
+
   // Liveness/readiness for Docker, Kubernetes and load balancers. Never needs the dashboard password.
   const started = Date.now();
   app.get('/healthz', async (_req, reply) => {
@@ -275,7 +322,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
   app.delete<{ Params: { slug: string } }>('/api/projects/:slug', async (req, reply) => {
-    try { projects.remove(req.params.slug); ingests.delete(req.params.slug); return { ok: true }; }
+    try { projects.remove(req.params.slug); ingests.delete(req.params.slug); usage.invalidate(); return { ok: true }; }
     catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
 
@@ -329,7 +376,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       }
       const slug = k?.slug ?? DEFAULT_PROJECT;
       if (k) markUsed(k);
-      return projects.run(slug, () => ({ ok: true, project: slug, accepted: ingestFor(slug)(body) }));
+      const r = meteredIngest(slug, body);
+      if (r.refuse) return reply.code(429).header('retry-after', String(r.seconds)).send({ error: r.error, usage: 'refused' });
+      return { ok: true, project: slug, accepted: r.accepted, usage: r.state };
     });
   });
 
@@ -362,7 +411,19 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const w = (q: Q.WindowQuery) => Q.windowOf(q);
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: 'not found' });
   app.get('/api/health', async () => ({ ok: true }));
-  app.get('/api/meta', async () => ({ ...Q.meta(db), defaultMode: config.dashboardMode }));
+  app.get('/api/meta', async () => ({ ...Q.meta(db), defaultMode: config.dashboardMode, usage: usage.summary() }));
+
+  // ---------------------------------------------------------------- usage
+  app.get('/api/usage', async () => usage.report());
+  app.put<{ Body: Partial<UsageSettings> }>('/api/usage', async (req, reply) => {
+    try { usage.save(req.body || {}); return usage.report(); }
+    catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
+  });
+  app.post('/api/usage/pause', async (_req, reply) => {
+    if (usage.plan().overage !== 'billed') return reply.code(400).send({ error: 'Only plans with overage (Pro, Scale, Enterprise) can pause it' });
+    usage.pause(); return usage.report();
+  });
+  app.post('/api/usage/resume', async () => { usage.resume(); return usage.report(); });
   // Simple mode: health, what broke, what changed and what to do, in plain words.
   app.get<WQ>('/api/simple', async (req) => simpleHome(db, w(req.query)));
   app.get<WQ>('/api/simple/releases', async (req) => simpleReleases(db, w(req.query)));
@@ -559,7 +620,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const rules = burnRulesFor(db, slo.id).map(ruleRow);
     const ids = rules.map((x) => x.id as number);
     const events = ids.length ? db.all(`SELECT e.*, r.name rule FROM alert_events e LEFT JOIN alert_rules r ON r.id = e.rule_id WHERE e.rule_id IN (${ids.map(() => '?').join(',')}) ORDER BY e.ts DESC LIMIT 50`, ...ids) : [];
-    return { ...sloStatus(db, slo, Date.now(), rules.some((x) => x.state === 'firing')), history: sloHistory(db, slo), rules, events, retentionDays: config.retentionDays };
+    return { ...sloStatus(db, slo, Date.now(), rules.some((x) => x.state === 'firing')), history: sloHistory(db, slo), rules, events, retentionDays: usage.retentionDays(config.retentionDays) };
   });
   app.post<{ Body: SloInput }>('/api/slos', async (req, reply) => {
     const err = validateSlo(req.body || {});
@@ -645,8 +706,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       keys: listKeys(db),
       mcp: { url: `${origin}/mcp`, tokenPrefix: getSetting(db, 'mcp_token_prefix'), tools: MCP_TOOL_NAMES },
       ingestRate: config.ingestRate,
-      retentionDays: config.retentionDays,
-      history: historyInfo(db, historyCfg),
+      retentionDays: usage.retentionDays(config.retentionDays),
+      history: historyInfo(db, historyCfg()),
       email: (() => { const m = mailConfig(root); return { configured: !!m.url, source: m.source, smtp: maskSmtpUrl(m.url), from: m.from }; })(),
       passwordProtected: authOn,
       passwordSource,
@@ -763,7 +824,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     reply.raw.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     const send = (e: AiEvent | { type: 'done' }) => { if (!reply.raw.writableEnded) reply.raw.write(`data: ${JSON.stringify(e)}\n\n`); };
     try {
-      await ask(db, cfg, { project: projects.get(project)?.name || project, question, history: Array.isArray(req.body?.history) ? req.body!.history : [], plain: req.body?.mode === 'simple', emit: send, signal: ac.signal });
+      await ask(db, cfg, { project: projects.get(project)?.name || project, question, history: Array.isArray(req.body?.history) ? req.body!.history : [], plain: req.body?.mode === 'simple', emit: send, signal: ac.signal, tools: toolOpts });
     } catch (e) {
       if (!ac.signal.aborted) send({ type: 'error', message: (e as Error).message });
     }
@@ -797,11 +858,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     timers.push(t);
   };
   app.addHook('onClose', async () => { for (const t of timers) clearInterval(t); projects.close(); });
+  /** Retention for the current project: the plan's window, and on plans past 7 days, span trees of fast successes go at 7. */
+  const runRetention = () => {
+    historyTick(db, historyCfg());
+    const days = usage.retentionDays(config.retentionDays);
+    retention(db, days);
+    if (days > SPAN_TREE_DAYS && usage.plan().retentionDays != null) pruneSpanTrees(db);
+  };
   // Background passes run once per project, each against its own database.
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db: root, config, alerts, ingest, projects, generatedPassword, passwordSource,
+    app, db: root, config, alerts, ingest, projects, usage, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');
@@ -809,10 +877,10 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       every(config.ticketSyncMs, perProject('tickets', () => syncTickets(db, log)), 'tickets');
       every(60000, perProject('status', () => runAutoIncidents(db, Date.now(), log)), 'status');
       // Roll-ups first, so raw data is summarised before retention removes it.
-      every(5 * 60000, perProject('history', () => historyTick(db, historyCfg)), 'history');
-      every(3600e3, perProject('retention', () => { historyTick(db, historyCfg); retention(db, config.retentionDays); }), 'retention');
+      every(5 * 60000, perProject('history', () => historyTick(db, historyCfg())), 'history');
+      every(3600e3, perProject('retention', () => runRetention()), 'retention');
       // On first start after an upgrade, roll up the raw days already stored in one go.
-      const first = setTimeout(perProject('history', () => historyTick(db, historyCfg, Date.now(), Math.ceil(config.retentionDays * 24) + 2)), 1500);
+      const first = setTimeout(perProject('history', () => historyTick(db, historyCfg(), Date.now(), Math.ceil(config.retentionDays * 24) + 2)), 1500);
       first.unref();
       timers.push(first);
       return app;

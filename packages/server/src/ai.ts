@@ -8,7 +8,7 @@
 //   - evidence must cite a tool that ran
 //   - confidence is lowered when the answer read no data or something had to be dropped
 import { getSetting, setSetting, type Db } from './db.js';
-import { MCP_TOOLS, type Tool } from './mcp.js';
+import { MCP_TOOLS, runTool, type McpOptions, type Tool } from './mcp.js';
 import * as Q from './queries.js';
 
 export type AiProvider = 'anthropic' | 'openai';
@@ -315,7 +315,7 @@ const summarize = (out: unknown): string => {
 };
 
 /** Run one question to a verified answer, emitting progress. Tools run against `db` (the current project). */
-export async function ask(db: Db, cfg: AiConfig, opts: { project: string; question: string; history?: ChatTurn[]; plain?: boolean; emit: (e: AiEvent) => void; signal?: AbortSignal; now?: number }): Promise<Answer | null> {
+export async function ask(db: Db, cfg: AiConfig, opts: { project: string; question: string; history?: ChatTurn[]; plain?: boolean; emit: (e: AiEvent) => void; signal?: AbortSignal; now?: number; tools?: McpOptions }): Promise<Answer | null> {
   const now = opts.now ?? Date.now();
   const tools: ToolDef[] = [...MCP_TOOLS.map((t: Tool) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })), ANSWER_TOOL];
   const msgs: Msg[] = [];
@@ -371,7 +371,7 @@ export async function ask(db: Db, cfg: AiConfig, opts: { project: string; questi
         continue;
       }
       try {
-        const out = tool.run(db, c.input || {});
+        const out = runTool(db, tool, c.input || {}, opts.tools);
         let text = typeof out === 'string' ? out : JSON.stringify(out ?? null);
         if (text.length > MAX_TOOL_CHARS) text = `${text.slice(0, MAX_TOOL_CHARS)}\n…(truncated: narrow the query with service, limit or a shorter window)`;
         corpus += `\n${text}`;

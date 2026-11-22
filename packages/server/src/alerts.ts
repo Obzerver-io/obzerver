@@ -210,12 +210,18 @@ export interface Alerts {
   test(rule: Rule): Promise<Delivery[]>;
 }
 
-export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb }: {
+export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, enabled }: {
   publicUrl?: string | null; log?: (m: string) => void; onIssueOpened?: (issueId: number) => void;
+  /** Plan features: alerts off evaluates nothing; SLOs off skips SLO burn-rate rules. */
+  enabled?: (feature: 'alerts' | 'slos') => boolean;
   /** Where SMTP settings live (server-wide); defaults to `db`. */
   mailDb?: Db;
 } = {}): Alerts {
-  const loadRules = (): Rule[] => db.all('SELECT * FROM alert_rules WHERE enabled = 1').map(toRule);
+  const loadRules = (): Rule[] => {
+    if (enabled && !enabled('alerts')) return [];
+    const rules = db.all('SELECT * FROM alert_rules WHERE enabled = 1').map(toRule);
+    return enabled && !enabled('slos') ? rules.filter((r) => r.type !== 'slo_burn') : rules;
+  };
 
   async function deliver(rule: Rule, state: string, value: number | null, message: string, link: string | null): Promise<Delivery[]> {
     const deliveries: Delivery[] = [];

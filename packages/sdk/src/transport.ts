@@ -83,8 +83,10 @@ export class Transport {
         } catch (err) {
           if (err instanceof SlowDown) {
             // Rate limited: keep the batch and wait as long as the collector says. Not a failure.
+            // Past the plan's limit the collector drops it instead, so it isn't queued either.
             this.pausedUntil = Date.now() + err.seconds * 1000;
-            this.requeue(batch);
+            if (err.drop) this.dropped += KINDS.reduce((n, k) => n + batch[k].length, 0);
+            else this.requeue(batch);
             break;
           }
           this.failures++;
@@ -121,7 +123,11 @@ export class Transport {
           if (code >= 200 && code < 300) resolve();
           else if (code === 401) { this.once(401, 'collector rejected the app key (401). Check OBZERVER_KEY.'); resolve(); }
           else if (code === 403) { this.once(403, `collector refused this app's telemetry (403): ${errorText(text)}`); resolve(); }
-          else if (code === 429) reject(new SlowDown(Math.min(300, Math.max(1, Number(res.headers['retry-after']) || 5))));
+          else if (code === 429) {
+            const refused = /"usage"\s*:\s*"refused"/.test(text);
+            if (refused) this.once(429, `collector refused telemetry: ${errorText(text)}`);
+            reject(new SlowDown(Math.min(300, Math.max(1, Number(res.headers['retry-after']) || 5)), refused));
+          }
           else reject(new Error(`HTTP ${code} ${text.slice(0, 200)}`));
         });
       });
@@ -142,7 +148,8 @@ export class Transport {
 }
 
 class SlowDown extends Error {
-  constructor(readonly seconds: number) { super(`rate limited, retry in ${seconds}s`); }
+  /** drop: the collector refused this data for good (plan limit), so it isn't sent again. */
+  constructor(readonly seconds: number, readonly drop = false) { super(`rate limited, retry in ${seconds}s`); }
 }
 
 function errorText(body: string): string {

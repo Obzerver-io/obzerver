@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS services (
 -- Which environments each app reports from (production, staging…), for the dashboard's environment picker.
 CREATE TABLE IF NOT EXISTS service_envs (service TEXT NOT NULL, env TEXT NOT NULL, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY(service, env));
 
+-- Observability Events per UTC day, app and environment ('' = none). billed counts toward the plan's allowance.
+CREATE TABLE IF NOT EXISTS usage_daily (
+  day TEXT NOT NULL, service TEXT NOT NULL, env TEXT NOT NULL DEFAULT '',
+  requests INTEGER NOT NULL DEFAULT 0, jobs INTEGER NOT NULL DEFAULT 0, errors INTEGER NOT NULL DEFAULT 0,
+  logs INTEGER NOT NULL DEFAULT 0, spans INTEGER NOT NULL DEFAULT 0,
+  billed INTEGER NOT NULL DEFAULT 0, unbilled INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(day, service, env)
+);
+
 CREATE TABLE IF NOT EXISTS traces (
   id INTEGER PRIMARY KEY,
   trace_id TEXT NOT NULL, span_id TEXT, parent_span_id TEXT,
@@ -198,6 +207,10 @@ export class Db {
         this.raw.exec("INSERT INTO settings(k, v) VALUES('env_backfill', '1') ON CONFLICT(k) DO NOTHING");
       });
     }
+    // Before 0.12 events weren't metered: count what is still stored, so this month's usage starts right.
+    if (!(this.raw.prepare("SELECT v FROM settings WHERE k = 'usage_backfill'").get())) {
+      this.tx(() => { backfillUsage(this); this.raw.exec("INSERT INTO settings(k, v) VALUES('usage_backfill', '1') ON CONFLICT(k) DO NOTHING"); });
+    }
     // Before 0.11 keys were stored as plain text: keep them working, but keep only their hash.
     const keyCols = new Set((this.raw.prepare('PRAGMA table_info(keys)').all() as Array<{ name: string }>).map((c) => c.name));
     if (keyCols.has('key')) {
@@ -308,4 +321,17 @@ export function retention(db: Db, days: number): void {
     // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.
     db.run('DELETE FROM secret_findings WHERE ts < ?', Math.min(cutoff, Date.now() - 90 * 86400000));
   });
+}
+
+/** Rebuilds usage_daily from the raw data still stored (requests, jobs, own-code spans, errors, logs). */
+export function backfillUsage(db: Db): void {
+  const day = "strftime('%Y-%m-%d', ts / 1000, 'unixepoch')";
+  db.run('DELETE FROM usage_daily');
+  const add = (sql: string, col: string) => db.run(`INSERT INTO usage_daily(day, service, env, ${col}, billed) ${sql}
+    ON CONFLICT(day, service, env) DO UPDATE SET ${col} = ${col} + excluded.${col}, billed = billed + excluded.billed`);
+  add(`SELECT ${day} d, service, COALESCE(env, '') e, COUNT(*) n, COUNT(*) FROM traces WHERE kind = 'http' GROUP BY d, service, e`, 'requests');
+  add(`SELECT ${day} d, service, COALESCE(env, '') e, COUNT(*) n, COUNT(*) FROM traces WHERE kind = 'job' GROUP BY d, service, e`, 'jobs');
+  add(`SELECT ${day} d, service, COALESCE(env, '') e, SUM(MAX(count, 1)) n, SUM(MAX(count, 1)) FROM spans WHERE kind NOT IN ('db', 'http') GROUP BY d, service, e`, 'spans');
+  add(`SELECT ${day} d, service, COALESCE(env, '') e, COUNT(*) n, COUNT(*) FROM errors WHERE true GROUP BY d, service, e`, 'errors');
+  add(`SELECT ${day} d, service, COALESCE(env, '') e, COUNT(*) n, COUNT(*) FROM logs WHERE true GROUP BY d, service, e`, 'logs');
 }
