@@ -1,0 +1,71 @@
+// The Obzerver server, running in the page: the same routes, queries, alerts and assistant as a real
+// install, on an in-memory SQLite database (WebAssembly). The Mock Service Worker hands it every
+// /api request the dashboard makes. Nothing leaves the browser.
+import './shims/globals';
+import { initSqlite } from './shims/sqlite';
+import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
+import { createServer } from '../../server/src/server';
+import { generate, seedConfig } from '../../server/src/seed';
+import { rebuild, seedHistory } from '../../server/src/history';
+import { backfillUsage } from '../../server/src/db';
+import { DEMO_MODEL_URL } from './model';
+
+export type Server = Awaited<ReturnType<typeof createServer>>;
+
+/** How much history the demo generates on load: a lighter version of `obzerver seed`, so it starts in seconds. */
+export const DEMO = { hours: 24, rpm: 8, historyDays: 28 };
+
+let ready: Promise<Server> | null = null;
+
+const marks: [string, number][] = [];
+const mark = (l: string) => { marks.push([l, performance.now()]); };
+
+export function startEngine(onProgress: (fraction: number, label: string) => void): Promise<Server> {
+  ready ??= (async () => {
+    onProgress(0, 'Starting the database');
+    mark('start');
+    await initSqlite(wasmUrl);
+    mark('sqlite');
+    const srv = await createServer({ dbFile: ':memory:', host: '127.0.0.1', port: 0, logger: false, alertIntervalMs: 30000, defaultKey: 'obz_live_demo' } as never);
+    const now = Date.now();
+    const { release } = await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, onProgress: (f) => onProgress(0.05 + f * 0.8, 'Generating 24 hours of telemetry') });
+    mark('generate');
+    onProgress(0.86, 'Adding SLOs, a status page and history');
+    await tick();
+    seedConfig(srv.db);
+    backfillUsage(srv.db);
+    srv.usage.invalidate();
+    mark('config');
+    rebuild(srv.db, now - DEMO.hours * 3600e3);
+    mark('rebuild');
+    await tick();
+    seedHistory(srv.db, { days: DEMO.historyDays });
+    mark('history');
+    onProgress(0.95, 'Checking alerts');
+    await tick();
+    // Ask Obzeri answers with a small scripted model that runs the real tools (see model.ts).
+    await srv.app.inject({ method: 'PUT', url: '/api/settings/ai', headers: { 'content-type': 'application/json' }, payload: JSON.stringify({ provider: 'anthropic', apiKey: 'sk-ant-demo-scripted-model-0000', baseUrl: DEMO_MODEL_URL, model: 'obzeri-demo' }) });
+    await srv.alerts.evaluate();
+    mark('alerts');
+    await srv.listen();
+    console.info('[obzerver demo] ' + marks.slice(1).map(([l, t], i) => `${l} ${Math.round(t - marks[i][1])}ms`).join(' · '));
+    live(srv, release);
+    onProgress(1, 'Ready');
+    return srv;
+  })();
+  return ready;
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+/** New traffic every minute while the page is open, so Live mode and alerts move. */
+function live(srv: Server, release: number): void {
+  let last = Date.now();
+  setInterval(() => {
+    const now = Date.now();
+    // A backgrounded tab may skip minutes: fill at most the last ten.
+    const from = Math.max(last, now - 10 * 60000);
+    last = now;
+    void generate(srv.ingest, { hours: (now - from) / 3600e3, rpm: DEMO.rpm, now, release, staging: false });
+  }, 60000);
+}

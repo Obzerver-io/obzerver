@@ -128,11 +128,17 @@ const traffic = (ts: number): number => {
 
 type Batch = Required<Pick<IngestPayload, 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics'>> & IngestPayload;
 
-export interface GenerateOptions { hours?: number; rpm?: number; now?: number; onProgress?: (fraction: number) => void }
+export interface GenerateOptions {
+  hours?: number; rpm?: number; now?: number; onProgress?: (fraction: number) => void;
+  /** When shop-api 1.5.0 shipped. Live top-ups pass the seed's, so the release doesn't move. */
+  release?: number;
+  /** Also generate the staging copy of shop-api (default true). */
+  staging?: boolean;
+}
 
-export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
+export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
   const start = now - hours * 3600e3;
-  const release = now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
+  const release = releaseAt ?? now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
   const batches = new Map<string, Batch>();
   const batchFor = (service: string, version: string, instance: string): Batch => {
     const k = `${service}|${version}|${instance}`;
@@ -372,10 +378,11 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     if ((m - start) % (30 * 60000) === 0) {
       flush();
       onProgress?.((m - start) / (now - start));
-      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setTimeout(r, 0));
     }
   }
   flush();
+  if (!withStaging) return { requests: count, release };
 
   // A small staging copy of shop-api, so the demo has a second environment to switch to.
   const stagingFrom = release; // same version as production, from the release on (versions are ordered by first sighting)

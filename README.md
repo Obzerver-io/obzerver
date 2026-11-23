@@ -4,6 +4,8 @@
 
 **Zero-config observability for Express and Fastify.** Install the SDK, point it at a collector, and every request, job, error, log line, query and runtime sample streams into a dashboard. You don't wire spans by hand, run a separate collector, design a schema or build dashboards.
 
+**[Try the live demo →](https://kfiross.github.io/obzerver/)** No install, no sign-up: the dashboard and the server run in your browser on a day of generated telemetry.
+
 Obzerver is modelled on the product shape of [NestJS Observe](https://www.observe.nestjs.com/), adapted to plain Express 4/5 and Fastify 4/5 apps and fully self-hosted. It is an independent project, not affiliated with NestJS.
 
 ```
@@ -131,12 +133,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.13.0`), the minor line (`0.13`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.14.0`), the minor line (`0.14`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.13
+  ghcr.io/kfiross/obzerver:0.14
 ```
 
 Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
@@ -149,7 +151,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.13.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.14.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -409,16 +411,33 @@ All source is TypeScript (`strict`).
 packages/sdk         @obzerver/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
 packages/server      @obzerver/server: Fastify collector, query API, projects, alerts, issues, trackers, MCP, demo seeder (ESM, dist/)
 packages/dashboard   React + Vite + Tailwind + Recharts UI, built into packages/server/public
+packages/demo        the live demo: dashboard + server in the browser behind a Mock Service Worker (static site)
 examples/            express-shop (Express 5) and fastify-billing (Fastify 5), run directly as .ts
 scripts/             demo.ts launcher and traffic.ts generator
 tsconfig.base.json   shared compiler options; each package has its own tsconfig
 tsconfig.json        type-checks the .ts that Node runs directly (examples, scripts, tests)
 ```
 
+## Live demo
+
+[kfiross.github.io/obzerver](https://kfiross.github.io/obzerver/) is a static site that runs the whole product in the visitor's browser, the same way the NestJS Observe demo does, with a [Mock Service Worker](https://mswjs.io):
+
+- **The real server, not mock data.** `packages/demo` bundles `@obzerver/server`'s own routes, queries, alerts, SLOs, status pages and assistant for the browser. SQLite runs as WebAssembly (sql.js, in memory), and small stand-ins replace the Node modules it uses (`fastify`, `node:sqlite`, `node:crypto`, `node:fs`, …). The Mock Service Worker hands every `/api` request the dashboard makes to that server, so nothing leaves the browser.
+- **Data.** On load it generates 24 hours of the demo shop (shop-api, billing, shop-worker, a staging copy) with the same generator as `obzerver seed`, at a lighter rate so it starts in a few seconds, then 4 weeks of roll-ups for baselines. New traffic arrives every minute while the page is open, so Live mode and alerts move.
+- **Ask Obzeri** answers with a small scripted model that calls the real tools and writes the answer from what they return; it says so under each answer.
+- Visitors can change anything (plans, alert rules, SLOs, issues). A reload, or **Reset** in the demo bar, starts over.
+
+```bash
+npm run demo          # dev server with hot reload
+npm run build:demo    # static site in packages/demo/dist (BASE=/obzerver/ for a sub-path)
+```
+
+`.github/workflows/demo.yml` publishes it to GitHub Pages on every push to `main` (turn on Pages with *Source: GitHub Actions*).
+
 ## Tests and type checks
 
 ```bash
-npm run typecheck   # SDK, server, dashboard, and examples/scripts/tests
+npm run typecheck   # SDK, server, dashboard, demo, and examples/scripts/tests
 npm test            # builds SDK + server, then runs the TypeScript test suites against dist/
 ```
 
@@ -434,7 +453,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.13.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.14.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

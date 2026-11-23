@@ -1,7 +1,7 @@
 {
   "name": "obzerver",
   "private": true,
-  "version": "0.13.0",
+  "version": "0.14.0",
   "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
   "repository": {
@@ -16,20 +16,22 @@
     "packages/sdk",
     "packages/server",
     "packages/dashboard",
+    "packages/demo",
     "examples/express-shop",
     "examples/fastify-billing"
   ],
   "scripts": {
     "build": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && npm run build -w @obzerver/dashboard",
     "prepare": "node -e \"require('fs').existsSync('packages/sdk/src') && require('child_process').execSync('npm run build -w @obzerver/node', { stdio: 'inherit' })\"",
-    "typecheck": "tsc -b packages/server && tsc -p packages/dashboard --noEmit && tsc -p tsconfig.json",
-    "test": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/sdk/test/jobs.test.mts packages/sdk/test/release.test.mts packages/sdk/test/autoinstrument.test.mts packages/sdk/test/runtime.test.mts packages/sdk/test/secrets.test.mts packages/sdk/test/transport.test.mts packages/server/test/server.test.ts packages/server/test/trackers.test.ts packages/server/test/projects.test.ts packages/server/test/ai.test.ts packages/server/test/history.test.ts packages/server/test/runtime.test.ts packages/server/test/secrets.test.ts packages/server/test/simple.test.ts packages/server/test/security.test.ts packages/server/test/environments.test.ts packages/server/test/usage.test.ts packages/server/test/aiusage.test.ts",
+    "typecheck": "tsc -b packages/server && tsc -p packages/dashboard --noEmit && tsc -p packages/demo && tsc -p tsconfig.json",
+    "test": "npm run build -w @obzerver/node && npm run build -w @obzerver/server && node --test --test-force-exit packages/sdk/test/sdk.test.mts packages/sdk/test/jobs.test.mts packages/sdk/test/release.test.mts packages/sdk/test/autoinstrument.test.mts packages/sdk/test/runtime.test.mts packages/sdk/test/secrets.test.mts packages/sdk/test/transport.test.mts packages/server/test/server.test.ts packages/server/test/trackers.test.ts packages/server/test/projects.test.ts packages/server/test/ai.test.ts packages/server/test/history.test.ts packages/server/test/runtime.test.ts packages/server/test/secrets.test.ts packages/server/test/simple.test.ts packages/server/test/security.test.ts packages/server/test/environments.test.ts packages/server/test/usage.test.ts packages/server/test/aiusage.test.ts packages/demo/test/demo.test.ts",
     "start": "node packages/server/dist/cli.js",
     "seed": "node packages/server/dist/cli.js seed",
-    "demo": "node scripts/demo.ts",
+    "demo": "npm run dev -w @obzerver/demo",
     "traffic": "node scripts/traffic.ts",
     "screenshots": "node scripts/screenshots.ts",
-    "dev:dashboard": "npm run dev -w @obzerver/dashboard"
+    "dev:dashboard": "npm run dev -w @obzerver/dashboard",
+    "build:demo": "npm run build -w @obzerver/demo"
   },
   "engines": {
     "node": ">=22.18"
@@ -40,5 +42,8 @@
     "@types/node": "^22.20.5",
     "@types/pg": "^8.23.1",
     "typescript": "^5.9.3"
+  },
+  "overrides": {
+    "rettime": "0.11.12"
   }
 }

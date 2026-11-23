@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* Scan this folder wherever the build runs from (the demo builds from packages/demo). */
+@source "./";
 
 @theme {
   --color-bg: #0c0c11;

@@ -97,7 +97,7 @@ function App() {
   if (auth === 'loading') return <Spinner />;
   if (auth === 'login') return <Login onDone={() => setAuth('ok')} />;
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "") || undefined}>
       <ProjectScope>
       <WindowProvider>
       <ModeProvider>

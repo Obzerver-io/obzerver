@@ -2,6 +2,15 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.14.0
+
+### Added
+- **Live demo site** (`packages/demo`, published to GitHub Pages at kfiross.github.io/obzerver): a static site that runs the dashboard and the real server in the browser, behind a Mock Service Worker, like the NestJS Observe demo. SQLite runs as WebAssembly in memory, the server's Node modules are replaced by small browser stand-ins, and every `/api` call the dashboard makes is answered in the page. It generates 24 hours of the demo shop on load and keeps adding traffic every minute; Ask Obzeri uses a scripted model that runs the real tools. `npm run demo` and `npm run build:demo`; `.github/workflows/demo.yml` deploys it.
+- `generate()` (the demo seeder) takes `release` and `staging` options, so live top-ups keep the release where it was.
+
+### Changed
+- The dashboard works under a sub-path (router `basename` and status-page links follow Vite's `base`).
+
 ## v0.13.0
 
 ### Added

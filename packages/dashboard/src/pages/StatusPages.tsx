@@ -69,7 +69,7 @@ function PageAdmin({ id, onEdit, onDeleted, onChanged }: { id: number; onEdit: (
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   const p = data.page;
-  const url = `${window.location.origin}/status/${p.slug}`;
+  const url = `${window.location.origin}${import.meta.env.BASE_URL}status/${p.slug}`;
   const refresh = () => { reload(); onChanged(); };
   const active = data.incidents.filter((i) => i.status !== 'resolved');
   const past = data.incidents.filter((i) => i.status === 'resolved');
@@ -78,7 +78,7 @@ function PageAdmin({ id, onEdit, onDeleted, onChanged }: { id: number; onEdit: (
     <div className="flex flex-col gap-3 min-w-0">
       <Card title={<span className="flex items-center gap-2">{p.title}<StateTag kind={C_STATUS[data.overall].kind}>{C_STATUS[data.overall].label}</StateTag></span>}
         right={<div className="flex gap-1">
-          <a className="btn h-7" href={`/status/${p.slug}`} target="_blank" rel="noreferrer"><ExternalLink size={13} />Open public page</a>
+          <a className="btn h-7" href={`${import.meta.env.BASE_URL}status/${p.slug}`} target="_blank" rel="noreferrer"><ExternalLink size={13} />Open public page</a>
           <CopyButton text={url} label="Copy link" className="btn h-7" />
           <button className="btn h-7" onClick={() => onEdit(p)}><Pencil size={13} />Edit</button>
           <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (window.confirm(`Delete status page "${p.title}" and its incidents?`)) { await api(`/api/status-pages/${p.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button>
