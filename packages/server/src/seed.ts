@@ -49,8 +49,11 @@ class TraceBuilder {
     this.root.duration = +Math.max(total, this.cursor).toFixed(3);
     const kids = new Map<string, WireSpan[]>();
     for (const s of this.spans) if (s.parentId) { const l = kids.get(s.parentId) || []; l.push(s); kids.set(s.parentId, l); }
+    // Self time: minus every descendant inside the span (GraphQL field resolvers run after their parent returned).
+    const under = (id: string): WireSpan[] => { const out: WireSpan[] = []; const st = [...(kids.get(id) || [])]; while (st.length) { const c = st.pop()!; out.push(c); st.push(...(kids.get(c.id) || [])); } return out; };
     for (const s of this.spans) {
-      const k = (kids.get(s.id) || []).map((c) => [c.start, c.start + c.duration] as const).sort((a, b) => a[0] - b[0]);
+      const end = s.start + s.duration;
+      const k = under(s.id).map((c) => [Math.max(c.start, s.start), Math.min(c.start + c.duration, end)] as const).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
       let cov = 0; let cs = -1; let ce = -1;
       for (const [a, b] of k) { if (a > ce) { if (ce > cs) cov += ce - cs; cs = a; ce = b; } else ce = Math.max(ce, b); }
       if (ce > cs) cov += ce - cs;
@@ -293,6 +296,82 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     count++;
   }
 
+  // The storefront's GraphQL API on shop-api (the mobile app uses it). Same stories as the REST routes:
+  // 1.5.0 loads Order.items once per order (an N+1 behind a field resolver) and breaks coupons, which
+  // GraphQL reports with HTTP 200, plus client errors (signed out, bad input) that are not failures.
+  const GQL: Array<[number, 'query' | 'mutation', string | null, string]> = [
+    [0.3, 'query', 'Storefront', 'query Storefront($category: String) { products(category: $category, first: 24) { id name price inStock } }'],
+    [0.18, 'query', 'ProductDetail', 'query ProductDetail($id: ID!) { product(id: $id) { id name price description reviews { rating } } }'],
+    [0.16, 'query', 'OrderHistory', 'query OrderHistory { me { orders(first: 20) { id total status items { sku qty } } } }'],
+    [0.12, 'mutation', 'AddToCart', 'mutation AddToCart($sku: String!, $qty: Int!) { addToCart(sku: $sku, qty: $qty) { id count } }'],
+    [0.1, 'query', 'Me', 'query Me { me { id email plan } }'],
+    [0.08, 'mutation', 'ApplyCoupon', 'mutation ApplyCoupon($code: String!) { applyCoupon(code: $code) { total discount } }'],
+    [0.06, 'query', null, '{ categories { slug name } }'],
+  ];
+  function graphqlRequest(ts: number): void {
+    const version = ts >= release ? '1.5.0' : '1.4.0';
+    const batch = batchFor('shop-api', version, pick(shopInstances));
+    const userId = chance(0.8) ? pick(USERS) : null;
+    let r = rnd();
+    const [, type, operation, document] = GQL.find(([p]) => (r -= p) < 0) ?? GQL[0];
+    const label = operation ?? '{ categories }';
+    const traceId = hex(16);
+    const t = new TraceBuilder(`${type.toUpperCase()} ${label}`);
+    t.add(t.root, 'jsonParser', 'middleware', logn(0.2, 0.3));
+    t.add(t.root, 'corsMiddleware', 'middleware', logn(0.05, 0.3));
+    const h = t.add(t.root, 'ApolloServer.executeHTTPGraphQLRequest', 'handler', 0, undefined, { advance: false });
+    t.cursor = h.start + 0.6; // parse + validate
+    const op = t.add(h, `${type} ${label}`, 'graphql', 0, { type, operation }, { advance: false });
+    t.cursor = op.start + 0.1;
+    const resolver = (parent: WireSpan, name: string): WireSpan => { const x = t.add(parent, name, 'resolver', 0, undefined, { advance: false }); t.cursor = x.start + 0.05; return x; };
+    const q = (parent: WireSpan, key: SqlKey, med = 2): WireSpan => t.add(parent, sqlName(key), 'db', logn(med, 0.45), { system: 'postgres', statement: SQL[key] });
+    let errors = 0;
+    let clientErrors = 0;
+    let err: SeedError | null = null;
+    switch (operation) {
+      case 'Storefront': { const x = resolver(op, 'Query.products'); t.add(x, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET' }); if (chance(0.35)) q(x, 'products', 6); t.close(x, 0.1); break; }
+      case 'ProductDetail': { const x = resolver(op, 'Query.product'); q(x, 'product', 1.5); t.close(x, 0.1); const rv = resolver(op, 'Product.reviews'); t.add(rv, 'SELECT reviews', 'db', logn(2.2, 0.4), { system: 'postgres', statement: 'SELECT rating FROM reviews WHERE product_id = ?' }); t.close(rv, 0.1); break; }
+      case 'OrderHistory': {
+        if (!userId) { clientErrors++; const me = resolver(op, 'Query.me'); t.close(me, 0.05); break; }
+        const me = resolver(op, 'Query.me'); q(me, 'user', 1.2); t.close(me, 0.05);
+        const orders = resolver(op, 'User.orders'); q(orders, 'orders', 4); t.close(orders, 0.05);
+        // 1.5.0: Order.items has no DataLoader, so it runs once per order.
+        const n = version === '1.5.0' ? 12 + Math.floor(rnd() * 9) : 1;
+        if (n > 1) {
+          const items = t.add(orders, 'Order.items', 'resolver', logn(1.4, 0.3) * n, { collapsed: n }, { count: n, advance: false });
+          t.add(items, 'SELECT order_items', 'db', items.duration * 0.85, { system: 'postgres', statement: SQL.orderItems, collapsed: n }, { count: n, at: items.start + 0.05 });
+          t.cursor = items.start + items.duration;
+        } else { const items = resolver(orders, 'Order.items'); t.add(items, 'SELECT order_items', 'db', logn(3, 0.4), { system: 'postgres', statement: 'SELECT * FROM order_items WHERE order_id = ANY(?)' }); t.close(items, 0.05); }
+        break;
+      }
+      case 'AddToCart': { const x = resolver(op, 'Mutation.addToCart'); if (chance(0.06)) { clientErrors++; t.close(x, 0.05); break; } q(x, 'product', 1.5); q(x, 'cart', 2); t.close(x, 0.1); break; }
+      case 'Me': { const x = resolver(op, 'Query.me'); if (!userId) clientErrors++; else q(x, 'user', 1.2); t.close(x, 0.05); break; }
+      case 'ApplyCoupon': {
+        const x = resolver(op, 'Mutation.applyCoupon'); q(x, 'coupon', 1.5);
+        if (version === '1.5.0' && chance(0.25)) { errors++; err = ERR.coupon; x.error = ERR.coupon.message; }
+        t.close(x, 0.1); break;
+      }
+      default: { const x = resolver(op, 'Query.categories'); t.add(x, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET' }); t.close(x, 0.05); break; }
+    }
+    t.close(op, 0.2);
+    if (errors) op.error = err!.message;
+    t.close(h, 0.4);
+    const total = t.finish(t.cursor + 0.3);
+    const route = label;
+    const tr = baseTrace(t, {
+      traceId, kind: 'http', name: `${type.toUpperCase()} ${route}`, method: type.toUpperCase(), route, path: '/graphql',
+      status: 200, ts: Math.round(ts), duration: total, userId, failed: errors > 0,
+    });
+    tr.graphql = { type, operation, fields: [/\{\s*(\w+)/.exec(document)?.[1] ?? 'products'], document, errors, clientErrors };
+    if (err) {
+      Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });
+      batch.errors.push(errorEvent(err, tr, tr.name, userId, version, false));
+      log(batch, ts + total, 'error', `${err.class}: ${err.message}`, traceId, op.id, 'ApolloServer');
+    } else if (clientErrors) log(batch, ts + total, 'info', `GraphQL ${label}: ${operation === 'AddToCart' ? 'BAD_USER_INPUT qty must be at least 1' : 'UNAUTHENTICATED'}`, traceId, op.id, 'ApolloServer');
+    batch.traces.push(tr);
+    count++;
+  }
+
   const JOB_FN: Record<string, string> = { 'send-email': 'EmailJob.process', 'generate-invoice': 'InvoiceJob.process', 'sync-inventory': 'InventorySync.run', 'cleanup-carts': 'CartCleanup.run' };
 
   function job(ts: number, name: keyof typeof JOB_FN & string, queue: string): void {
@@ -330,6 +409,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
   for (let m = start; m < now; m += 60000) {
     const n = Math.max(0, Math.round(rpm * traffic(m) * (0.8 + rnd() * 0.4)));
     for (let i = 0; i < n; i++) shopRequest(m + rnd() * 60000);
+    for (let i = 0; i < Math.round(n * 0.3); i++) graphqlRequest(m + rnd() * 60000);
     for (let i = 0; i < Math.round(n * 0.15); i++) billingCall(null, m + rnd() * 60000, hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false);
     for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');
     for (let i = 0; i < Math.round(n * 0.05); i++) job(m + rnd() * 60000, 'generate-invoice', 'invoices');

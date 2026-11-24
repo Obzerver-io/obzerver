@@ -58,16 +58,16 @@ const TOOLS: Tool[] = [
     run: (db, a) => { const o = Q.overview(db, win(a)); return { kpis: o.kpis, firing: o.firing, topByTime: o.topByTime.map(withoutSpark), slowest: o.slowest.map(withoutSpark), mostFailing: o.mostFailing.map(withoutSpark) }; },
   },
   {
-    name: 'list_operations', description: 'Routes (kind=http) or jobs (kind=job) with calls, failure rate, avg/p95 latency and total time. Sort by calls, p95, failureRate or totalTime.',
-    inputSchema: schema({ ...common, kind: { type: 'string', enum: ['http', 'job'] }, sort: { type: 'string', enum: ['calls', 'p95', 'failureRate', 'totalTime'] }, limit: { type: 'number' } }),
+    name: 'list_operations', description: 'Routes (kind=http) or jobs (kind=job) with calls, failure rate, avg/p95 latency and total time. Sort by calls, p95, failureRate or totalTime. GraphQL operations are requests named like "QUERY GetOrders" or "MUTATION PlaceOrder"; protocol=graphql lists only those, protocol=http only plain routes.',
+    inputSchema: schema({ ...common, kind: { type: 'string', enum: ['http', 'job'] }, protocol: { type: 'string', enum: ['http', 'graphql'] }, sort: { type: 'string', enum: ['calls', 'p95', 'failureRate', 'totalTime'] }, limit: { type: 'number' } }),
     run: (db, a) => {
       const key = (['calls', 'p95', 'failureRate', 'totalTime'] as const).find((k) => k === a.sort) ?? 'calls';
-      return Q.operations(db, win(a), a.kind || 'http').sort((x, y) => (y[key] ?? 0) - (x[key] ?? 0)).slice(0, a.limit || 25).map(withoutSpark);
+      return Q.operationsBy(db, win(a), a.kind || 'http', a.protocol).sort((x, y) => (y[key] ?? 0) - (x[key] ?? 0)).slice(0, a.limit || 25).map(withoutSpark);
     },
   },
   {
     name: 'get_operation', description: 'One route or job: stats, status codes, latency histogram, where the time goes (own time per span), error groups, and recent executions.',
-    inputSchema: schema({ ...common, name: { type: 'string', description: 'e.g. "GET /orders/:id"' }, kind: { type: 'string', enum: ['http', 'job'] }, filter: { type: 'string', enum: ['all', 'failed', 'slow'] } }, ['name']),
+    inputSchema: schema({ ...common, name: { type: 'string', description: 'e.g. "GET /orders/:id" or "QUERY GetOrders"' }, kind: { type: 'string', enum: ['http', 'job'] }, filter: { type: 'string', enum: ['all', 'failed', 'slow'] } }, ['name']),
     run: (db, a) => { const { series: _s, band: _b, ...r } = Q.operation(db, win(a), { kind: a.kind || 'http', name: a.name, service: a.service, filter: a.filter || 'all', limit: 15 }); return r; },
   },
   {

@@ -20,7 +20,14 @@ export interface HttpOptions {
   capture?: false | CaptureOptions;
 }
 
-export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron';
+export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron' | 'graphql';
+
+export interface GraphqlOptions {
+  /** Send the operation's query text (comments and whitespace removed, variables never sent). Default true */
+  captureDocument?: boolean;
+  /** A span for every resolver the schema defines. Default true */
+  resolverSpans?: boolean;
+}
 
 export interface ObzerverOptions {
   /** Ingest key from the dashboard. Default: OBZERVER_KEY */
@@ -68,6 +75,8 @@ export interface ObzerverOptions {
   sourceContext?: false | SourceContextOptions;
   redaction?: false | RedactionOptions;
   http?: HttpOptions;
+  /** GraphQL operations (Apollo Server, Mercurius, graphql-yoga, graphql-http, …). */
+  graphql?: GraphqlOptions;
   instrument?: Partial<Record<InstrumentationName, boolean>>;
   /** Directory used to resolve the app's package.json and modules. Default process.cwd() */
   cwd?: string;
@@ -95,5 +104,6 @@ export interface ResolvedOptions {
   spanCollapse: false | { threshold: number; keepSlowest: number };
   sourceContext: false | SourceContextOptions;
   http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
+  graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
 }

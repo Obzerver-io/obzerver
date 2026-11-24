@@ -26,7 +26,24 @@ export interface WireSpan {
   error?: string;
 }
 
-export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'http';
+export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'http' | 'graphql' | 'resolver';
+
+/** A GraphQL request: the operation it ran and what came back. */
+export interface GraphqlInfo {
+  type: 'query' | 'mutation' | 'subscription';
+  /** The operation's name; null for an anonymous operation (it is then named by its root fields). */
+  operation: string | null;
+  /** Root fields the operation selects. */
+  fields: string[];
+  /** The query text, when captured (comments and whitespace removed, cut to 4 KB). */
+  document?: string;
+  /** Errors in the result from resolvers that threw: these fail the request even when HTTP says 200. */
+  errors: number;
+  /** Errors the client caused (bad input, unauthenticated, not found): handled, like a 4xx. */
+  clientErrors: number;
+  /** Operations in a batched request. */
+  batch?: number;
+}
 
 export interface CaptureData {
   reason: 'failed' | 'error' | 'slow';
@@ -59,6 +76,8 @@ export interface WireTrace {
   attempt: number | null;
   sampled: boolean;
   spans?: WireSpan[];
+  /** Set for GraphQL requests: method is then QUERY, MUTATION or SUBSCRIPTION and route the operation. */
+  graphql?: GraphqlInfo;
 }
 
 export interface WireError {

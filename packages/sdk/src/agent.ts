@@ -14,6 +14,7 @@ import { instrumentFastify } from './instrument/fastify';
 import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
 import { patchConsole } from './instrument/console';
 import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
+import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from './instrument/graphql';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { RuntimeSampler, Metrics } from './runtime';
 import type { AgentHooks } from './agent-types';
@@ -29,7 +30,7 @@ export const SDK_VERSION: string = (JSON.parse(fs.readFileSync(path.join(__dirna
 export const DEFAULT_AUTO_INSTRUMENT = ['**/*.service.{ts,mts,cts,js,mjs,cjs}', '**/*.repository.{ts,mts,cts,js,mjs,cjs}'] as const;
 
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
-const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron'] as const;
+const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql'] as const;
 /** Packages that ship separate ESM builds: ESM imports are routed to the patched CommonJS copy. */
 // Packages whose ESM imports are routed through the resolve hook so they get patched
 // (dual packages would otherwise load an unpatched ESM copy, and CJS-only ones can
@@ -98,7 +99,8 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       getUserId: options.http?.getUserId ?? null,
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, ...(options.instrument || {}) },
+    graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, ...(options.instrument || {}) },
   };
 }
 
@@ -117,6 +119,7 @@ interface EmitFields {
   queue?: string | null;
   queueWait?: number | null;
   attempt?: number | null;
+  graphql?: import('./protocol').GraphqlInfo;
 }
 
 export interface JobMeta { name?: string; queue?: string; attempt?: number; queueWait?: number | null }
@@ -177,7 +180,7 @@ export class Agent implements AgentHooks {
   }
 
   // ---------------------------------------------------------------- modules
-  applyPatch(name: ModuleName, exportsObj: unknown): unknown {
+  applyPatch(name: ModuleName, exportsObj: unknown, file?: string): unknown {
     if (!exportsObj || this.patched.has(exportsObj)) return exportsObj;
     const ins = this.options.instrument;
     try {
@@ -188,6 +191,7 @@ export class Agent implements AgentHooks {
       else if (name === 'bullmq' && ins.bullmq && patchBullmq(exportsObj, this)) this.frameworks.add('bullmq');
       else if (name === 'node-cron' && ins.nodeCron && patchNodeCron(exportsObj, this)) this.frameworks.add('node-cron');
       else if (name === 'cron' && ins.cron && patchCron(exportsObj, this)) this.frameworks.add('cron');
+      else if (name === 'graphql' && ins.graphql && file && patchGraphql(this, file)) this.frameworks.add('graphql');
       this.patched.add(exportsObj);
     } catch (e) { this.debug(`failed to instrument ${name}`, e); }
     return exportsObj;
@@ -220,7 +224,7 @@ export class Agent implements AgentHooks {
     for (const n of MODULE_NAMES) {
       try {
         const resolved = require.resolve(n, { paths: [this.cwd] });
-        if (require.cache[resolved] || declared.has(n)) this.applyPatch(n, require(resolved));
+        if (require.cache[resolved] || declared.has(n)) this.applyPatch(n, require(resolved), resolved);
       } catch { /* not installed */ }
     }
     this.routeEsmImports();
@@ -236,11 +240,11 @@ export class Agent implements AgentHooks {
       const load = function (this: unknown, request: string, ...rest: unknown[]) {
         // App files (relative or absolute paths) may hold classes to auto-instrument.
         let file: string | null = null;
-        if (agent.autoMatch && (request.startsWith('.') || path.isAbsolute(request))) {
+        if (request === 'graphql' || (agent.autoMatch && (request.startsWith('.') || path.isAbsolute(request)))) {
           try { file = Module._resolveFilename(request, rest[0], rest[1] as boolean | undefined); } catch { /* let load throw */ }
         }
         const out = origLoad.call(this, request, ...rest);
-        if ((MODULE_NAMES as readonly string[]).includes(request)) agent.applyPatch(request as ModuleName, out);
+        if ((MODULE_NAMES as readonly string[]).includes(request)) agent.applyPatch(request as ModuleName, out, file ?? undefined);
         else if (file && agent.autoMatch!(file)) agent.autoInstrumentModule(file, out);
         return out;
       } as typeof origLoad;
@@ -340,19 +344,33 @@ export class Agent implements AgentHooks {
       trace.root.finish();
       const aborted = !res.writableFinished;
       const status = aborted ? 499 : res.statusCode;
-      const route = trace.route || (status === 404 ? null : normalizePath(trace.path));
-      trace.name = `${trace.method} ${route || '(unmatched)'}`;
+      const httpRoute = trace.route || (status === 404 ? null : normalizePath(trace.path));
       const fwReq = (trace.frameworkRequest || req) as { user?: Record<string, unknown>; body?: unknown };
+      // GraphQL: named after the operation (QUERY GetOrders), not the endpoint (POST /graphql).
+      let gql = trace.graphql;
+      if (!gql && this.options.instrument.graphql && /graphql/i.test(trace.path) && (trace.method === 'POST' || trace.method === 'GET')) {
+        // Never reached execute() (a parse or validation error): name it from the request.
+        const q = trace.method === 'GET' ? Object.fromEntries(new URLSearchParams(String(req.url || '').split('?')[1] || '')) : fwReq.body;
+        const op = operationFromBody(q);
+        // A query that didn't run failed parsing or validation, whatever status the server chose.
+        if (op) gql = { ...op, errors: 0, clientErrors: status < 500 ? 1 : 0 };
+      }
+      const method = gql ? gql.type.toUpperCase() : trace.method;
+      const route = gql ? operationLabel(gql) : httpRoute;
+      trace.name = `${method} ${route || '(unmatched)'}`;
+      const gqlFailed = !!gql && gql.errors > 0;
       let userId = trace.userId;
       try {
         if (!userId && this.options.http.getUserId) userId = (this.options.http.getUserId(fwReq) ?? null) as string | null;
         if (!userId && fwReq.user) userId = (fwReq.user.id ?? fwReq.user.sub ?? fwReq.user.userId ?? null) as string | null;
       } catch { /* user hook failed */ }
-      const unhandled = status >= 500;
+      const unhandled = status >= 500 || gqlFailed;
       const duration = trace.root.duration;
       const errorEvents = trace.errors.map((e) => {
         const s = statusOf(e.raw);
-        return this.makeErrorEvent(e.raw, trace, { status, unhandled: unhandled && (s === undefined || s >= 500), route: trace.name });
+        // A GraphQL client error (bad input, unauthenticated) is handled even when the operation failed.
+        const client = !!gql && !!e.raw && typeof e.raw === 'object' && CLIENT_ERRORS.has(e.raw);
+        return this.makeErrorEvent(e.raw, trace, { status, unhandled: unhandled && !client && (gqlFailed || s === undefined || s >= 500), route: trace.name });
       });
       const cap = this.options.http.capture;
       let capture: CaptureData | undefined;
@@ -372,7 +390,9 @@ export class Agent implements AgentHooks {
         }
       }
       this.emitTrace(trace, {
-        method: trace.method, route: route || '(unmatched)', path: this.redactor.string(trace.path), status,
+        graphql: gql ? { ...gql, document: gql.document ? this.redactor.string(gql.document) : undefined } : undefined,
+        failMessage: gqlFailed ? `${gql!.errors} GraphQL error${gql!.errors === 1 ? '' : 's'} in the response` : null,
+        method, route: route || '(unmatched)', path: this.redactor.string(trace.path), status,
         userId: userId != null ? String(userId) : null, unhandled, capture, errorEvents,
         slow: !!cap && duration >= cap.slowerThanMs,
       });
@@ -405,10 +425,17 @@ export class Agent implements AgentHooks {
       if (!children.has(s.parentId)) children.set(s.parentId, []);
       children.get(s.parentId)!.push(s);
     }
-    // Self time = own duration minus the union of child intervals.
+    // Self time = own duration minus the union of its descendants' intervals inside it. Descendants, not only
+    // children: GraphQL runs a field's resolvers after its parent's resolver has returned, so they sit outside it.
+    const descendants = (id: string): typeof trace.spans => {
+      const out: typeof trace.spans = [];
+      const stack = [...(children.get(id) || [])];
+      while (stack.length) { const c = stack.pop()!; out.push(c); stack.push(...(children.get(c.id) || [])); }
+      return out;
+    };
     const selfOf = (s: typeof trace.spans[number]): number => {
       const end = s.end!;
-      const kids = (children.get(s.id) || []).map((c) => [Math.max(c.start, s.start), Math.min(c.end!, end)] as const).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
+      const kids = descendants(s.id).map((c) => [Math.max(c.start, s.start), Math.min(c.end!, end)] as const).filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
       let covered = 0; let curS = -1; let curE = -1;
       for (const [a, b] of kids) {
         if (a > curE) { if (curE > curS) covered += curE - curS; curS = a; curE = b; } else curE = Math.max(curE, b);
@@ -480,6 +507,7 @@ export class Agent implements AgentHooks {
       attempt: f.attempt ?? null,
       sampled: keepSpans,
       spans: keepSpans ? this.serializeSpans(trace) : undefined,
+      ...(f.graphql ? { graphql: f.graphql } : {}),
     });
   }
 

@@ -46,7 +46,9 @@ Environment:
   OBZERVER_PUBLIC_URL (links in alerts), OBZERVER_OPEN_INGEST=true (accept telemetry without a key),
   OBZERVER_DEFAULT_KEY (fixed key on first run), OBZERVER_INGEST_RATE (20 requests/s per key, 0 = no limit),
   OBZERVER_TRUST_PROXY (who may set X-Forwarded-For: private networks by default; true, false or CIDRs),
-  OBZERVER_PLAN (usage plan on first start: self-hosted (default, no limits), free, pro, scale or enterprise)`);
+  OBZERVER_PLAN (usage plan on first start: self-hosted (default, no limits), free, pro, scale or enterprise),
+  OBZERVER_INGEST_QUEUE (batches waiting to be written before senders are told to retry later, default 100),
+  OBZERVER_SHED_LAG_MS (event-loop lag that does the same, default 500), OBZERVER_BACKGROUND_CHECKPOINT (true)`);
   process.exit(0);
 }
 

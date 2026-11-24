@@ -29,6 +29,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | ![Service map](docs/screenshots/service-map.png) | ![SLO with error budget burn-down](docs/screenshots/slo.png) |
 | ![Integrations](docs/screenshots/integrations.png) | ![Public status page](docs/screenshots/status-page.png) |
 | ![Usage in Observability Events](docs/screenshots/usage.png) | ![Ask Obzeri tokens and budgets](docs/screenshots/usage-ask-obzeri.png) |
+| ![GraphQL operations under Requests](docs/screenshots/requests-graphql.png) | ![A GraphQL execution with resolver spans](docs/screenshots/execution-graphql.png) |
 
 *Screenshots are regenerated from the seeded demo for every release: `npm run build && npm run screenshots` (needs Playwright with Chromium).*
 
@@ -41,6 +42,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Environments** | Apps report their environment (`OBZERVER_ENV` or `NODE_ENV`), and a picker next to the app picker narrows every view to one: overview, requests, jobs, traces, errors, logs, queries, profiler, metrics, service map, Simple mode and the assistant's tools (`environment` argument). The same app can report from several environments. Shown once apps report from more than one; the choice is part of the URL. Baselines (*usual*), long-term history, releases, alerts, SLOs and secret leaks still cover all of an app's environments, so with an environment picked the *vs usual* comparisons are hidden rather than mixed. |
 | **Security** | No open dashboard by default (a password is generated and printed once). Keys and tokens are stored as hashes and shown once. **Ingest keys** can be limited to one environment, **read keys** give scripts and CI read-only API access to one project, and any key can expire, be rotated or revoked. Rate limits on password guesses, wrong keys and requests per key. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
+| **GraphQL** | A second tab under Requests. Each GraphQL request is named after its **operation** (`QUERY GetOrders`, `MUTATION PlaceOrder`; anonymous ones by their root fields) instead of `POST /graphql`, with a span for the operation and one per resolver, nested by field, so a field resolver that runs once per item shows up as `Order.items ×19`. A resolver that throws **fails the request even though HTTP says 200**; client errors (bad input, unauthenticated, not found) are recorded as handled. Works with Apollo Server, Mercurius, graphql-yoga and graphql-http, with no setup. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working), grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
 | **Logs** | `console`, pino (`obzerver.pino()`) and `obzerver.log()`, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
@@ -133,12 +135,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.14.0`), the minor line (`0.14`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.15.0`), the minor line (`0.15`, which follows fixes) and `latest`.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.14
+  ghcr.io/kfiross/obzerver:0.15
 ```
 
 Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
@@ -151,7 +153,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.14.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.15.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -198,12 +200,16 @@ What the image does:
 | `http.ignore` | `['/favicon.ico']` | Strings, regexes, `{ method, path }` or predicates |
 | `http.getUserId` | `req.user.id`/`sub` | Users view |
 | `http.capture` | headers on failure | `{ headers: [...], body: true \| { maxBytes }, slowerThanMs: 2000 }` |
-| `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `console` |
+| `graphql.captureDocument` | `true` | Send each operation's query text (comments and whitespace removed, cut to 4 KB, redacted). Variables are never sent |
+| `graphql.resolverSpans` | `true` | A span for every resolver the schema defines (default property resolvers get none) |
+| `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `graphql`, `console` |
 | `enabled` | `true` | `false` makes the SDK a no-op |
 
 API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
 
 How it works: the SDK gives every incoming request on any `http`/`https` server its own `AsyncLocalStorage` context, so plain `http.createServer` apps are traced too. Express is instrumented through its public `Router`/`Route` prototypes, preserving handler arity so error handlers still work. Fastify is instrumented via `onRoute`/`onRequest`/`onError` hooks. Database drivers and job libraries (BullMQ `Worker`, `node-cron`, `cron`'s `CronJob`) are patched at the prototype level; ESM `import`s of them are routed to the patched copy with `module.registerHooks`, so `import { Worker } from 'bullmq'` is covered too. Telemetry the SDK can't send because of a crash is spooled to disk and sent on next start.
+
+GraphQL: every GraphQL server for Express and Fastify runs operations through graphql-js's `execute()` (16 and 17), which the SDK wraps. The request takes the operation's name, and its method becomes the operation type (`QUERY`, `MUTATION`, `SUBSCRIPTION`), which is how the dashboard tells GraphQL operations from HTTP routes. Each resolver the schema defines gets a span, parented by field path, so `Order.items` sits under `User.orders` even though GraphQL runs it after that resolver has returned; repeated calls collapse like any repeated spans. Errors are read from the result: one with a client code (`BAD_USER_INPUT`, `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, …) or a 4xx status on the thrown error is handled, anything else fails the request. A query that fails parsing or validation never reaches `execute()`; when the server parsed the body (Express or Fastify), it is still named after its operation and counted as a client error. Apollo Server's standalone server reads the body itself, so its invalid queries stay `POST /`. Subscriptions over WebSockets are not traced yet.
 
 ## Server reference (`@obzerver/server`)
 
@@ -214,6 +220,9 @@ How it works: the SDK gives every incoming request on any `http`/`https` server 
 | `HOST` | `0.0.0.0` | Listen address. On `127.0.0.1`/`localhost` the dashboard needs no password |
 | `OBZERVER_PASSWORD` | generated | Dashboard and API password (session cookie). Unset: `obzerver start` generates one, prints it once and keeps its hash; `obzerver password` sets a new one. `off` leaves the dashboard open |
 | `OBZERVER_INGEST_RATE` | `20` | Telemetry requests per second per ingest key (bursts up to 10× that); `0` turns it off. An SDK that hits it waits for `Retry-After` and keeps its data |
+| `OBZERVER_INGEST_QUEUE` | `100` | Batches waiting to be written before new ones get *busy, retry later* (`429` + `Retry-After`, sent before the body is read). The SDK keeps the batch and sends it again, so nothing is lost and the server doesn't run out of memory |
+| `OBZERVER_SHED_LAG_MS` | `500` | Same, when the event loop falls this far behind (p99 over the last half second) |
+| `OBZERVER_BACKGROUND_CHECKPOINT` | `true` | Copy the SQLite write-ahead log into the database from a worker thread instead of in the middle of a commit. `false` goes back to SQLite's automatic checkpoint |
 | `OBZERVER_TRUST_PROXY` | private networks | Which proxies may set `X-Forwarded-For` (used for rate limits by address): `true`, `false`, or addresses/CIDRs. Defaults to loopback and private ranges, so a reverse proxy on the same host or Docker network works and a client on the internet can't fake its address |
 | `OBZERVER_RETENTION_DAYS` | `7` | Raw data: traces, spans, logs, errors (on Self-hosted; other plans set their own) |
 | `OBZERVER_PLAN` | `self-hosted` | Usage plan on first start: `self-hosted`, `free`, `pro`, `scale` or `enterprise`. After that it's changed in **Usage**, and the stored plan wins |
@@ -438,10 +447,31 @@ npm run build:demo    # static site in packages/demo/dist (BASE=/obzerver/ for a
 
 ```bash
 npm run typecheck   # SDK, server, dashboard, demo, and examples/scripts/tests
+npm run loadtest    # the collector under a flood of events (see Load testing)
 npm test            # builds SDK + server, then runs the TypeScript test suites against dist/
 ```
 
 The tests run the compiled SDK against real Express 5 and Fastify 5 servers and a stub collector. They cover route templates, span kinds and nesting, self time, distributed parent/child links, errors with source context, redaction, jobs, logs and metrics. On the server side they cover ingest auth and gzip, every read endpoint on seeded data, release verdicts, alert transitions, issue verification, MCP, password protection, webhook and email delivery (fake SMTP server), SLO budgets and burn alerts, status pages, incidents and auto incidents. Job tests run real `node-cron` and `cron`, and BullMQ against Redis when `REDIS_URL` (default `redis://127.0.0.1:6380`) is reachable.
+
+## Load testing
+
+`npm run loadtest` checks that the collector stays fast, stays up and loses nothing under a flood of events:
+
+```bash
+npm run loadtest                                       # starts its own server on a temp database
+npm run loadtest -- --stages 20,50,100 --step 30s      # your own ramp (batches per second)
+npm run loadtest -- --soak 2h --rate 30                # one long steady stage: memory and disk over time
+npm run loadtest -- --url https://obz.example.com --key obz_live_… --read-key obz_read_…   # a running server
+```
+
+It sends the demo shop's traffic (requests with spans, errors, logs, jobs, GraphQL) as SDK-sized gzip batches from many simulated apps, at each stage's rate, while two people read the dashboard. It probes `/healthz` and samples the server's memory. Batches the server answers *busy* for are sent again after `Retry-After`, the way the SDK does. The report gives, per stage: throughput, ingest p50/p95/p99, pushbacks, errors, timeouts, dashboard read latency (by page), `/healthz` p99 and memory. Then:
+
+- **Sustained**: the highest rate with no errors, ingest p95 within `--p95` (default 250 ms) and at least 95% of the target delivered, in events per second and per day.
+- **Limit**: the first stage that missed, and why.
+- **Correctness**: the events the server counts against the events it accepted. Anything missing fails the run (exit code 1), as do server errors.
+- Memory at start, peak and end, and database bytes per event.
+
+Run it from another machine (`--url`) for numbers past a few hundred batches a second, so the generator doesn't share the CPU with the server. Testing a running server: raise `OBZERVER_INGEST_RATE` there, or the per-key limit is what you measure.
 
 ## Publishing to npm
 
@@ -453,7 +483,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.14.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.15.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
@@ -464,5 +494,6 @@ Every release is tagged in git, and all packages share one version number. Versi
 - Express and Fastify have no DI container, so service classes are found by **file name** (`*.service.ts`, `*.repository.ts`, or your own `autoInstrument` globs) instead of by Nest providers. Other classes take one `instrument(MyClass)` call. Bundled apps (one file from esbuild/webpack) need `instrument()`, since there are no separate files to match.
 - Projects, but no user accounts: one dashboard password per installation. Teams, roles, SSO and payment are not included: plans and usage are metered and enforced, but nothing is charged.
 - Not included: Jira (GitHub, Linear, ClickUp and Trello are), production "rules", custom domains for status pages, and email subscriptions to status pages.
-- SQLite is fine for a few million events a day on one box. For more, put the collector behind a queue or shard by service.
+- One collector on SQLite: on a 2-vCPU box (shared with the load generator), about 6,000 events/s with ingest p95 under 250 ms while the dashboard is in use, and around 11,000 events/s at its limit, where it starts answering *busy, retry later*. That is several hundred million events a day; run `npm run loadtest` on your own hardware. Past that, shard by service (one collector per group of apps) or put a queue in front. At those volumes the dashboard's widest views (24 h over hundreds of millions of rows) get slow before ingest does.
+- GraphQL subscriptions over WebSockets, batching across HTTP requests, and persisted-query registries aren't traced separately; a batched request is named after its first operation, with the count on the execution.
 - Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `obzerver.wrap()` or `obzerver.span()`.

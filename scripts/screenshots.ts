@@ -99,6 +99,7 @@ async function main() {
   const failed = db.prepare(`SELECT t.id FROM traces t JOIN errors e ON e.trace_id = t.trace_id WHERE t.failed = 1 AND e.handled = 0 AND e.frames IS NOT NULL AND e.frames <> '[]'
     ORDER BY t.ts DESC LIMIT 1`).get() as Json | undefined;
   const secret = db.prepare("SELECT fingerprint FROM secret_groups WHERE status = 'open' ORDER BY last_seen DESC LIMIT 1").get() as Json | undefined;
+  const gqlRow = db.prepare("SELECT id FROM traces WHERE name = 'QUERY OrderHistory' AND version = '1.5.0' AND sampled = 1 ORDER BY duration DESC LIMIT 1").get() as { id: number } | undefined;
   db.close();
 
   // Ask Obzeri's cost controls: prices for the model, and a monthly budget in dollars.
@@ -128,6 +129,9 @@ async function main() {
   // Advanced mode
   await shot('overview', '/?range=24h&mode=advanced');
   await shot('requests', '/requests?range=24h');
+  // GraphQL: the operations tab, and one OrderHistory execution (the 1.5.0 N+1 behind Order.items).
+  await shot('requests-graphql', '/requests?range=24h&tab=graphql');
+  if (gqlRow) await shot('execution-graphql', `/executions/${gqlRow.id}`, async () => { await page.locator('text=Waterfall').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' })).catch(() => {}); });
   if (distributed) await shot('execution-distributed', `/executions/${distributed.id}`);
   if (failed) await shot('execution-error', `/executions/${failed.id}`, async () => { await page.locator('text=/source|Stack/i').first().scrollIntoViewIfNeeded().catch(() => {}); });
   await shot('operation', `/operations/http/shop-api/${encodeURIComponent('POST /checkout')}?range=24h`);

@@ -54,7 +54,7 @@ export default function Execution() {
             <span>{time(e.ts, true)}</span>
             <span className="font-medium text-ink">{ms(e.duration)}</span>
             <span>{e.service}{e.version && <span className="mono text-mute">@{e.version}</span>}</span>
-            {e.path && e.kind === 'http' && <span className="mono text-mute">{e.method} {e.path}</span>}
+            {e.path && e.kind === 'http' && <span className="mono text-mute">{e.graphql ? `GraphQL ${e.path}` : `${e.method} ${e.path}`}</span>}
             {e.userId && <Link className="link" to={link(`/users/${enc(e.userId)}`)}>{e.userId}</Link>}
             <span className="mono text-mute text-[11.5px]">trace {e.traceId}</span>
           </div>
@@ -73,7 +73,7 @@ export default function Execution() {
       </div>
 
       <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-3">
-        <Card title="Compared with this route">
+        <Card title={e.graphql ? "Compared with this operation" : "Compared with this route"}>
           {b.samples ? (
             <div className="flex flex-col gap-2">
               <div className="text-[15px]">
@@ -81,7 +81,7 @@ export default function Execution() {
                   ? <>Slower than <b style={{ color: b.slowerThanPct >= 95 ? '#ffb38a' : undefined }}>{b.slowerThanPct}%</b> of calls</>
                   : <>Faster than <b>{100 - b.slowerThanPct}%</b> of calls</>}
               </div>
-              <KV items={[['Route average', ms(b.avg)], ['Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`],
+              <KV items={[[e.graphql ? 'Operation average' : 'Route average', ms(b.avg)], [e.graphql ? 'Operation p95' : 'Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`],
                 ...(data.usual?.p95 ? [['Usual at this hour', <span key="u">p95 {ms(data.usual.p95.expected)} <span className="text-mute">(normal up to {ms(data.usual.p95.high)})</span>{data.usual.vsUsualP95 >= 2 && <b style={{ color: '#ffb38a' }}> · {data.usual.vsUsualP95}× usual</b>}</span>] as [string, any]] : [])]} />
               {data.usual && <div className="text-mute text-[11.5px]">Usual = {data.usual.description}.</div>}
             </div>
@@ -99,7 +99,7 @@ export default function Execution() {
         </Card>
         <Card title="Request">
           <KV items={[
-            ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : 'HTTP'],
+            ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : e.graphql ? `GraphQL ${e.graphql.type} over HTTP` : 'HTTP'],
             ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
             ['Services in trace', data.waterfall.services.join(', ')],
             ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
@@ -107,6 +107,24 @@ export default function Execution() {
           ]} />
         </Card>
       </div>
+
+      {e.graphql && (
+        <Card title="GraphQL operation" sub={e.graphql.operation ? `${e.graphql.type} ${e.graphql.operation}` : `anonymous ${e.graphql.type}`}
+          right={e.graphql.errors ? <StateTag kind="crit">{e.graphql.errors} resolver error{e.graphql.errors === 1 ? '' : 's'}</StateTag>
+            : e.graphql.clientErrors ? <StateTag kind="warn">{e.graphql.clientErrors} client error{e.graphql.clientErrors === 1 ? '' : 's'}</StateTag>
+            : <StateTag kind="good">no errors</StateTag>}>
+          <div className="flex flex-col gap-3">
+            <KV items={[
+              ['Type', e.graphql.type],
+              ['Root fields', e.graphql.fields.join(', ') || '—'],
+              ['HTTP status', String(e.status ?? '—')],
+              ...(e.graphql.batch ? [['Operations in batch', String(e.graphql.batch)]] as [string, string][] : []),
+            ]} />
+            {e.graphql.errors > 0 && e.status !== null && e.status < 400 && <div className="text-[12.5px] text-ink2">The server answered {e.status}, but a resolver threw, so this request counts as failed.</div>}
+            {e.graphql.document && <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Query</div><div className="code text-[11.5px] !whitespace-pre-wrap">{prettyGraphql(e.graphql.document)}</div></div>}
+          </div>
+        </Card>
+      )}
 
       {err && (
         <Card title={<span className="flex items-center gap-2"><TriangleAlert size={14} style={{ color: '#ff7070' }} /><span className="text-[#ff9b9b]">{err.class}</span></span>}
@@ -157,4 +175,28 @@ export default function Execution() {
 
 function prettyJson(s: string) {
   try { return JSON.stringify(JSON.parse(s), null, 2); } catch { return s; }
+}
+
+/** Indent a one-line GraphQL document for reading: one field per line, arguments kept on their field's line. */
+export function prettyGraphql(doc: string): string {
+  let out = '';
+  let depth = 0;
+  let parens = 0;
+  const nl = () => { out = out.trimEnd() + '\n' + '  '.repeat(depth); };
+  for (let i = 0; i < doc.length; i++) {
+    const c = doc[i];
+    if (c === '(') parens++;
+    if (c === ')') parens = Math.max(0, parens - 1);
+    if (parens) { out += c; continue; }
+    if (c === '{') { depth++; out = out.trimEnd() + ' {'; nl(); }
+    else if (c === '}') { depth = Math.max(0, depth - 1); nl(); out += '}'; }
+    else if (/\s/.test(c)) {
+      // Between two fields of a selection: a new line. Elsewhere (after a type or name): one space.
+      const next = doc.slice(i + 1).trimStart()[0];
+      if (!depth && out.endsWith('}')) out += '\n\n';
+      else if (depth && next && next !== '{' && next !== '}' && next !== '(' && next !== ':' && !/[:,]$/.test(out.trimEnd())) nl();
+      else if (!/\s$/.test(out) && next !== '{') out += ' ';
+    } else out += c;
+  }
+  return out.replace(/[ \t]+\n/g, '\n').trim();
 }

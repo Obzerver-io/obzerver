@@ -77,10 +77,10 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       for (const t of list(payload.traces)) {
         if (!t || typeof t.traceId !== 'string' || num(t.duration) === null) continue;
         const ts = num(t.ts) || now;
-        const data = { tags: t.tags, capture: t.capture, spans: Array.isArray(t.spans) ? t.spans : undefined };
+        const data = { tags: t.tags, capture: t.capture, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql) };
         const { lastId: row } = st.trace.run(
           str(t.traceId, 64), str(t.spanId, 32), str(t.parentSpanId, 32), service, version, instance,
-          t.kind === 'job' ? 'job' : 'http', str(t.name, 300) || 'unknown', str(t.method, 10), str(t.route, 300), str(t.path, 500),
+          t.kind === 'job' ? 'job' : 'http', str(t.name, 300) || 'unknown', str(t.method, 12), str(t.route, 300), str(t.path, 500),
           num(t.status), num(t.duration), ts, str(t.userId, 200), t.failed ? 1 : 0, str(t.errorClass, 200), str(t.fingerprint, 32),
           str(t.errorMessage, 300), str(t.queue, 100), num(t.queueWait), num(t.attempt), t.spans ? 1 : 0, JSON.stringify(data), env,
         );
@@ -159,5 +159,19 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
     if (onNewErrorGroup) for (const g of newGroups) { try { onNewErrorGroup(g); } catch { /* alerting must not break ingest */ } }
     if (onSecret) for (const e of secretEvents) { try { onSecret(e); } catch { /* alerting must not break ingest */ } }
     return counts;
+  };
+}
+
+/** A GraphQL request's operation, as the SDK reports it (only the fields the dashboard shows). */
+function graphqlInfo(g: unknown): Record<string, unknown> | undefined {
+  if (!g || typeof g !== 'object') return undefined;
+  const o = g as Record<string, unknown>;
+  const type = ['query', 'mutation', 'subscription'].includes(String(o.type)) ? String(o.type) : 'query';
+  return {
+    type, operation: typeof o.operation === 'string' ? o.operation.slice(0, 200) : null,
+    fields: Array.isArray(o.fields) ? o.fields.slice(0, 20).map((f) => String(f).slice(0, 100)) : [],
+    document: typeof o.document === 'string' ? o.document.slice(0, 4100) : undefined,
+    errors: Math.max(0, Math.floor(Number(o.errors) || 0)), clientErrors: Math.max(0, Math.floor(Number(o.clientErrors) || 0)),
+    ...(Number(o.batch) > 1 ? { batch: Math.floor(Number(o.batch)) } : {}),
   };
 }

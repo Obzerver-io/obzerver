@@ -43,6 +43,8 @@ export interface ExecutionRecord {
   kind: string; name: string; method: string | null; route: string | null; path: string | null; status: number | null; duration: number; ts: number;
   userId: string | null; failed: boolean; errorClass: string | null; fingerprint: string | null; errorMessage: string | null; queue: string | null;
   queueWait: number | null; attempt: number | null; sampled: boolean; tags: Record<string, unknown> | null; capture: Record<string, any> | null; spans: ExecSpan[];
+  /** Set for GraphQL requests: the operation, its query text and the errors in its result. */
+  graphql: { type: string; operation: string | null; fields: string[]; document?: string; errors: number; clientErrors: number; batch?: number } | null;
 }
 
 export interface ErrorEvent {
@@ -291,6 +293,26 @@ function secretSummary(db: Db, w: Window) {
 
 // ------------------------------------------------------------------ operations
 
+/** GraphQL requests are stored as requests whose method is the operation type. */
+export const GRAPHQL_METHODS = ['QUERY', 'MUTATION', 'SUBSCRIPTION'] as const;
+export const isGraphqlMethod = (m: string | null | undefined): boolean => !!m && (GRAPHQL_METHODS as readonly string[]).includes(m);
+
+/** Requests over one protocol: HTTP routes, or GraphQL operations. */
+export function operationsBy(db: Db, w: Window, kind: string, protocol?: string): OperationRow[] {
+  const rows = operations(db, w, kind);
+  if (kind !== 'http' || (protocol !== 'graphql' && protocol !== 'http')) return rows;
+  const method = (o: OperationRow) => o.method || o.name.split(' ')[0];
+  return rows.filter((o) => isGraphqlMethod(method(o)) === (protocol === 'graphql'));
+}
+
+/** Throughput and latency for one protocol's requests (the GraphQL tab's charts). */
+export function protocolSeries(db: Db, w: Window, protocol: string) {
+  const s = scope(w);
+  const gql = protocol === 'graphql';
+  const rows = db.all<TimedRow>(`SELECT duration, failed, status, ts, queue_wait FROM traces WHERE kind = 'http' AND ${s.sql} AND ${gql ? '' : 'NOT '}COALESCE(method, '') IN (${GRAPHQL_METHODS.map(() => '?').join(', ')})`, ...s.args, ...GRAPHQL_METHODS);
+  return series(rows, w);
+}
+
 export function operations(db: Db, w: Window, kind = 'http'): OperationRow[] {
   // Older than raw retention: the long-term roll-ups answer (latency within ~5%), raw data for the rest.
   const split = histSplit(db, w);
@@ -369,13 +391,13 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
 // ------------------------------------------------------------------ executions & traces
 
 function rowToExecution(r: Row): ExecutionRecord {
-  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; spans?: ExecSpan[] }>(r.data, {});
+  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; spans?: ExecSpan[]; graphql?: ExecutionRecord['graphql'] }>(r.data, {});
   return {
     id: r.id, traceId: r.trace_id, spanId: r.span_id, parentSpanId: r.parent_span_id, service: r.service, version: r.version,
     instance: r.instance, kind: r.kind, name: r.name, method: r.method, route: r.route, path: r.path, status: r.status,
     duration: r.duration, ts: r.ts, userId: r.user_id, failed: !!r.failed, errorClass: r.error_class, fingerprint: r.fingerprint,
     errorMessage: r.error_message, queue: r.queue, queueWait: r.queue_wait, attempt: r.attempt, sampled: !!r.sampled,
-    tags: data.tags || null, capture: data.capture || null, spans: data.spans || [],
+    tags: data.tags || null, capture: data.capture || null, spans: data.spans || [], graphql: data.graphql || null,
   };
 }
 

@@ -92,11 +92,11 @@ export function StatusBadge({ status }: { status: number | null | undefined }) {
 export function Method({ m }: { m?: string | null }) {
   if (!m) return null;
   const c = METHOD_COLORS;
-  return <span className="mono text-[10.5px] font-semibold w-[44px] inline-block" style={{ color: c[m] || 'var(--color-ink2)' }}>{m}</span>;
+  return <span className={`mono text-[10.5px] font-semibold inline-block shrink-0 ${GRAPHQL_METHODS.includes(m) ? 'min-w-[44px] pr-2' : 'w-[44px]'}`} style={{ color: c[m] || 'var(--color-ink2)' }}>{m}</span>;
 }
 
 export function OpName({ name }: { name: string }) {
-  const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL)\s+(.*)$/.exec(name);
+  const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL|QUERY|MUTATION|SUBSCRIPTION)\s+(.*)$/.exec(name);
   if (!m) return <span className="mono">{name}</span>;
   return <span className="inline-flex items-center min-w-0"><Method m={m[1]} /><span className="mono truncate">{m[2]}</span></span>;
 }
@@ -223,7 +223,9 @@ export function Field({ label, children, hint }: { label: string; children: Reac
 
 /** Instant styled tooltip (fixed-positioned, so tables with overflow don't clip it). */
 /** HTTP method colours, shared by route names and the method filter. */
-export const METHOD_COLORS: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070' };
+export const METHOD_COLORS: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070', QUERY: '#e86fc4', MUTATION: '#f0a35a', SUBSCRIPTION: '#6fc8e8' };
+/** GraphQL requests are named after their operation type: QUERY GetOrders. */
+export const GRAPHQL_METHODS = ['QUERY', 'MUTATION', 'SUBSCRIPTION'];
 
 export function HoverTip({ tip, children, className = '' }: { tip: ReactNode; children: ReactNode; className?: string }) {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);

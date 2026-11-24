@@ -2,6 +2,29 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.15.0
+
+### Added
+- **GraphQL**, with no setup, for Apollo Server, Mercurius, graphql-yoga and graphql-http (graphql-js 16 and 17):
+  - **Requests has two tabs, HTTP and GraphQL.** A GraphQL request is named after its operation (`QUERY GetOrders`, `MUTATION PlaceOrder`; anonymous ones by their root fields) instead of `POST /graphql`, with its own throughput and latency charts, a Type filter, and the same drill-down to executions.
+  - **Resolver spans.** The SDK wraps graphql-js's `execute()`: one span for the operation and one per resolver the schema defines, nested by field path, so a field resolver that runs once per item collapses to `Order.items ×19` with its queries under it (the GraphQL N+1).
+  - **Errors in the result count.** A resolver that throws fails the request even though HTTP says 200, with the error linked to the execution; client errors (`BAD_USER_INPUT`, `UNAUTHENTICATED`, `NOT_FOUND`, a 4xx thrown error) are recorded as handled. Queries that fail validation are still named after their operation when the framework parsed the body.
+  - **The execution page** shows the operation, its query text (formatted; variables are never sent) and the errors in its result.
+  - SDK options `graphql.captureDocument` and `graphql.resolverSpans`, and `instrument.graphql`.
+  - MCP's `list_operations` takes `protocol: graphql | http`; `GET /api/operations?protocol=` and `GET /api/operations/series?protocol=`.
+  - The demo data (and the live demo) has a GraphQL storefront on shop-api, including the 1.5.0 N+1 behind `Order.items` and a coupon resolver that fails behind an HTTP 200.
+- **`npm run loadtest`**: a load test for the collector. It sends the demo shop's traffic as SDK-sized gzip batches from many simulated apps at stepped rates (or one long soak) while the dashboard is read. It reports throughput, ingest latency percentiles, pushbacks, errors, dashboard read latency by page, `/healthz` p99 and server memory, finds the highest sustained rate and the limit, and checks that every event the server accepted was counted.
+- **Load shedding.** Past capacity (`OBZERVER_INGEST_QUEUE` batches waiting, default 100, or event-loop lag over `OBZERVER_SHED_LAG_MS`, default 500 ms), `/v1/ingest` answers `429` *busy, retry later* with `Retry-After` before reading the body. The SDK keeps the batch and sends it again, so overload delays data instead of losing it, and memory and the dashboard stay in bounds. `/healthz` reports the queue, lag and pushbacks.
+
+### Fixed
+- Span self time now leaves out every descendant inside the span, not only direct children, so a span whose work continues in nested spans after its own children returned (GraphQL operations) no longer shows that time as its own.
+
+### Changed
+- **Group commit.** Ingest batches are queued and written together: one transaction per project per flush, with a savepoint per batch, so a failing batch is undone alone. Flushes yield after 150 ms, so the dashboard keeps getting turns.
+- **WAL checkpoints run in a worker thread** (`OBZERVER_BACKGROUND_CHECKPOINT`, on by default). SQLite's automatic checkpoint used to run inside a commit on the event loop. The log is cut back to 64 MB when it starts over.
+- A 64 MB SQLite page cache, temp tables in memory, and prepared statements reused for every query.
+- Measured on a 2-vCPU box shared with the load generator: peak ingest went from ~7,000 to ~11,000 events/s, and at 40 batches/s p95 went from 8.8 s to about 2 s. Under 8× overload nothing was lost: every pushed-back batch was delivered on retry.
+
 ## v0.14.0
 
 ### Added

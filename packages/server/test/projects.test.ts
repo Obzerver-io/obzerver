@@ -21,7 +21,7 @@ function payload(service: string, n: number, opts: { fail?: boolean; ts?: number
     status: opts.fail ? 500 : 200, ts: ts + i * 10, duration: 12, userId: null, failed: !!opts.fail, errorClass: opts.fail ? 'Error' : null, fingerprint: opts.fail ? `fp-${service}` : null,
     errorMessage: opts.fail ? 'boom' : null, queue: null, queueWait: null, attempt: null, sampled: false,
   }));
-  return { sdk: { name: '@obzerver/node', version: '0.14.0' }, service: { id: service, version: '1.0.0', instance: 'h:1' }, traces } as unknown as IngestPayload;
+  return { sdk: { name: '@obzerver/node', version: '0.15.0' }, service: { id: service, version: '1.0.0', instance: 'h:1' }, traces } as unknown as IngestPayload;
 }
 
 async function harness(dbFile = ':memory:') {

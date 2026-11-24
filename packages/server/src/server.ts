@@ -29,6 +29,7 @@ import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
 import { AiMeter, type AiLimits } from './aiusage.js';
+import { IngestQueue } from './ingestqueue.js';
 import { UsageMeter, pruneSpanTrees, SPAN_TREE_DAYS, type Feature, type UsageSettings } from './usage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -49,6 +50,10 @@ export interface ServerOptions {
   openIngest?: boolean;
   /** Telemetry requests per second per ingest key (burst: 10× that). 0 turns the limit off. OBZERVER_INGEST_RATE, default 20. */
   ingestRate?: number | string;
+  /** Batches waiting to be written before new ones get "busy, retry later" (429). OBZERVER_INGEST_QUEUE, default 100. */
+  ingestQueue?: number | string;
+  /** Event-loop delay (ms) past which new batches get "busy, retry later". OBZERVER_SHED_LAG_MS, default 500. */
+  shedLagMs?: number | string;
   /** Which proxies may set X-Forwarded-For: true, false, or addresses/CIDRs. OBZERVER_TRUST_PROXY, default private networks. */
   trustProxy?: boolean | string;
   retentionDays?: number | string;
@@ -73,7 +78,7 @@ export interface ServerConfig {
   port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number; historyDays: number; historyHourlyDays: number;
   publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
   dashboardMode: 'simple' | 'advanced';
-  ingestRate: number; trustProxy: boolean | string;
+  ingestRate: number; ingestQueue: number; shedLagMs: number; trustProxy: boolean | string;
 }
 
 export interface ObzerverServer {
@@ -88,6 +93,8 @@ export interface ObzerverServer {
   usage: UsageMeter;
   /** Ask Obzeri tokens, budgets and rate limit. */
   aiMeter: AiMeter;
+  /** Ingest batches waiting to be written, and the busy signals. */
+  ingestQueue: IngestQueue;
   /** Run the retention pass (plan window, span-tree pruning) for every project now. */
   runRetention(): Promise<void>;
   /** A dashboard password generated on this start (shown once; only its hash is kept). */
@@ -136,6 +143,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
     dashboardMode: (opts.dashboardMode ?? env.OBZERVER_DASHBOARD_MODE) === 'advanced' ? 'advanced' : 'simple',
     ingestRate: (() => { const v = Number(opts.ingestRate ?? env.OBZERVER_INGEST_RATE ?? 20); return Number.isFinite(v) && v >= 0 ? v : 20; })(),
+    ingestQueue: (() => { const v = Number(opts.ingestQueue ?? env.OBZERVER_INGEST_QUEUE ?? 100); return Number.isFinite(v) && v >= 1 ? v : 100; })(),
+    shedLagMs: (() => { const v = Number(opts.shedLagMs ?? env.OBZERVER_SHED_LAG_MS ?? 500); return Number.isFinite(v) && v >= 50 ? v : 500; })(),
     trustProxy: (() => {
       const v = opts.trustProxy ?? env.OBZERVER_TRUST_PROXY;
       if (v === undefined) return 'loopback,linklocal,uniquelocal';
@@ -199,11 +208,17 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const r = meteredIngest(DEFAULT_PROJECT, payload);
     return r.refuse ? { traces: 0, spans: 0, errors: 0, logs: 0, runtime: 0, metrics: 0 } : r.accepted;
   };
+  // Batches are written in groups (one transaction per project per flush); past capacity, senders are told to retry.
+  const ingestQueue = new IngestQueue({
+    runInTx: (slug, fn) => projects.run(slug, () => projects.db(slug).tx(fn)),
+    maxQueued: config.ingestQueue, maxLagMs: config.shedLagMs,
+  });
   const toolOpts = { usage: () => ({ ...usage.report(), askObzeri: aiMeter.report() }), locked: lockedText };
   const mcp = mcpHandler(db, toolOpts);
   const secret = getSetting(root, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
 
   const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: config.trustProxy });
+  app.addHook('onClose', async () => { ingestQueue.close(); });
 
   // ---------------------------------------------------------------- auth
   // The dashboard password is kept only as a hash. Sessions are signed with it too, so changing the password
@@ -288,7 +303,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get('/healthz', async (_req, reply) => {
     try {
       db.get('SELECT 1');
-      return { ok: true, version: VERSION, uptime: Math.round((Date.now() - started) / 1000) };
+      return { ok: true, version: VERSION, uptime: Math.round((Date.now() - started) / 1000), ingest: { queued: ingestQueue.queued, lagMs: Math.round(ingestQueue.lagMs), shed: ingestQueue.shed } };
     } catch (e) {
       return reply.code(503).send({ ok: false, version: VERSION, error: (e as Error).message });
     }
@@ -368,6 +383,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       const slow = limits.ingest.take(`${k.slug}:${k.id}`);
       if (slow) return tooMany(reply, slow);
       req.ingestKey = k;
+      // Busy: refuse before reading the body. The SDK keeps the batch and sends it after Retry-After.
+      const busy = ingestQueue.shouldShed();
+      if (busy) return reply.code(429).header('retry-after', String(busy)).send({ error: 'Obzerver is busy writing; send this batch again later.', busy: true });
     });
     scope.addHook('preParsing', async (req, _reply, payload) => {
       if (req.headers['content-encoding'] !== 'gzip') return payload;
@@ -384,7 +402,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       }
       const slug = k?.slug ?? DEFAULT_PROJECT;
       if (k) markUsed(k);
-      const r = meteredIngest(slug, body);
+      // Written with other batches in one transaction; a failure undoes this batch alone.
+      const r = await ingestQueue.submit(slug, () => projects.db(slug).tx(() => meteredIngest(slug, body)));
       if (r.refuse) return reply.code(429).header('retry-after', String(r.seconds)).send({ error: r.error, usage: 'refused' });
       return { ok: true, project: slug, accepted: r.accepted, usage: r.state };
     });
@@ -460,7 +479,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return r.changes ? { ok: true } : reply.code(404).send({ error: 'not found' });
   });
   app.get<WQ>('/api/overview', async (req) => Q.overview(db, w(req.query)));
-  app.get<WQ>('/api/operations', async (req) => Q.operations(db, w(req.query), req.query.kind || 'http'));
+  app.get<WQ>('/api/operations', async (req) => Q.operationsBy(db, w(req.query), req.query.kind || 'http', req.query.protocol));
+  app.get<WQ>('/api/operations/series', async (req) => Q.protocolSeries(db, w(req.query), req.query.protocol || 'http'));
   app.get<WQ>('/api/operation', async (req, reply) => {
     const { name, kind, service, sort, filter, limit, offset } = req.query;
     if (!name) return reply.code(400).send({ error: 'name required' });
@@ -895,7 +915,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db: root, config, alerts, ingest, projects, usage, aiMeter, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
+    app, db: root, config, alerts, ingest, projects, usage, aiMeter, ingestQueue, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');

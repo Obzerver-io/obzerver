@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Zero-config observability SDK for Express and Fastify",
   "repository": {
     "type": "git",
@@ -40,7 +40,7 @@
   ],
   "scripts": {
     "build": "tsc -p .",
-    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts",
+    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
@@ -57,8 +57,12 @@
     "node": ">=18.19"
   },
   "devDependencies": {
+    "@apollo/server": "^5.5.2",
     "bullmq": "^5.81.5",
     "cron": "^4.4.0",
+    "graphql": "^16.15.0",
+    "graphql-http": "^1.23.1",
+    "mercurius": "^16.12.2",
     "node-cron": "^4.6.0"
   },
   "publishConfig": {

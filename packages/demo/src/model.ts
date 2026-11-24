@@ -18,6 +18,7 @@ const has = (q: string, ...words: string[]) => words.some((w) => q.includes(w));
 
 function plan(question: string): Plan {
   const q = question.toLowerCase();
+  if (has(q, 'graphql', 'resolver', 'mutation', 'גרף')) return graphql();
   if (has(q, 'release', 'deploy', 'version', 'stable', 'גרס', 'דיפלוי')) return releases();
   if (has(q, 'database', 'query', 'queries', 'sql', 'n+1', 'מסד')) return database();
   if (has(q, 'slow', 'latency', 'time', 'faster', 'p95', 'איט', 'זמן')) return slow();
@@ -65,6 +66,28 @@ function slow(): Plan {
         links: [{ kind: 'operation', ref: top.name, service: top.service, opKind: 'http', label: `${top.name} (${top.service})` }],
         confidence: 'high', confidenceReason: `Measured over ${num((ops as Json[]).reduce((n, o) => n + o.calls, 0))} requests in the last 24 hours.`,
         followUps: [`Why is ${top.name} slow?`, 'Did it get worse after the last release?'],
+      };
+    },
+  };
+}
+
+function graphql(): Plan {
+  return {
+    calls: [['list_operations', { ...DAY, protocol: 'graphql', sort: 'totalTime', limit: 8 }]],
+    answer: ([ops]) => {
+      const list = ops as Json[];
+      if (!list.length) return { summary: `No GraphQL operations in the last 24 hours.${NOTE}`, evidence: [], links: [], confidence: 'high', confidenceReason: 'Nothing was recorded.' };
+      const top = list[0];
+      const failing = list.filter((o) => o.failureRate > 0).sort((a, b) => b.failureRate - a.failureRate)[0];
+      return {
+        summary: `**${top.name}** spends the most time of your GraphQL operations: ${num(top.calls)} calls, p95 ${ms(top.p95)}, ${num(top.totalTime / 1000)} s in total.\n\n`
+          + list.slice(1, 5).map((o) => `- ${o.name}: ${num(o.calls)} calls, p95 ${ms(o.p95)}${o.failureRate ? `, ${pct(o.failureRate)} failed` : ''}`).join('\n')
+          + (failing ? `\n\n**${failing.name}** fails ${pct(failing.failureRate)} of the time: a resolver throws while HTTP still says 200. Open it to see which resolver and the error.` : '')
+          + `\n\nIn ${top.name}, look at the resolver waterfall: a field resolver repeated once per item (×N) is the GraphQL N+1.${NOTE}`,
+        evidence: list.slice(0, 4).map((o) => ({ claim: o.name, value: `${num(o.calls)} calls · p95 ${ms(o.p95)}`, tool: 'list_operations' })),
+        links: [top, failing].filter((o): o is Json => !!o).map((o) => ({ kind: 'operation', ref: o.name, service: o.service, opKind: 'http', label: `${o.name} (${o.service})` })),
+        confidence: 'high', confidenceReason: 'Each GraphQL request is timed and named after its operation.',
+        followUps: [failing ? `Why does ${failing.name} fail?` : 'Is my latest deploy OK?', 'Which endpoint spends the most time in the database?'],
       };
     },
   };

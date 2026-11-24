@@ -2,10 +2,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Trace } from './context';
 import type { Redactor } from './redact';
 import type { Transport } from './transport';
+import type { ResolvedOptions } from './options';
 
 /** What instrumentation modules need from the agent (keeps imports acyclic). */
 export interface AgentHooks {
   readonly cwd: string;
+  readonly options: ResolvedOptions;
   readonly redactor: Redactor;
   readonly frameworks: Set<string>;
   readonly transport: Transport | null;

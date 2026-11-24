@@ -15,7 +15,7 @@ const noUnref = (): Plugin => ({
   name: 'obzerver-demo-no-unref',
   transform(code, id) {
     if (!id.includes('/packages/server/src/')) return null;
-    return code.replace(/\b(\w+)\.unref\(\);/g, '/* $1.unref() */');
+    return code.replace(/([\w$.]+)\.unref\(\);/g, '/* $1.unref() */');
   },
 });
 
@@ -42,6 +42,8 @@ export default defineConfig({
       { find: /^node:path$/, replacement: shim('path.ts') },
       { find: /^node:url$/, replacement: shim('url.ts') },
       { find: /^node:zlib$/, replacement: shim('zlib.ts') },
+      { find: /^node:worker_threads$/, replacement: shim('worker_threads.ts') },
+      { find: /^node:perf_hooks$/, replacement: shim('perf_hooks.ts') },
       { find: /^fastify$/, replacement: shim('fastify.ts') },
       { find: /^@fastify\/static$/, replacement: shim('fastify-static.ts') },
       { find: /^nodemailer$/, replacement: shim('nodemailer.ts') },

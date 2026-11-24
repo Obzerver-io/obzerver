@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { checkpointInBackground, stopCheckpointing } from './checkpoint.js';
 
 /** A raw database row. Columns are read by name in the query layer. */
 export type Row = Record<string, any>;
@@ -10,6 +11,9 @@ export type Param = SQLInputValue | undefined;
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+-- 64 MB of page cache and in-memory temp tables: index-heavy inserts and dashboard scans stay off the disk.
+PRAGMA cache_size = -65536;
+PRAGMA temp_store = MEMORY;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
@@ -182,7 +186,19 @@ export class Db {
     this.raw = new DatabaseSync(file);
     this.raw.exec(SCHEMA);
     this.migrate();
+    if (file !== ':memory:') {
+      this.file = path.resolve(file);
+      // Checkpoints run in a worker thread, so a flood of telemetry doesn't stall the event loop with them.
+      // The log is cut back to 64 MB whenever it starts over.
+      this.raw.exec('PRAGMA journal_size_limit = 67108864;');
+      checkpointInBackground({
+        file: this.file,
+        enable: () => this.raw.exec('PRAGMA wal_autocheckpoint = 0;'),
+        restore: () => { try { this.raw.exec('PRAGMA wal_autocheckpoint = 1000;'); } catch { /* closed */ } },
+      });
+    }
   }
+  private file: string | null = null;
 
   /** Columns added after a table first shipped; added in place so existing databases keep their data. */
   private migrate(): void {
@@ -240,10 +256,21 @@ export class Db {
     }
   }
 
-  all<T = Row>(sql: string, ...params: Param[]): T[] { return this.raw.prepare(sql).all(...clean(params)) as T[]; }
-  get<T = Row>(sql: string, ...params: Param[]): T | undefined { return this.raw.prepare(sql).get(...clean(params)) as T | undefined; }
+  /** Prepared statements by SQL text: the same queries run on every request and every ingest. */
+  private stmts = new Map<string, ReturnType<DatabaseSync['prepare']>>();
+  private stmt(sql: string): ReturnType<DatabaseSync['prepare']> {
+    let st = this.stmts.get(sql);
+    if (!st) {
+      st = this.raw.prepare(sql);
+      if (this.stmts.size >= 500) this.stmts.clear();
+      this.stmts.set(sql, st);
+    }
+    return st;
+  }
+  all<T = Row>(sql: string, ...params: Param[]): T[] { return this.stmt(sql).all(...clean(params)) as T[]; }
+  get<T = Row>(sql: string, ...params: Param[]): T | undefined { return this.stmt(sql).get(...clean(params)) as T | undefined; }
   run(sql: string, ...params: Param[]): { changes: number; lastId: number } {
-    const r = this.raw.prepare(sql).run(...clean(params));
+    const r = this.stmt(sql).run(...clean(params));
     return { changes: Number(r.changes), lastId: Number(r.lastInsertRowid) };
   }
   exec(sql: string): void { this.raw.exec(sql); }
@@ -252,18 +279,37 @@ export class Db {
     const st = this.raw.prepare(sql);
     return { run: (...params) => ({ lastId: Number(st.run(...clean(params)).lastInsertRowid) }) };
   }
+  private depth = 0;
+  /** A transaction; inside another one it is a savepoint, so a failure only undoes its own writes. */
   tx<T>(fn: () => T): T {
+    if (this.depth > 0) {
+      const sp = `sp${this.depth}`;
+      this.raw.exec(`SAVEPOINT ${sp}`);
+      this.depth++;
+      try {
+        const out = fn();
+        this.raw.exec(`RELEASE ${sp}`);
+        return out;
+      } catch (e) {
+        this.raw.exec(`ROLLBACK TO ${sp}`);
+        this.raw.exec(`RELEASE ${sp}`);
+        throw e;
+      } finally { this.depth--; }
+    }
     this.raw.exec('BEGIN');
+    this.depth++;
     try {
       const out = fn();
+      this.depth--;
       this.raw.exec('COMMIT');
       return out;
     } catch (e) {
+      if (this.depth > 0) this.depth--;
       this.raw.exec('ROLLBACK');
       throw e;
     }
   }
-  close(): void { this.raw.close(); }
+  close(): void { if (this.file) stopCheckpointing(this.file); this.raw.close(); }
 }
 
 export function getSetting(db: Db, k: string): string | null {
