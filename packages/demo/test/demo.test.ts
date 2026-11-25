@@ -22,6 +22,27 @@ test('node:sqlite on sql.js: prepare, get, all, run, transactions', async () => 
   assert.equal(db.prepare("SELECT json_remove('{\"a\":1,\"b\":2}', '$.a') j").get()!.j, '{"b":2}');
 });
 
+test('sql.js runs what the 0.16 read path uses: covering index, JSON columns, upserts, immediate transactions', async () => {
+  await initSqlite(require.resolve('sql.js/dist/sql-wasm.wasm'));
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE traces (id INTEGER PRIMARY KEY, kind TEXT, ts INTEGER, duration REAL, failed INTEGER, status INTEGER, service TEXT, name TEXT);
+    CREATE INDEX traces_window ON traces(kind, ts, duration, failed, status, service, name);
+    CREATE TABLE m (op TEXT NOT NULL, t INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(op, t)) WITHOUT ROWID;`);
+  db.exec('BEGIN IMMEDIATE');
+  const ins = db.prepare('INSERT INTO traces(kind, ts, duration, failed, status, service, name) VALUES(?, ?, ?, ?, ?, ?, ?)');
+  ins.run('http', 1000, 1.5, 0, 200, 'api', 'GET /a');
+  ins.run('http', 61000, 2.25, 1, null, 'api', 'GET /b');
+  const up = db.prepare('INSERT INTO m(op, t, n) VALUES(?, ?, ?) ON CONFLICT(op, t) DO UPDATE SET n = n + excluded.n');
+  up.run('GET /a', 0, 1); up.run('GET /a', 0, 2);
+  db.exec('COMMIT');
+  const r = db.prepare(`SELECT COUNT(*) n, json_group_array(ts) ts, json_group_array(duration) d, group_concat(failed, '') f, json_group_array(status) st, json_group_array(name) nm
+    FROM traces INDEXED BY traces_window WHERE kind = ? AND ts >= ? AND ts <= ?`).get('http', 0, 1e9) as Record<string, any>;
+  assert.deepEqual({ n: r.n, ts: JSON.parse(r.ts), d: JSON.parse(r.d), f: r.f, st: JSON.parse(r.st), nm: JSON.parse(r.nm) },
+    { n: 2, ts: [1000, 61000], d: [1.5, 2.25], f: '01', st: [200, null], nm: ['GET /a', 'GET /b'] });
+  assert.equal(db.prepare('SELECT n FROM m WHERE op = ?').get('GET /a')!.n, 3);
+  assert.deepEqual(db.prepare('SELECT CAST(ts / 60000 AS INTEGER) * 60000 m, CAST(ROUND(duration * 1000) AS INTEGER) us FROM traces ORDER BY ts').all(), [{ m: 0, us: 1500 }, { m: 60000, us: 2250 }]);
+});
+
 test('Fastify subset: params, query, hooks in both styles, scopes, 404 and errors', async () => {
   const app = Fastify();
   const seen: string[] = [];

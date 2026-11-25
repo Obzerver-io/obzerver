@@ -1,5 +1,6 @@
 import { withProject } from './projects.js';
-import { percentile } from './queries.js';
+import { percentile, readColumns } from './queries.js';
+import { maxOf, minOf } from './mathutil.js';
 import { baseline, type Baseline } from './history.js';
 import { describeLeak, type SecretGroupEvent } from './secrets.js';
 import type { Db, Row } from './db.js';
@@ -109,8 +110,12 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
   const windowMs = (Number(p.windowMin) || 10) * 60000;
   const from = to - windowMs;
   const sc = scopeSql(p);
-  const durations = (kind: string, col = 'duration'): number[] =>
-    db.all<{ v: number }>(`SELECT ${col} v FROM traces WHERE kind = '${kind}' AND ${col} IS NOT NULL AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args).map((x) => x.v).sort((a, b) => a - b);
+  // Sorted values from the covering index, as a Float64Array (no row objects).
+  const durations = (kind: string, col = 'duration'): Float64Array => {
+    const c = readColumns(db, `kind = ? AND ts > ? AND ts <= ?${sc.sql}`, [kind, from, to, ...sc.args], { queueWait: col === 'queue_wait' });
+    const v = col === 'queue_wait' ? c.qw! : c.d;
+    return v.filter((x) => !Number.isNaN(x)).sort();
+  };
   switch (type) {
     case 'error_rate': {
       const r = db.get<{ n: number; f: number | null }>(`SELECT COUNT(*) n, SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END) f FROM traces WHERE kind = 'http' AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
@@ -120,7 +125,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
     case 'avg_latency': {
       const d = durations('http');
       if (!d.length) return { value: 0, n: 0 };
-      return { value: type === 'p95_latency' ? percentile(d, 95) ?? 0 : d.reduce((a, b) => a + b, 0) / d.length, n: d.length };
+      return { value: type === 'p95_latency' ? percentile(d as unknown as number[], 95) ?? 0 : d.reduce((a, b) => a + b, 0) / d.length, n: d.length };
     }
     case 'throughput': {
       const r = db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces WHERE kind = 'http' AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
@@ -132,7 +137,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
     }
     case 'job_queue_wait': {
       const d = durations('job', 'queue_wait');
-      return { value: percentile(d, 95) ?? 0, n: d.length };
+      return { value: percentile(d as unknown as number[], 95) ?? 0, n: d.length };
     }
     case 'silence':
     case 'job_silence': {
@@ -167,7 +172,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
       const vals = rows.map((r) => r.value || 0);
       const agg = p.agg || (rows[0].type === 'counter' ? 'sum' : 'avg');
       const total = vals.reduce((a, b) => a + b, 0);
-      const value = agg === 'sum' ? total : agg === 'max' ? Math.max(...vals) : agg === 'min' ? Math.min(...vals) : total / vals.length;
+      const value = agg === 'sum' ? total : agg === 'max' ? maxOf(vals) : agg === 'min' ? minOf(vals) : total / vals.length;
       return { value, n: rows.length };
     }
     case 'slo_burn': {

@@ -30,6 +30,10 @@ import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, del
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
 import { AiMeter, type AiLimits } from './aiusage.js';
 import { IngestQueue } from './ingestqueue.js';
+import { Reader } from './reader.js';
+import { walStats } from './checkpoint.js';
+import * as S from './simple.js';
+import * as H from './history.js';
 import { UsageMeter, pruneSpanTrees, SPAN_TREE_DAYS, type Feature, type UsageSettings } from './usage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -54,6 +58,8 @@ export interface ServerOptions {
   ingestQueue?: number | string;
   /** Event-loop delay (ms) past which new batches get "busy, retry later". OBZERVER_SHED_LAG_MS, default 500. */
   shedLagMs?: number | string;
+  /** Threads that run dashboard reads and roll-ups off the event loop; 0 runs them inline. OBZERVER_READ_THREADS, default 1. */
+  readThreads?: number | string;
   /** Which proxies may set X-Forwarded-For: true, false, or addresses/CIDRs. OBZERVER_TRUST_PROXY, default private networks. */
   trustProxy?: boolean | string;
   retentionDays?: number | string;
@@ -78,7 +84,7 @@ export interface ServerConfig {
   port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number; historyDays: number; historyHourlyDays: number;
   publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
   dashboardMode: 'simple' | 'advanced';
-  ingestRate: number; ingestQueue: number; shedLagMs: number; trustProxy: boolean | string;
+  ingestRate: number; ingestQueue: number; shedLagMs: number; readThreads: number; trustProxy: boolean | string;
 }
 
 export interface ObzerverServer {
@@ -145,6 +151,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     ingestRate: (() => { const v = Number(opts.ingestRate ?? env.OBZERVER_INGEST_RATE ?? 20); return Number.isFinite(v) && v >= 0 ? v : 20; })(),
     ingestQueue: (() => { const v = Number(opts.ingestQueue ?? env.OBZERVER_INGEST_QUEUE ?? 100); return Number.isFinite(v) && v >= 1 ? v : 100; })(),
     shedLagMs: (() => { const v = Number(opts.shedLagMs ?? env.OBZERVER_SHED_LAG_MS ?? 500); return Number.isFinite(v) && v >= 50 ? v : 500; })(),
+    readThreads: (() => { const v = Number(opts.readThreads ?? env.OBZERVER_READ_THREADS ?? 1); return Number.isInteger(v) && v >= 0 && v <= 16 ? v : 1; })(),
     trustProxy: (() => {
       const v = opts.trustProxy ?? env.OBZERVER_TRUST_PROXY;
       if (v === undefined) return 'loopback,linklocal,uniquelocal';
@@ -212,6 +219,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const ingestQueue = new IngestQueue({
     runInTx: (slug, fn) => projects.run(slug, () => projects.db(slug).tx(fn)),
     maxQueued: config.ingestQueue, maxLagMs: config.shedLagMs,
+    isPaused: (slug) => projects.db(slug).paused,
   });
   const toolOpts = { usage: () => ({ ...usage.report(), askObzeri: aiMeter.report() }), locked: lockedText };
   const mcp = mcpHandler(db, toolOpts);
@@ -219,6 +227,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
 
   const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: config.trustProxy });
   app.addHook('onClose', async () => { ingestQueue.close(); });
+  // Dashboard reads and roll-ups: in the read worker for databases on disk (the current project's).
+  const reader = new Reader(config.readThreads);
+  app.addHook('onClose', async () => { await reader.close(); });
+  const MODULES = { queries: Q, simple: S, history: H, maintenance: { retention, pruneSpanTrees } } as const;
+  const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
+    reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
 
   // ---------------------------------------------------------------- auth
   // The dashboard password is kept only as a hash. Sessions are signed with it too, so changing the password
@@ -303,7 +317,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get('/healthz', async (_req, reply) => {
     try {
       db.get('SELECT 1');
-      return { ok: true, version: VERSION, uptime: Math.round((Date.now() - started) / 1000), ingest: { queued: ingestQueue.queued, lagMs: Math.round(ingestQueue.lagMs), shed: ingestQueue.shed } };
+      return { ok: true, version: VERSION, uptime: Math.round((Date.now() - started) / 1000), ingest: { queued: ingestQueue.queued, lagMs: Math.round(ingestQueue.lagMs), shed: ingestQueue.shed }, reads: reader.stats(), wal: walStats };
     } catch (e) {
       return reply.code(503).send({ ok: false, version: VERSION, error: (e as Error).message });
     }
@@ -345,7 +359,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
   app.delete<{ Params: { slug: string } }>('/api/projects/:slug', async (req, reply) => {
-    try { projects.remove(req.params.slug); ingests.delete(req.params.slug); usage.invalidate(); return { ok: true }; }
+    try {
+      const file = projects.has(req.params.slug) ? projects.db(req.params.slug).path : null;
+      if (file) reader.forget(file);
+      projects.remove(req.params.slug); ingests.delete(req.params.slug); usage.invalidate(); return { ok: true };
+    }
     catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
 
@@ -452,8 +470,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
   app.post('/api/usage/resume', async () => { usage.resume(); return usage.report(); });
   // Simple mode: health, what broke, what changed and what to do, in plain words.
-  app.get<WQ>('/api/simple', async (req) => simpleHome(db, w(req.query)));
-  app.get<WQ>('/api/simple/releases', async (req) => simpleReleases(db, w(req.query)));
+  app.get<WQ>('/api/simple', async (req) => await read('simple', 'simpleHome', w(req.query)));
+  app.get<WQ>('/api/simple/releases', async (req) => await read('simple', 'simpleReleases', w(req.query)));
   app.get('/api/simple/alerts', async () => simpleAlerts(db, { emailReady: !!mailConfig(root).url }));
   app.put<{ Body: { presets?: Record<string, boolean>; channels?: { email?: string; slack?: string } } }>('/api/simple/alerts', async (req) => {
     saveSimpleAlerts(db, req.body || {});
@@ -478,13 +496,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const r = db.run('UPDATE secret_groups SET status = ?, resolved_at = ? WHERE fingerprint = ?', status, status === 'open' ? null : Date.now(), req.params.fp);
     return r.changes ? { ok: true } : reply.code(404).send({ error: 'not found' });
   });
-  app.get<WQ>('/api/overview', async (req) => Q.overview(db, w(req.query)));
-  app.get<WQ>('/api/operations', async (req) => Q.operationsBy(db, w(req.query), req.query.kind || 'http', req.query.protocol));
-  app.get<WQ>('/api/operations/series', async (req) => Q.protocolSeries(db, w(req.query), req.query.protocol || 'http'));
+  app.get<WQ>('/api/overview', async (req) => await read('queries', 'overview', w(req.query)));
+  app.get<WQ>('/api/operations', async (req) => await read('queries', 'operationsBy', w(req.query), req.query.kind || 'http', req.query.protocol));
+  app.get<WQ>('/api/operations/series', async (req) => await read('queries', 'protocolSeries', w(req.query), req.query.protocol || 'http'));
   app.get<WQ>('/api/operation', async (req, reply) => {
     const { name, kind, service, sort, filter, limit, offset } = req.query;
     if (!name) return reply.code(400).send({ error: 'name required' });
-    return Q.operation(db, w(req.query), { name, kind: kind || 'http', service, sort, filter, limit, offset });
+    return read('queries', 'operation', w(req.query), { name, kind: kind || 'http', service, sort, filter, limit, offset });
   });
   app.get<WQ>('/api/history', async (req) => {
     const { kind, service, name, days } = req.query;
@@ -496,34 +514,34 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const t = Number(at) || Date.now();
     return { thisHour: baseline(db, f, t), last4Weeks: typical(db, f, t) };
   });
-  app.get<IdParam>('/api/executions/:id', async (req, reply) => Q.execution(db, req.params.id) ?? notFound(reply));
+  app.get<IdParam>('/api/executions/:id', async (req, reply) => await read('queries', 'execution', req.params.id) ?? notFound(reply));
   app.get<IdParam>('/api/executions/:id/prompt', async (req, reply) => {
     const prompt = Q.agentPrompt(db, req.params.id);
     return prompt ? { prompt } : notFound(reply);
   });
-  app.get<WQ>('/api/traces', async (req) => Q.traces(db, w(req.query), { q: req.query.q, failed: req.query.failed, minDuration: req.query.minDuration, kind: req.query.kind, limit: req.query.limit }));
-  app.get<{ Params: { traceId: string } }>('/api/traces/:traceId', async (req, reply) => Q.traceById(db, req.params.traceId) ?? notFound(reply));
-  app.get<WQ>('/api/errors', async (req) => Q.errorGroups(db, w(req.query), { handled: req.query.handled ?? '0', status: req.query.status }));
-  app.get<WQ & { Params: { fp: string } }>('/api/errors/:fp', async (req, reply) => Q.errorGroup(db, w(req.query), req.params.fp) ?? notFound(reply));
+  app.get<WQ>('/api/traces', async (req) => await read('queries', 'traces', w(req.query), { q: req.query.q, failed: req.query.failed, minDuration: req.query.minDuration, kind: req.query.kind, limit: req.query.limit }));
+  app.get<{ Params: { traceId: string } }>('/api/traces/:traceId', async (req, reply) => await read('queries', 'traceById', req.params.traceId) ?? notFound(reply));
+  app.get<WQ>('/api/errors', async (req) => await read('queries', 'errorGroups', w(req.query), { handled: req.query.handled ?? '0', status: req.query.status }));
+  app.get<WQ & { Params: { fp: string } }>('/api/errors/:fp', async (req, reply) => await read('queries', 'errorGroup', w(req.query), req.params.fp) ?? notFound(reply));
   app.patch<{ Params: { fp: string }; Body: { status?: string } }>('/api/errors/:fp', async (req) => {
     const status = ['open', 'resolved', 'ignored'].includes(req.body?.status ?? '') ? req.body.status! : 'open';
     db.run('UPDATE error_groups SET status = ?, resolved_at = ? WHERE fingerprint = ?', status, status === 'resolved' ? Date.now() : null, req.params.fp);
     return { ok: true };
   });
-  app.get<WQ>('/api/logs', async (req) => Q.logs(db, w(req.query), { level: req.query.level, q: req.query.q, traceId: req.query.traceId, before: req.query.before, limit: req.query.limit }));
-  app.get<WQ>('/api/functions', async (req) => Q.functions(db, w(req.query)));
-  app.get<WQ>('/api/queries', async (req) => Q.queries(db, w(req.query)));
-  app.get<WQ>('/api/outbound', async (req) => Q.outbound(db, w(req.query)));
-  app.get<WQ>('/api/users', async (req) => Q.users(db, w(req.query), { groupBy: req.query.groupBy }));
-  app.get<WQ & IdParam>('/api/users/:id', async (req) => Q.user(db, w(req.query), req.params.id));
-  app.get<WQ>('/api/runtime', async (req) => Q.runtime(db, w(req.query)));
-  app.get<WQ>('/api/runtime/view', async (req, reply) => req.query.service ? Q.runtimeView(db, w(req.query), { service: req.query.service, instance: req.query.instance || null }) : reply.code(400).send({ error: 'service required' }));
-  app.get<WQ>('/api/runtime/spike', async (req) => Q.runtimeSpike(db, { service: req.query.service || '', instance: req.query.instance, ts: Number(req.query.ts), windowMs: Number(req.query.windowMs) || 60000 }));
-  app.get<WQ>('/api/metrics', async (req) => Q.metricsList(db, w(req.query)));
-  app.get<WQ & { Params: { name: string } }>('/api/metrics/:name', async (req) => Q.metricSeries(db, w(req.query), req.params.name));
-  app.get<WQ>('/api/releases', async (req) => Q.releases(db, w(req.query)));
-  app.get<{ Params: { service: string; version: string } }>('/api/releases/:service/:version', async (req, reply) => Q.releaseVerdict(db, req.params.service, req.params.version) ?? notFound(reply));
-  app.get<WQ>('/api/map', async (req) => Q.serviceMap(db, w(req.query)));
+  app.get<WQ>('/api/logs', async (req) => await read('queries', 'logs', w(req.query), { level: req.query.level, q: req.query.q, traceId: req.query.traceId, before: req.query.before, limit: req.query.limit }));
+  app.get<WQ>('/api/functions', async (req) => await read('queries', 'functions', w(req.query)));
+  app.get<WQ>('/api/queries', async (req) => await read('queries', 'queries', w(req.query)));
+  app.get<WQ>('/api/outbound', async (req) => await read('queries', 'outbound', w(req.query)));
+  app.get<WQ>('/api/users', async (req) => await read('queries', 'users', w(req.query), { groupBy: req.query.groupBy }));
+  app.get<WQ & IdParam>('/api/users/:id', async (req) => await read('queries', 'user', w(req.query), req.params.id));
+  app.get<WQ>('/api/runtime', async (req) => await read('queries', 'runtime', w(req.query)));
+  app.get<WQ>('/api/runtime/view', async (req, reply) => req.query.service ? await read('queries', 'runtimeView', w(req.query), { service: req.query.service, instance: req.query.instance || null }) : reply.code(400).send({ error: 'service required' }));
+  app.get<WQ>('/api/runtime/spike', async (req) => await read('queries', 'runtimeSpike', { service: req.query.service || '', instance: req.query.instance, ts: Number(req.query.ts), windowMs: Number(req.query.windowMs) || 60000 }));
+  app.get<WQ>('/api/metrics', async (req) => await read('queries', 'metricsList', w(req.query)));
+  app.get<WQ & { Params: { name: string } }>('/api/metrics/:name', async (req) => await read('queries', 'metricSeries', w(req.query), req.params.name));
+  app.get<WQ>('/api/releases', async (req) => await read('queries', 'releases', w(req.query)));
+  app.get<{ Params: { service: string; version: string } }>('/api/releases/:service/:version', async (req, reply) => await read('queries', 'releaseVerdict', req.params.service, req.params.version) ?? notFound(reply));
+  app.get<WQ>('/api/map', async (req) => await read('queries', 'serviceMap', w(req.query)));
 
   // ---------------------------------------------------------------- alerts
   const ruleRow = (r: Row) => ({ ...r, ...toRule(r) });
@@ -905,11 +923,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   };
   app.addHook('onClose', async () => { for (const t of timers) clearInterval(t); projects.close(); });
   /** Retention for the current project: the plan's window, and on plans past 7 days, span trees of fast successes go at 7. */
-  const runRetention = () => {
-    historyTick(db, historyCfg());
+  const runRetention = async () => {
+    await read('history', 'historyTick', historyCfg());
     const days = usage.retentionDays(config.retentionDays);
-    retention(db, days);
-    if (days > SPAN_TREE_DAYS && usage.plan().retentionDays != null) pruneSpanTrees(db);
+    await read('maintenance', 'retention', days);
+    if (days > SPAN_TREE_DAYS && usage.plan().retentionDays != null) await read('maintenance', 'pruneSpanTrees');
   };
   // Background passes run once per project, each against its own database.
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
@@ -923,10 +941,10 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       every(config.ticketSyncMs, perProject('tickets', () => syncTickets(db, log)), 'tickets');
       every(60000, perProject('status', () => runAutoIncidents(db, Date.now(), log)), 'status');
       // Roll-ups first, so raw data is summarised before retention removes it.
-      every(5 * 60000, perProject('history', () => historyTick(db, historyCfg())), 'history');
+      every(5 * 60000, perProject('history', () => read('history', 'historyTick', historyCfg())), 'history');
       every(3600e3, perProject('retention', () => runRetention()), 'retention');
       // On first start after an upgrade, roll up the raw days already stored in one go.
-      const first = setTimeout(perProject('history', () => historyTick(db, historyCfg(), Date.now(), Math.ceil(config.retentionDays * 24) + 2)), 1500);
+      const first = setTimeout(perProject('history', () => read('history', 'historyTick', historyCfg(), Date.now(), Math.ceil(config.retentionDays * 24) + 2)), 1500);
       first.unref();
       timers.push(first);
       return app;

@@ -44,6 +44,7 @@ export default defineConfig({
       { find: /^node:zlib$/, replacement: shim('zlib.ts') },
       { find: /^node:worker_threads$/, replacement: shim('worker_threads.ts') },
       { find: /^node:perf_hooks$/, replacement: shim('perf_hooks.ts') },
+      { find: /^\.\/reader\.js$/, replacement: shim('reader.ts') },
       { find: /^fastify$/, replacement: shim('fastify.ts') },
       { find: /^@fastify\/static$/, replacement: shim('fastify-static.ts') },
       { find: /^nodemailer$/, replacement: shim('nodemailer.ts') },

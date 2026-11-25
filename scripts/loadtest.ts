@@ -53,6 +53,7 @@ if (flag('help') || flag('h')) {
   --url http://host:4319      test a running server instead of starting one
   --key obz_live_…            its ingest key (raise OBZERVER_INGEST_RATE there, or the per-key limit is what you test)
   --read-key obz_read_…       optional: lets the dashboard reads and the final count check run against --url
+  --server path/to/cli.js     which build to start (default: this repo's packages/server/dist/cli.js)
   --out report.json           also write the report as JSON`);
   process.exit(0);
 }
@@ -80,7 +81,7 @@ if (!url) {
   const port = 4600 + Math.floor(Math.random() * 300);
   url = `http://127.0.0.1:${port}`;
   key = 'obz_live_loadtest';
-  server = spawn(process.execPath, [...(process.env.OBZ_PROF ? ['--cpu-prof', `--cpu-prof-dir=${process.env.OBZ_PROF}`] : []), path.join(root, 'packages/server/dist/cli.js'), '--db', dbFile, '--port', String(port)], {
+  server = spawn(process.execPath, [...(process.env.OBZ_PROF ? ['--cpu-prof', `--cpu-prof-dir=${process.env.OBZ_PROF}`] : []), path.resolve(opt('server', path.join(root, 'packages/server/dist/cli.js'))!), '--db', dbFile, '--port', String(port)], {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
     // No per-key rate limit: the point is the collector, not the limiter.
     env: { ...process.env, HOST: '127.0.0.1', OBZERVER_PASSWORD: '', OBZERVER_DEFAULT_KEY: key, OBZERVER_INGEST_RATE: '0', OBZERVER_LOG: 'false' },

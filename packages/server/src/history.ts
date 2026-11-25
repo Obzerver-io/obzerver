@@ -3,6 +3,7 @@
 //
 // Latency is kept as a log-bucketed histogram (relative error ~5%), so hours merge into days and
 // percentiles stay correct after merging. Roll-ups never store payloads, ids or user data.
+import { maxOf, minOf } from './mathutil.js';
 import { Db, getSetting, setSetting } from './db.js';
 
 export const HOUR = 3600e3;
@@ -378,7 +379,7 @@ export function typical(db: Db, f: Filter, now = Date.now(), days = 28) {
   const all = [...bySlot(rows, () => 0).values()][0];
   const recent = [...bySlot(rows.filter((r) => r.t >= now - 7 * DAY), () => 0).values()][0];
   const before = [...bySlot(rows.filter((r) => r.t < now - 7 * DAY), () => 0).values()][0];
-  const span = (now - Math.min(...rows.map((r) => r.t))) / DAY;
+  const span = (now - minOf(rows.map((r) => r.t))) / DAY;
   const s = statsOf(all);
   const p95Change = recent && before && recent.n >= 20 && before.n >= 20
     ? r1(((quantile(recent.hist, 95, recent.max)! - quantile(before.hist, 95, before.max)!) / quantile(before.hist, 95, before.max)!) * 100, 0)
@@ -428,7 +429,7 @@ export function history(db: Db, { kind = 'http', service, name, days = 30 }: { k
     for (const r of rows) versions.set(`${r.service}\u0000${r.version}`, [...(versions.get(`${r.service}\u0000${r.version}`) || []), r]);
     out.versions = [...versions.values()].map((list) => {
       const m = [...bySlot(list, () => 0).values()][0];
-      return { service: list[0].service, version: list[0].version || null, firstSeen: Math.min(...list.map((r) => r.t)), lastSeen: Math.max(...list.map((r) => r.t)), ...statsOf(m) };
+      return { service: list[0].service, version: list[0].version || null, firstSeen: minOf(list.map((r) => r.t)), lastSeen: maxOf(list.map((r) => r.t)), ...statsOf(m) };
     }).sort((a, b) => a.firstSeen - b.firstSeen);
   }
   if (!name && kind !== 'dependency') {

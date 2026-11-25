@@ -135,7 +135,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.15.0`), the minor line (`0.15`, which follows fixes) and `latest`.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.15.0`), the minor line (`0.15`, which follows fixes) and `latest`. Pre-releases such as `0.16.0-alpha01` get only their exact tag, so `0.15` and `latest` stay on the last stable release until 0.16.0 ships.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -153,7 +153,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.15.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.15.0`, or `OBZERVER_VERSION=0.16.0-alpha01` to try the pre-release.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -222,6 +222,8 @@ GraphQL: every GraphQL server for Express and Fastify runs operations through gr
 | `OBZERVER_INGEST_RATE` | `20` | Telemetry requests per second per ingest key (bursts up to 10× that); `0` turns it off. An SDK that hits it waits for `Retry-After` and keeps its data |
 | `OBZERVER_INGEST_QUEUE` | `100` | Batches waiting to be written before new ones get *busy, retry later* (`429` + `Retry-After`, sent before the body is read). The SDK keeps the batch and sends it again, so nothing is lost and the server doesn't run out of memory |
 | `OBZERVER_SHED_LAG_MS` | `500` | Same, when the event loop falls this far behind (p99 over the last half second) |
+| `OBZERVER_READ_THREADS` | `1` | Threads that run dashboard reads, long-term roll-ups and retention off the event loop, each with its own SQLite connection. `0` runs them inline (as before 0.16) |
+| `OBZERVER_WAL_LIMIT_MB` | `1024` | Past this size, writes pause for a moment (batches wait in the queue, or are told to retry later) while the write-ahead log is truncated. `0` turns the cap off |
 | `OBZERVER_BACKGROUND_CHECKPOINT` | `true` | Copy the SQLite write-ahead log into the database from a worker thread instead of in the middle of a commit. `false` goes back to SQLite's automatic checkpoint |
 | `OBZERVER_TRUST_PROXY` | private networks | Which proxies may set `X-Forwarded-For` (used for rate limits by address): `true`, `false`, or addresses/CIDRs. Defaults to loopback and private ranges, so a reverse proxy on the same host or Docker network works and a client on the internet can't fake its address |
 | `OBZERVER_RETENTION_DAYS` | `7` | Raw data: traces, spans, logs, errors (on Self-hosted; other plans set their own) |
@@ -471,7 +473,20 @@ It sends the demo shop's traffic (requests with spans, errors, logs, jobs, Graph
 - **Correctness**: the events the server counts against the events it accepted. Anything missing fails the run (exit code 1), as do server errors.
 - Memory at start, peak and end, and database bytes per event.
 
-Run it from another machine (`--url`) for numbers past a few hundred batches a second, so the generator doesn't share the CPU with the server. Testing a running server: raise `OBZERVER_INGEST_RATE` there, or the per-key limit is what you measure.
+Run it from another machine (`--url`) for numbers past a few hundred batches a second, so the generator doesn't share the CPU with the server. Testing a running server: raise `OBZERVER_INGEST_RATE` there, or the per-key limit is what you measure. `--server path/to/cli.js` starts another build instead of this one, to compare two versions on the same machine.
+
+### Dashboard read benchmark
+
+`npm run readbench` times every dashboard page on a large database: the same data for every build, so two versions can be compared.
+
+```bash
+npm run readbench -- --build-fixture                   # once: ~600k requests over 24 h, ~280k of them in the last hour (~3 GB)
+npm run readbench -- --out new.json                    # this build
+npm run readbench -- --server ../obzerver-0.15.0/packages/server/dist/cli.js --out old.json
+npm run readbench -- --compare old.json new.json       # side by side
+```
+
+Each page is asked for the fixture's last hour (or day) once cold and then `--runs` times. The report shows p50/p95 per page and the server's peak memory, then ingests `--load` batches a second for 30 s while two people browse (ingest p95, page p95, `/healthz` p99). The first start on the fixture is timed separately: it includes any upgrade the build makes to the database.
 
 ## Publishing to npm
 
@@ -483,7 +498,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.15.0`. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.16.0-alpha01`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

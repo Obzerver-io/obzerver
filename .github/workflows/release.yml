@@ -1,6 +1,7 @@
-# On a version tag (v0.15.0, …): test, build the server image for amd64 + arm64,
+# On a version tag (v0.16.0, …): test, build the server image for amd64 + arm64,
 # smoke-test it, then push it to GitHub Container Registry as
-#   ghcr.io/kfiross/obzerver:0.15.0, :0.15 and :latest
+#   ghcr.io/kfiross/obzerver:0.16.0, :0.16 and :latest
+# A pre-release tag (v0.16.0-alpha01) gets only its exact tag: :0.16 and :latest stay on the last stable.
 #
 # Docker Hub too (optional): set the repository variable DOCKERHUB_IMAGE (e.g. obzerver/obzerver)
 # and the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (an access token with Read & Write).
@@ -57,7 +58,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
 
       - name: Build for smoke test (amd64)
         uses: docker/build-push-action@v6

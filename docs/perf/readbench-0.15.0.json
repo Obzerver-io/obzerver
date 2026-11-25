@@ -1,0 +1,112 @@
+{
+  "version": "0.15.0",
+  "startupMs": 2810,
+  "runs": 10,
+  "pages": [
+    {
+      "name": "meta",
+      "cold": 1211.9,
+      "p50": 1026,
+      "p95": 1616.3,
+      "peakMb": 564,
+      "grewMb": 0
+    },
+    {
+      "name": "overview · 1 h",
+      "cold": 4566.5,
+      "p50": 4555.4,
+      "p95": 4991.9,
+      "peakMb": 1858,
+      "grewMb": 1294
+    },
+    {
+      "name": "overview · 24 h",
+      "cold": 12076.9,
+      "p50": 10950.1,
+      "p95": 15866.7,
+      "peakMb": 3558,
+      "grewMb": 1714
+    },
+    {
+      "name": "overview · 1 h · production",
+      "cold": 5898,
+      "p50": 5295.9,
+      "p95": 5753.2,
+      "peakMb": 3544,
+      "grewMb": 65
+    },
+    {
+      "name": "requests · 1 h",
+      "cold": 2254.7,
+      "p50": 2212.8,
+      "p95": 2620.3,
+      "peakMb": 3440,
+      "grewMb": 26
+    },
+    {
+      "name": "requests · 24 h",
+      "cold": 6610.8,
+      "p50": 5434.6,
+      "p95": 6327.6,
+      "peakMb": 3466,
+      "grewMb": 53
+    },
+    {
+      "name": "graphql · 1 h",
+      "cold": 2151.6,
+      "p50": 2231.2,
+      "p95": 2727,
+      "peakMb": 3465,
+      "grewMb": 30
+    },
+    {
+      "name": "graphql chart · 1 h",
+      "cold": 581.8,
+      "p50": 584.4,
+      "p95": 672.9,
+      "peakMb": 3409,
+      "grewMb": 2
+    },
+    {
+      "name": "jobs · 1 h",
+      "cold": 222,
+      "p50": 158.7,
+      "p95": 614.4,
+      "peakMb": 3410,
+      "grewMb": 0
+    },
+    {
+      "name": "one route · 1 h",
+      "cold": 6110.7,
+      "p50": 2393.7,
+      "p95": 2595.6,
+      "peakMb": 3400,
+      "grewMb": 6
+    },
+    {
+      "name": "simple home · 1 h",
+      "error": "HTTP 500: Maximum call stack size exceeded"
+    },
+    {
+      "name": "errors · 1 h",
+      "cold": 28.3,
+      "p50": 19.8,
+      "p95": 22.7,
+      "peakMb": 3419,
+      "grewMb": 0
+    }
+  ],
+  "load": {
+    "rate": 40,
+    "seconds": 30,
+    "sent": 1202,
+    "busy": 720,
+    "reads": 55,
+    "ingestP50": 9637.3,
+    "ingestP95": 82836.8,
+    "readP50": 5350,
+    "readP95": 22133.5,
+    "healthP99": 27266.2,
+    "peakMb": 3468
+  }
+}

@@ -21,6 +21,8 @@ export interface IngestQueueOptions {
   maxQueued?: number;
   /** Event-loop delay (p99 over the last half second) past which new batches are refused, ms. */
   maxLagMs?: number;
+  /** Whether a project's database takes no writes for now (its log is being truncated): its batches wait. */
+  isPaused?: (slug: string) => boolean;
 }
 
 export class IngestQueue {
@@ -75,9 +77,18 @@ export class IngestQueue {
   private flush(): void {
     this.scheduled = false;
     const start = performance.now();
+    const paused = new Set<string>();
     while (this.items.length && performance.now() - start < this.budgetMs) {
       // One project at a time: its database, one transaction, as many batches as fit in the budget.
-      const slug = this.items[0].slug;
+      let next: Item | undefined;
+      for (const it of this.items) {
+        if (paused.has(it.slug)) continue;
+        if (this.opts.isPaused?.(it.slug)) { paused.add(it.slug); continue; }
+        next = it;
+        break;
+      }
+      if (!next) break;
+      const slug = next.slug;
       const done: { item: Item; out?: unknown; err?: unknown }[] = [];
       try {
         this.opts.runInTx(slug, () => {
@@ -99,7 +110,12 @@ export class IngestQueue {
         else { this.written++; d.item.resolve(d.out); }
       }
     }
-    if (this.items.length && !this.scheduled) { this.scheduled = true; setImmediate(() => this.flush()); }
+    if (this.items.length && !this.scheduled) {
+      this.scheduled = true;
+      // Only paused projects left: look again shortly rather than spinning.
+      if (paused.size && this.items.every((it) => paused.has(it.slug))) setTimeout(() => this.flush(), 50);
+      else setImmediate(() => this.flush());
+    }
   }
 
   close(): void { clearInterval(this.timer); this.histogram.disable(); }

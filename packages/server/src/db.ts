@@ -15,6 +15,8 @@ PRAGMA synchronous = NORMAL;
 PRAGMA cache_size = -65536;
 PRAGMA temp_store = MEMORY;
 PRAGMA foreign_keys = ON;
+-- A second connection (the background worker) writes roll-ups: wait for each other instead of failing.
+PRAGMA busy_timeout = 10000;
 
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
 
@@ -62,7 +64,6 @@ CREATE TABLE IF NOT EXISTS traces (
   sampled INTEGER DEFAULT 0, data TEXT
 );
 CREATE INDEX IF NOT EXISTS traces_ts ON traces(ts);
-CREATE INDEX IF NOT EXISTS traces_kind_ts ON traces(kind, ts);
 CREATE INDEX IF NOT EXISTS traces_name_ts ON traces(name, ts);
 CREATE INDEX IF NOT EXISTS traces_trace ON traces(trace_id);
 CREATE INDEX IF NOT EXISTS traces_user ON traces(user_id, ts);
@@ -175,13 +176,64 @@ CREATE TABLE IF NOT EXISTS issues (
 );
 `;
 
+/** The columns of the covering index the dashboard reads windows from. */
+export const WINDOW_COLUMNS = 'kind, ts, duration, failed, status, service, name, method, env, queue_wait, user_id, sampled';
+
+/** A span's place in a version's profile: a query (by statement), an outbound host, or a method. */
+export const profileKey = (kind: string, name: string, statement: string | null, host: string | null): string =>
+  kind === 'db' ? `query|${statement || name}` : kind === 'http' ? `outbound|${host || name}` : `method|${name}`;
+const PROFILE_KEY_SQL = "CASE WHEN kind = 'db' THEN 'query|' || COALESCE(NULLIF(statement, ''), name) WHEN kind = 'http' THEN 'outbound|' || COALESCE(NULLIF(host, ''), name) ELSE 'method|' || name END";
+/** Milliseconds as whole microseconds: sums of these are exact. */
+export const micros = (ms: number): number => Math.round(ms * 1000);
+const MICROS_SQL = (col: string) => `CAST(ROUND(${col} * 1000) AS INTEGER)`;
+
+export const MINUTE = 60000;
+/** Recompute the per-minute span totals of the minutes from `from` up to `to` from the spans still stored. */
+export function rebuildSpanMinutes(db: Db, from: number, to: number): void {
+  const lo = Number.isFinite(from) ? Math.floor(from / MINUTE) * MINUTE : -9e15;
+  const hi = Number.isFinite(to) ? Math.ceil(to / MINUTE) * MINUTE : 9e15;
+  db.run('DELETE FROM span_minutes WHERE t >= ? AND t < ?', lo, hi);
+  db.run(`INSERT INTO span_minutes(operation, t, service, env, name, kind, calls, execs, self_us, total_us, traces)
+    SELECT operation, CAST(ts / ${MINUTE} AS INTEGER) * ${MINUTE} m, service, COALESCE(env, ''), name, kind, COUNT(*), SUM(count), SUM(${MICROS_SQL('self')}), SUM(${MICROS_SQL('duration')}), COUNT(DISTINCT trace_row)
+    FROM spans WHERE ts >= ? AND ts < ? AND operation IS NOT NULL GROUP BY operation, m, service, env, name, kind`, lo, hi);
+}
+
+/** Executions about to be deleted: take them out of their versions' totals. */
+export function forgetTraces(db: Db, ids: string): void {
+  for (const r of db.all<{ service: string; version: string; h: number; s: number }>(`SELECT service, version, SUM(kind = 'http') h, SUM(sampled = 1) s FROM traces WHERE id IN (${ids}) AND version IS NOT NULL GROUP BY service, version`)) {
+    db.run('UPDATE trace_versions SET http_n = http_n - ?, sampled_n = sampled_n - ? WHERE service = ? AND version = ?', r.h, r.s, r.service, r.version);
+  }
+}
+
+/** Spans about to be deleted (a WHERE clause over spans): take them out of their versions' profiles. */
+export function forgetSpans(db: Db, where: string): void {
+  for (const r of db.all<{ service: string; version: string; k: string; calls: number; us: number }>(
+    `SELECT service, version, ${PROFILE_KEY_SQL} k, SUM(count) calls, SUM(${MICROS_SQL('self')}) us FROM spans WHERE ${where} AND version IS NOT NULL GROUP BY service, version, k`)) {
+    db.run('UPDATE version_profile SET calls = calls - ?, self_us = self_us - ? WHERE service = ? AND version = ? AND key = ?', r.calls, r.us, r.service, r.version, r.k);
+  }
+  db.run('DELETE FROM version_profile WHERE calls <= 0');
+}
+
 const clean = (params: Param[]): SQLInputValue[] => params.map((p) => (p === undefined ? null : p));
 
 /** Thin typed wrapper over node:sqlite's synchronous API. */
 export class Db {
   readonly raw: DatabaseSync;
 
-  constructor(file: string) {
+  /**
+   * Another connection to a database the server already opened (for the background worker): no schema
+   * changes and no checkpointing of its own, which stay with the server's connection.
+   */
+  static attach(file: string): Db {
+    return new Db(file, true);
+  }
+
+  constructor(file: string, attached = false) {
+    if (attached) {
+      this.raw = new DatabaseSync(file);
+      this.raw.exec('PRAGMA busy_timeout = 10000; PRAGMA cache_size = -65536; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 0;');
+      return;
+    }
     if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
     this.raw = new DatabaseSync(file);
     this.raw.exec(SCHEMA);
@@ -195,10 +247,16 @@ export class Db {
         file: this.file,
         enable: () => this.raw.exec('PRAGMA wal_autocheckpoint = 0;'),
         restore: () => { try { this.raw.exec('PRAGMA wal_autocheckpoint = 1000;'); } catch { /* closed */ } },
+        pause: () => { this.paused = true; },
+        resume: () => { this.paused = false; },
       });
     }
   }
   private file: string | null = null;
+  /** True while the write-ahead log is being truncated: ingest holds its batches until it is done. */
+  paused = false;
+  /** The database file, or null in memory. */
+  get path(): string | null { return this.file; }
 
   /** Columns added after a table first shipped; added in place so existing databases keep their data. */
   private migrate(): void {
@@ -220,6 +278,39 @@ export class Db {
     }
     this.raw.exec('CREATE INDEX IF NOT EXISTS issues_ext ON issues(ext_provider, ext_id)');
     this.raw.exec('CREATE INDEX IF NOT EXISTS traces_env_ts ON traces(env, ts)');
+    // 0.16: every column the dashboard's numbers need, so a window is read from this index alone (no table
+    // rows, whose JSON detail makes them large). It starts with (kind, ts), so it replaces traces_kind_ts.
+    this.raw.exec(`CREATE INDEX IF NOT EXISTS traces_window ON traces(${WINDOW_COLUMNS})`);
+    this.raw.exec('DROP INDEX IF EXISTS traces_kind_ts');
+    // 0.16: per app version, totals kept at ingest (and taken back out by retention), so the release list and
+    // verdicts don't scan every execution and span of every version: first/last execution, HTTP requests,
+    // executions with span trees, and the span profile (calls and own time per query, outbound host, method).
+    this.raw.exec(`CREATE TABLE IF NOT EXISTS trace_versions (service TEXT NOT NULL, version TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+      http_n INTEGER NOT NULL DEFAULT 0, http_first INTEGER, http_last INTEGER, sampled_n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(service, version))`);
+    this.raw.exec(`CREATE TABLE IF NOT EXISTS version_profile (service TEXT NOT NULL, version TEXT NOT NULL, key TEXT NOT NULL,
+      calls INTEGER NOT NULL, self_us INTEGER NOT NULL, PRIMARY KEY(service, version, key))`);
+    if (!(this.raw.prepare("SELECT v FROM settings WHERE k = 'versions_backfill'").get())) {
+      this.tx(() => {
+        this.raw.exec(`INSERT OR REPLACE INTO trace_versions(service, version, first, last, http_n, http_first, http_last, sampled_n)
+          SELECT service, version, MIN(ts), MAX(ts), SUM(kind = 'http'), MIN(CASE WHEN kind = 'http' THEN ts END), MAX(CASE WHEN kind = 'http' THEN ts END), SUM(sampled = 1)
+          FROM traces WHERE version IS NOT NULL GROUP BY service, version`);
+        this.raw.exec(`INSERT OR REPLACE INTO version_profile(service, version, key, calls, self_us)
+          SELECT service, version, ${PROFILE_KEY_SQL} k, SUM(count), SUM(${MICROS_SQL('self')}) FROM spans WHERE version IS NOT NULL GROUP BY service, version, k`);
+        this.raw.exec("INSERT INTO settings(k, v) VALUES('versions_backfill', '1') ON CONFLICT(k) DO NOTHING");
+      });
+    }
+    // 0.16: where each route's time goes (own time per span name), per minute, kept at ingest. A window reads
+    // its whole minutes from here and only its partial first and last minute from the spans themselves.
+    this.raw.exec(`CREATE TABLE IF NOT EXISTS span_minutes (operation TEXT NOT NULL, t INTEGER NOT NULL, service TEXT NOT NULL, env TEXT NOT NULL, name TEXT NOT NULL,
+      kind TEXT NOT NULL, calls INTEGER NOT NULL, execs INTEGER NOT NULL, self_us INTEGER NOT NULL, total_us INTEGER NOT NULL, traces INTEGER NOT NULL,
+      PRIMARY KEY(operation, t, service, env, name, kind)) WITHOUT ROWID`);
+    this.raw.exec('CREATE INDEX IF NOT EXISTS span_minutes_t ON span_minutes(t)');
+    if (!(this.raw.prepare("SELECT v FROM settings WHERE k = 'span_minutes_backfill'").get())) {
+      this.tx(() => {
+        rebuildSpanMinutes(this, -Infinity, Infinity);
+        this.raw.exec("INSERT INTO settings(k, v) VALUES('span_minutes_backfill', '1') ON CONFLICT(k) DO NOTHING");
+      });
+    }
     // Rows from before 0.11.1 take their app's environment, as far as it is known.
     if (!(this.raw.prepare("SELECT v FROM settings WHERE k = 'env_backfill'").get())) {
       this.tx(() => {
@@ -296,7 +387,9 @@ export class Db {
         throw e;
       } finally { this.depth--; }
     }
-    this.raw.exec('BEGIN');
+    // IMMEDIATE: take the write lock up front. With two connections writing, a transaction that read first
+    // could not upgrade to a write after the other one committed (SQLITE_BUSY_SNAPSHOT, not retried).
+    this.raw.exec('BEGIN IMMEDIATE');
     this.depth++;
     try {
       const out = fn();
@@ -367,14 +460,39 @@ export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null }
   return created;
 }
 
-export function retention(db: Db, days: number): void {
-  const cutoff = Date.now() - days * 86400000;
+export function retention(db: Db, days: number, now = Date.now()): void {
+  const cutoff = now - days * 86400000;
+  // In slices of a few thousand rows, each its own transaction: ingest gets the write lock in between instead
+  // of waiting behind an hour's worth of deletes. Versions' totals lose what each slice deletes.
+  const slice = (table: string, cut: number) => {
+    for (;;) {
+      const ids = db.all<{ id: number }>(`SELECT rowid id FROM ${table} WHERE ts < ? LIMIT ${RETENTION_SLICE}`, cut).map((r) => r.id);
+      if (!ids.length) return;
+      const list = ids.join(',');
+      db.tx(() => {
+        if (table === 'traces') forgetTraces(db, list);
+        if (table === 'spans') forgetSpans(db, `rowid IN (${list})`);
+        db.run(`DELETE FROM ${table} WHERE rowid IN (${list})`);
+      });
+      if (ids.length < RETENTION_SLICE) return;
+    }
+  };
+  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events']) slice(t, cutoff);
+  // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.
+  slice('secret_findings', Math.min(cutoff, now - 90 * 86400000));
   db.tx(() => {
-    for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events']) db.run(`DELETE FROM ${t} WHERE ts < ?`, cutoff);
-    // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.
-    db.run('DELETE FROM secret_findings WHERE ts < ?', Math.min(cutoff, Date.now() - 90 * 86400000));
+    // Span minutes: whole minutes before the cutoff go; the minute it falls in is recounted.
+    db.run('DELETE FROM span_minutes WHERE t < ?', Math.floor(cutoff / MINUTE) * MINUTE);
+    if (cutoff % MINUTE) rebuildSpanMinutes(db, cutoff, cutoff + 1);
+    // Versions: gone with their last execution, otherwise starting at their oldest one still kept.
+    db.run('DELETE FROM trace_versions WHERE last < ?', cutoff);
+    db.run('DELETE FROM version_profile WHERE NOT EXISTS (SELECT 1 FROM trace_versions v WHERE v.service = version_profile.service AND v.version = version_profile.version)');
+    db.run('UPDATE trace_versions SET first = (SELECT MIN(ts) FROM traces t WHERE t.service = trace_versions.service AND t.version = trace_versions.version) WHERE first < ?', cutoff);
+    db.run(`UPDATE trace_versions SET http_first = (SELECT MIN(ts) FROM traces t WHERE t.service = trace_versions.service AND t.version = trace_versions.version AND t.kind = 'http'),
+      http_last = CASE WHEN http_n > 0 THEN http_last END WHERE http_first < ?`, cutoff);
   });
 }
+const RETENTION_SLICE = 5000;
 
 /** Rebuilds usage_daily from the raw data still stored (requests, jobs, own-code spans, errors, logs). */
 export function backfillUsage(db: Db): void {

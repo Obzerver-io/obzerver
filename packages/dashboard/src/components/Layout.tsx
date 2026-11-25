@@ -252,7 +252,10 @@ function AdvancedLayout() {
           <Logo size={28} />
           <div className="flex flex-col gap-[5px]">
             <Wordmark size={18} />
-            <div className="text-[10.5px] leading-[14px] text-mute">Express · Fastify{win.meta?.version ? ` · v${win.meta.version}` : ''}</div>
+            {/* One line: a pre-release's longer version takes the place of the frameworks. */}
+            <div className="text-[10.5px] leading-[14px] text-mute whitespace-nowrap">
+              {win.meta?.version?.includes('-') ? `v${win.meta.version}` : `Express · Fastify${win.meta?.version ? ` · v${win.meta.version}` : ''}`}
+            </div>
           </div>
         </div>
         <ProjectSwitcher />

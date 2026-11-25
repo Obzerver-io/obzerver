@@ -1,0 +1,290 @@
+// The read path computes in SQLite since 0.16: every number must equal what 0.15 computed in JavaScript.
+// The reference below is 0.15's code: it loads the window's rows and sorts them. One deliberate change:
+// 0.15 summed durations as floats, so an average could come out 0.01 off when it sat on a rounding edge
+// (about 1 group in 1,000). Sums are now exact integers of microseconds, and so is the reference here.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Db } from '../dist/db.js';
+import { createIngest } from '../dist/ingest.js';
+import { generate } from '../dist/seed.js';
+import * as Q from '../dist/queries.js';
+
+type Json = Record<string, any>;
+interface TimedRow { ts: number; duration: number; failed: number | boolean; status?: number | null; queue_wait?: number | null }
+
+// ---------------------------------------------------------------- 0.15's implementation
+
+const round = (v: number | null | undefined, d = 2): number | null => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
+const round0 = (v: number | null | undefined, d = 2): number => round(v, d) ?? 0;
+const micros = (arr: number[]): number => arr.reduce((a, b) => a + Math.round(b * 1000), 0);
+/** Exact mean to two decimals (the one change from 0.15, which summed floats). */
+const avg = (arr: number[]): number | null => (arr.length ? Math.round(micros(arr) / (arr.length * 10)) / 100 : null);
+const sum = (arr: number[]): number => micros(arr) / 1000;
+const asc = (a: number, b: number): number => a - b;
+function percentile(sorted: number[], p: number): number | null {
+  if (!sorted.length) return null;
+  const i = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[i];
+}
+function stats(rows: TimedRow[]) {
+  const d = rows.map((r) => r.duration).sort(asc);
+  const failed = rows.filter((r) => r.failed).length;
+  return {
+    calls: rows.length, failed, failureRate: rows.length ? round0((failed / rows.length) * 100) : 0, avg: avg(d),
+    p50: round(percentile(d, 50)), p95: round(percentile(d, 95)), p99: round(percentile(d, 99)), max: round(d[d.length - 1]), totalTime: round0(sum(d), 0),
+  };
+}
+function buckets(w: Q.Window, target?: number) {
+  const size = Q.bucketFor(w.from, w.to, target);
+  const start = Math.floor(w.from / size) * size;
+  const n = Math.ceil((w.to - start) / size);
+  return { size, start, n, index: (ts: number) => { const i = Math.floor((ts - start) / size); return i >= 0 && i < n ? i : -1; } };
+}
+function series(rows: TimedRow[], w: Q.Window, extra?: string) {
+  const b = buckets(w);
+  const acc = Array.from({ length: b.n }, (_, i) => ({ t: b.start + i * b.size, d: [] as number[], failed: 0, s2: 0, s4: 0, s5: 0, qw: [] as number[] }));
+  for (const r of rows) {
+    const i = b.index(r.ts);
+    if (i < 0) continue;
+    const x = acc[i];
+    x.d.push(r.duration);
+    if (r.failed) x.failed++;
+    const st = r.status ?? 0;
+    if (st >= 500) x.s5++; else if (st >= 400) x.s4++; else x.s2++;
+    if (r.queue_wait != null) x.qw.push(r.queue_wait);
+  }
+  return {
+    bucketMs: b.size,
+    points: acc.map((x) => {
+      x.d.sort(asc);
+      const o: Json = {
+        t: x.t, count: x.d.length, rpm: round(x.d.length / (b.size / 60000)), failed: x.failed, s2xx: x.s2, s4xx: x.s4, s5xx: x.s5,
+        avg: avg(x.d), p95: round(percentile(x.d, 95)), p50: round(percentile(x.d, 50)), failureRate: x.d.length ? round0((x.failed / x.d.length) * 100) : 0,
+      };
+      if (extra === 'job') { x.qw.sort(asc); o.queueWaitAvg = avg(x.qw); o.queueWaitP95 = round(percentile(x.qw, 95)); }
+      return o;
+    }),
+  };
+}
+function scope(w: Q.Window) {
+  const cond = ['ts >= ?', 'ts <= ?'];
+  const args: Array<string | number> = [w.from, w.to];
+  if (w.service) { cond.push('service = ?'); args.push(w.service); }
+  if (w.env) { cond.push('env = ?'); args.push(w.env); }
+  return { sql: cond.join(' AND '), args };
+}
+function operations(db: Db, w: Q.Window, kind = 'http') {
+  const s = scope(w);
+  const rows = db.all<Json>(`SELECT service, name, method, route, duration, failed, status, ts, queue, queue_wait FROM traces WHERE kind = ? AND ${s.sql}`, kind, ...s.args);
+  const minutes = (w.to - w.from) / 60000;
+  const b = buckets(w, 24);
+  const groups = new Map<string, Json[]>();
+  for (const r of rows) { const k = `${r.service}\u0000${r.name}`; groups.set(k, [...(groups.get(k) || []), r]); }
+  return [...groups.values()].map((g) => {
+    const first = g[0];
+    const spark = new Array<number>(b.n).fill(0);
+    for (const r of g) { const i = b.index(r.ts); if (i >= 0) spark[i]++; }
+    const st = stats(g as TimedRow[]);
+    const out: Json = {
+      service: first.service, name: first.name, method: first.method, route: first.route, ...st,
+      rpm: round(st.calls / minutes), lastSeen: g.reduce((m, r) => Math.max(m, r.ts), 0), spark,
+      s4xx: g.filter((r) => (r.status ?? 0) >= 400 && (r.status ?? 0) < 500).length,
+    };
+    if (kind === 'job') {
+      const qw = g.map((r) => r.queue_wait).filter((v): v is number => v != null).sort(asc);
+      out.queue = first.queue; out.queueWaitAvg = avg(qw); out.queueWaitP95 = round(percentile(qw, 95));
+    }
+    return out;
+  });
+}
+
+// ---------------------------------------------------------------- data
+
+const db = new Db(':memory:');
+const now = Math.floor(Date.now() / 60000) * 60000;
+await generate(createIngest(db), { hours: 6, rpm: 60, now, staging: true });
+// Ties, single-row groups and odd sizes: the percentile ranks' edge cases.
+const ingest = createIngest(db);
+const one = (o: Json) => ({ traceId: Math.random().toString(16).slice(2).padEnd(32, '0'), spanId: '1'.repeat(16), parentSpanId: null, kind: 'http', path: '/x', status: 200, ts: now - 60000, duration: 5, userId: null, failed: false, errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: false, ...o });
+ingest({ sdk: { name: 't', version: '0' }, service: { id: 'edge', instance: 'e', environment: 'production' }, traces: [
+  one({ name: 'GET /single', method: 'GET', route: '/single', duration: 7.125 }),
+  ...Array.from({ length: 20 }, () => one({ name: 'GET /ties', method: 'GET', route: '/ties', duration: 3 })),
+  ...Array.from({ length: 101 }, (_, i) => one({ name: 'GET /odd', method: 'GET', route: '/odd', duration: (i * 37) % 101 + 0.333, status: i % 7 === 0 ? 503 : i % 5 === 0 ? 404 : null, failed: i % 7 === 0 })),
+] } as never);
+
+const windows: [string, Q.Window][] = [
+  ['last hour', { from: now - 3600e3, to: now, service: null }],
+  ['last 6 hours', { from: now - 6 * 3600e3, to: now, service: null }],
+  ['odd edges', { from: now - 5555e3 + 123, to: now - 17, service: null }],
+  ['one app', { from: now - 3 * 3600e3, to: now, service: 'shop-api' }],
+  ['staging', { from: now - 6 * 3600e3, to: now, service: null, env: 'staging' }],
+  ['production, one app', { from: now - 2 * 3600e3, to: now, service: 'billing', env: 'production' }],
+  ['empty', { from: now - 100 * 86400e3, to: now - 99 * 86400e3, service: null }],
+];
+
+function same(actual: unknown, expected: unknown, where: string): void {
+  assert.deepEqual(actual, expected, where);
+}
+const byKey = (ops: Json[]) => new Map(ops.map((o) => [`${o.service} ${o.name}`, o]));
+
+for (const [label, w] of windows) {
+  test(`exact read path equals 0.15's (${label})`, () => {
+    const s = scope(w);
+    const http = db.all<TimedRow>(`SELECT ts, duration, failed, status FROM traces WHERE kind = 'http' AND ${s.sql}`, ...s.args);
+    const jobs = db.all<TimedRow>(`SELECT ts, duration, failed, queue_wait, status FROM traces WHERE kind = 'job' AND ${s.sql}`, ...s.args);
+    const ov = Q.overview(db, w) as Json;
+    const cur = stats(http);
+    same({ requests: ov.kpis.requests, failureRate: ov.kpis.failureRate, failed: ov.kpis.failed, avg: ov.kpis.avg, p95: ov.kpis.p95, p99: ov.kpis.p99 },
+      { requests: cur.calls, failureRate: cur.failureRate, failed: cur.failed, avg: cur.avg, p95: cur.p95, p99: cur.p99 }, 'overview kpis');
+    same(ov.kpis.clientErrors, http.filter((r) => (r.status ?? 0) >= 400 && (r.status ?? 0) < 500).length, 'client errors');
+    same([ov.kpis.jobs, ov.kpis.jobsFailed], [jobs.length, jobs.filter((j) => j.failed).length], 'jobs');
+    same(ov.series, series(http, w), 'request chart');
+    same(ov.jobSeries, series(jobs, w, 'job'), 'job chart');
+
+    for (const kind of ['http', 'job']) {
+      const want = operations(db, w, kind);
+      const got = Q.operations(db, w, kind) as Json[];
+      assert.equal(got.length, want.length, `${kind} operation count`);
+      const g = byKey(got);
+      for (const o of want) same(g.get(`${o.service} ${o.name}`), o, `${kind} ${o.service} ${o.name}`);
+      for (let i = 1; i < got.length; i++) assert.ok(got[i - 1].calls >= got[i].calls, 'busiest first');
+    }
+
+    for (const protocol of ['http', 'graphql']) {
+      const rows = db.all<TimedRow>(`SELECT duration, failed, status, ts, queue_wait FROM traces WHERE kind = 'http' AND ${s.sql} AND ${protocol === 'graphql' ? '' : 'NOT '}COALESCE(method, '') IN ('QUERY', 'MUTATION', 'SUBSCRIPTION')`, ...s.args);
+      same(Q.protocolSeries(db, w, protocol), series(rows, w), `${protocol} chart`);
+    }
+
+    for (const o of operations(db, w, 'http').slice(0, 8)) {
+      const rows = db.all<TimedRow>(`SELECT ts, duration, failed, status, queue_wait FROM traces WHERE kind = 'http' AND name = ? AND ${s.sql} AND service = ?`, o.name, ...s.args, o.service);
+      const got = Q.operation(db, w, { kind: 'http', name: o.name, service: o.service }) as Json;
+      const st = stats(rows);
+      same(got.stats, { ...st, rpm: round(st.calls / ((w.to - w.from) / 60000)) }, `${o.name}: numbers`);
+      same(got.series, series(rows, w, 'http'), `${o.name}: chart`);
+      const statuses: Json = {};
+      for (const r of rows) { const k = String(r.status ?? 'none'); statuses[k] = (statuses[k] || 0) + 1; }
+      same(got.statuses, statuses, `${o.name}: status codes`);
+      const edges = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, Infinity];
+      const hist = edges.map((e, i) => ({ le: e, label: i === edges.length - 1 ? `>${edges[i - 1]}ms` : `≤${e}ms`, count: 0 }));
+      for (const r of rows) hist[edges.findIndex((e) => r.duration <= e)].count++;
+      while (hist.length > 1 && hist[hist.length - 1].count === 0) hist.pop();
+      same(got.histogram, hist, `${o.name}: histogram`);
+    }
+  });
+}
+
+test('percentile ranks: one value, ties, and an odd count', () => {
+  const w = { from: now - 3600e3, to: now, service: 'edge' };
+  const ops = byKey(Q.operations(db, w, 'http') as Json[]);
+  assert.deepEqual([ops.get('edge GET /single')!.p50, ops.get('edge GET /single')!.p99], [7.13, 7.13]);
+  assert.deepEqual([ops.get('edge GET /ties')!.p50, ops.get('edge GET /ties')!.p95, ops.get('edge GET /ties')!.max], [3, 3, 3]);
+  // 101 values 0.333 … 100.333: the 51st, 96th and 100th smallest.
+  const odd = ops.get('edge GET /odd')!;
+  assert.deepEqual([odd.p50, odd.p95, odd.p99, odd.calls], [50.33, 95.33, 99.33, 101]);
+});
+
+test('an execution is ranked against its route with the same numbers', () => {
+  const ex = db.get<{ id: number; kind: string; name: string; service: string; ts: number; duration: number }>("SELECT id, kind, name, service, ts, duration FROM traces WHERE kind = 'http' ORDER BY ts DESC LIMIT 1")!;
+  const d = db.all<{ duration: number }>('SELECT duration FROM traces WHERE kind = ? AND name = ? AND service = ? AND ts BETWEEN ? AND ?', ex.kind, ex.name, ex.service, ex.ts - 86400e3, ex.ts + 3600e3)
+    .map((x) => x.duration).sort(asc);
+  const got = Q.execution(db, ex.id)!.baseline;
+  assert.deepEqual(got, { samples: d.length, avg: avg(d), p50: round(percentile(d, 50)), p95: round(percentile(d, 95)), slowerThanPct: round((d.filter((x) => x < ex.duration).length / d.length) * 100, 0) });
+});
+
+test('release numbers per version are the same', () => {
+  for (const r of Q.releases(db, { from: now - 6 * 3600e3, to: now, service: null }) as Json[]) {
+    const rows = db.all<{ duration: number; status: number | null; ts: number }>("SELECT duration, status, ts FROM traces WHERE service = ? AND version IS ? AND kind = 'http'", r.service, r.version);
+    const d = rows.map((x) => x.duration).sort(asc);
+    const s5 = rows.filter((x) => (x.status ?? 0) >= 500).length;
+    assert.equal(r.stats.requests, rows.length);
+    assert.equal(r.stats.s5xx, s5);
+    assert.equal(r.stats.p95, round(percentile(d, 95)));
+    assert.equal(r.stats.avg, avg(d));
+  }
+});
+
+// ---------------------------------------------------------------- per-version totals kept at ingest
+
+import { retention } from '../dist/db.js';
+import { pruneSpanTrees } from '../dist/usage.js';
+
+/** What 0.15 computed from the raw tables, for every version. */
+function versionsFromRaw(d: Db) {
+  const versions = d.all(`SELECT service, version, MIN(ts) first, MAX(ts) last, SUM(kind = 'http') http_n, MIN(CASE WHEN kind = 'http' THEN ts END) http_first,
+    MAX(CASE WHEN kind = 'http' THEN ts END) http_last, SUM(sampled = 1) sampled_n FROM traces WHERE version IS NOT NULL GROUP BY service, version ORDER BY service, version`);
+  const profile = new Map<string, { calls: number; us: number }>();
+  for (const r of d.all<Json>('SELECT service, version, kind, name, statement, host, count, self FROM spans WHERE version IS NOT NULL')) {
+    const k = `${r.service}|${r.version}|${r.kind === 'db' ? `query|${r.statement || r.name}` : r.kind === 'http' ? `outbound|${r.host || r.name}` : `method|${r.name}`}`;
+    const p = profile.get(k) ?? { calls: 0, us: 0 };
+    p.calls += r.count; p.us += Math.round(r.self * 1000);
+    profile.set(k, p);
+  }
+  return { versions, profile: [...profile.entries()].sort(([a], [b]) => (a < b ? -1 : 1)) };
+}
+function versionsKept(d: Db) {
+  return {
+    versions: d.all('SELECT service, version, first, last, http_n, http_first, http_last, sampled_n FROM trace_versions ORDER BY service, version'),
+    profile: d.all<Json>('SELECT service, version, key, calls, self_us FROM version_profile ORDER BY service, version, key')
+      .map((r) => [`${r.service}|${r.version}|${r.key}`, { calls: r.calls, us: r.self_us }] as [string, { calls: number; us: number }]).sort(([a], [b]) => (a < b ? -1 : 1)),
+  };
+}
+
+test('version totals kept at ingest equal the raw tables, through retention and span pruning', async () => {
+  const d = new Db(':memory:');
+  const t0 = Math.floor(Date.now() / 60000) * 60000;
+  await generate(createIngest(d), { hours: 30, rpm: 20, now: t0, release: t0 - 20 * 3600e3, staging: true });
+  assert.deepEqual(versionsKept(d), versionsFromRaw(d), 'after ingest');
+  retention(d, 1, t0); // drops the oldest 6 hours
+  assert.ok(d.get<Json>('SELECT COUNT(*) n FROM traces WHERE ts < ?', t0 - 86400e3)!.n === 0);
+  assert.deepEqual(versionsKept(d), versionsFromRaw(d), 'after retention');
+  pruneSpanTrees(d, t0 + 7 * 86400e3 - 12 * 3600e3); // fast successes older than 12 hours lose their spans
+  assert.deepEqual(versionsKept(d), versionsFromRaw(d), 'after pruning span trees');
+  retention(d, 0, t0 + 3600e3); // everything
+  assert.deepEqual(versionsKept(d), { versions: [], profile: [] }, 'all gone');
+});
+
+test('a database from before 0.16 gets its version totals on upgrade', async () => {
+  const d = new Db(':memory:');
+  await generate(createIngest(d), { hours: 4, rpm: 20, now, staging: true });
+  const want = versionsKept(d);
+  d.exec("DELETE FROM trace_versions; DELETE FROM version_profile; DELETE FROM settings WHERE k = 'versions_backfill'");
+  (d as unknown as { migrate(): void }).migrate();
+  assert.deepEqual(versionsKept(d), want);
+  assert.deepEqual(versionsKept(d), versionsFromRaw(d));
+});
+
+// ---------------------------------------------------------------- a route's span breakdown from per-minute totals
+
+function breakdownFromSpans(d: Db, w: Q.Window, name: string, service?: string) {
+  const cond = ['operation = ?', 'ts >= ?', 'ts <= ?'];
+  const args: Array<string | number> = [name, w.from, w.to];
+  if (w.service) { cond.push('service = ?'); args.push(w.service); }
+  if (service) { cond.push('service = ?'); args.push(service); }
+  if (w.env) { cond.push('env = ?'); args.push(w.env); }
+  return d.all<Json>(`SELECT name, kind, COUNT(*) calls, SUM(count) execs, SUM(CAST(ROUND(self * 1000) AS INTEGER)) / 1000.0 self, SUM(CAST(ROUND(duration * 1000) AS INTEGER)) / 1000.0 total,
+    COUNT(DISTINCT trace_row) traces FROM spans WHERE ${cond.join(' AND ')} GROUP BY name, kind ORDER BY self DESC, name, kind LIMIT 15`, ...args)
+    .map((b) => ({ name: b.name, kind: b.kind, calls: b.calls, execs: b.execs, self: round(b.self), total: round(b.total), traces: b.traces }));
+}
+
+test('a route\'s breakdown from per-minute totals equals summing its spans, through retention and pruning', async () => {
+  const d = new Db(':memory:');
+  const t0 = Math.floor(Date.now() / 60000) * 60000;
+  await generate(createIngest(d), { hours: 30, rpm: 20, now: t0, release: t0 - 20 * 3600e3, staging: true });
+  const check = (label: string) => {
+    for (const [wl, w] of [
+      ['hour', { from: t0 - 3600e3, to: t0, service: null }], ['odd edges', { from: t0 - 7777e3 + 31, to: t0 - 4321, service: null }],
+      ['inside one minute', { from: t0 - 600e3 + 5, to: t0 - 600e3 + 50000, service: null }], ['staging', { from: t0 - 6 * 3600e3, to: t0, service: null, env: 'staging' }],
+      ['one app, 30 h', { from: t0 - 30 * 3600e3, to: t0, service: 'shop-api' }],
+    ] as [string, Q.Window][]) {
+      for (const o of operations(d, w, 'http').slice(0, 6)) {
+        const got = (Q.operation(d, w, { kind: 'http', name: o.name, service: o.service }) as Json).breakdown.map(({ perExec: _p, avgSelf: _a, ...b }: Json) => b);
+        assert.deepEqual(got, breakdownFromSpans(d, w, o.name, o.service), `${label}, ${wl}: ${o.name}`);
+      }
+    }
+  };
+  check('after ingest');
+  retention(d, 1, t0 - 17); // a cutoff in the middle of a minute
+  check('after retention');
+  pruneSpanTrees(d, t0 + 7 * 86400e3 - 12 * 3600e3);
+  check('after pruning span trees');
+});

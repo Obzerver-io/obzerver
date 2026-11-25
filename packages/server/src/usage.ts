@@ -8,7 +8,7 @@
 // is "Self-hosted": no allowance, your own retention, everything on.
 
 import type { IngestPayload, WireTrace } from '@obzerver/node/protocol';
-import { getSetting, setSetting, type Db } from './db.js';
+import { getSetting, setSetting, forgetSpans, rebuildSpanMinutes, MINUTE, type Db } from './db.js';
 
 export type PlanId = 'self-hosted' | 'free' | 'pro' | 'scale' | 'enterprise';
 export type Feature = 'logs' | 'alerts' | 'slos';
@@ -435,11 +435,23 @@ export class UsageMeter {
 export function pruneSpanTrees(db: Db, now = Date.now()): number {
   const cut = now - SPAN_TREE_DAYS * DAY;
   let n = 0;
-  db.tx(() => {
-    n = db.run(`DELETE FROM spans WHERE trace_row IN (SELECT id FROM traces WHERE ts < ? AND sampled = 1 AND failed = 0 AND duration <= ?)`, cut, SLOW_MS).changes;
-    db.run(`UPDATE traces SET sampled = 0, data = json_remove(data, '$.spans') WHERE ts < ? AND sampled = 1 AND failed = 0 AND duration <= ?`, cut, SLOW_MS);
-  });
-  return n;
+  // A slice of executions at a time, so ingest isn't kept waiting for the write lock.
+  for (;;) {
+    const ids = db.all<{ id: number }>('SELECT id FROM traces WHERE ts < ? AND sampled = 1 AND failed = 0 AND duration <= ? LIMIT 2000', cut, SLOW_MS).map((r) => r.id);
+    if (!ids.length) return n;
+    const list = ids.join(',');
+    db.tx(() => {
+      // Their versions keep counting them as executions, but no longer as span trees.
+      forgetSpans(db, `trace_row IN (${list})`);
+      for (const r of db.all<{ service: string; version: string; n: number }>(`SELECT service, version, COUNT(*) n FROM traces WHERE id IN (${list}) AND version IS NOT NULL GROUP BY service, version`)) {
+        db.run('UPDATE trace_versions SET sampled_n = sampled_n - ? WHERE service = ? AND version = ?', r.n, r.service, r.version);
+      }
+      const minutes = db.all<{ m: number }>(`SELECT DISTINCT CAST(ts / ${MINUTE} AS INTEGER) * ${MINUTE} m FROM traces WHERE id IN (${list})`).map((r) => r.m);
+      n += db.run(`DELETE FROM spans WHERE trace_row IN (${list})`).changes;
+      db.run(`UPDATE traces SET sampled = 0, data = json_remove(data, '$.spans') WHERE id IN (${list})`);
+      for (const m of minutes) rebuildSpanMinutes(db, m, m + 1);
+    });
+  }
 }
 
 export const fmt = (n: number): string => {

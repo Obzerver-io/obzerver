@@ -1,5 +1,5 @@
 import type { IngestPayload } from '@obzerver/node/protocol';
-import type { Db } from './db.js';
+import { profileKey, micros, MINUTE, type Db } from './db.js';
 import { recordFinding, scanText, type SecretGroupEvent } from './secrets.js';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -35,6 +35,15 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       gc_count, gc_ms, handles, inflight, cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit, env)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     metric: db.prepare('INSERT INTO metrics(ts, service, name, type, labels, value, count, sum, min, max, env) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    version: db.prepare(`INSERT INTO trace_versions(service, version, first, last, http_n, http_first, http_last, sampled_n) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(service, version) DO UPDATE SET first = MIN(first, excluded.first), last = MAX(last, excluded.last), http_n = http_n + excluded.http_n,
+        http_first = MIN(COALESCE(http_first, excluded.http_first), COALESCE(excluded.http_first, http_first)),
+        http_last = MAX(COALESCE(http_last, excluded.http_last), COALESCE(excluded.http_last, http_last)), sampled_n = sampled_n + excluded.sampled_n`),
+    spanMinute: db.prepare(`INSERT INTO span_minutes(operation, t, service, env, name, kind, calls, execs, self_us, total_us, traces) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(operation, t, service, env, name, kind) DO UPDATE SET calls = calls + excluded.calls, execs = execs + excluded.execs,
+        self_us = self_us + excluded.self_us, total_us = total_us + excluded.total_us, traces = traces + excluded.traces`),
+    profile: db.prepare(`INSERT INTO version_profile(service, version, key, calls, self_us) VALUES(?, ?, ?, ?, ?)
+      ON CONFLICT(service, version, key) DO UPDATE SET calls = calls + excluded.calls, self_us = self_us + excluded.self_us`),
     serviceEnv: db.prepare(`INSERT INTO service_envs(service, env, first_seen, last_seen) VALUES(?, ?, ?, ?)
       ON CONFLICT(service, env) DO UPDATE SET last_seen = excluded.last_seen`),
   };
@@ -74,9 +83,18 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       st.upsertService.run(service, now, now, str(svc.environment, 50), payload.sdk ? `${payload.sdk.name}@${payload.sdk.version}` : null,
         str(svc.node, 30), JSON.stringify(Array.isArray(svc.frameworks) ? svc.frameworks.slice(0, 20) : []), JSON.stringify(instances));
 
+      // This batch's share of its version's totals.
+      const v = { first: Infinity, last: -Infinity, http: 0, httpFirst: Infinity, httpLast: -Infinity, sampled: 0 };
+      const profile = new Map<string, { calls: number; us: number }>();
+      // Per minute and route: calls, own and total time per span name (whole minutes answer the route page).
+      const minutes = new Map<string, { op: string; t: number; name: string; kind: string; calls: number; execs: number; self: number; total: number; traces: number; row: number }>();
       for (const t of list(payload.traces)) {
         if (!t || typeof t.traceId !== 'string' || num(t.duration) === null) continue;
         const ts = num(t.ts) || now;
+        if (ts < v.first) v.first = ts;
+        if (ts > v.last) v.last = ts;
+        if (t.kind !== 'job') { v.http++; if (ts < v.httpFirst) v.httpFirst = ts; if (ts > v.httpLast) v.httpLast = ts; }
+        if (t.spans) v.sampled++;
         const data = { tags: t.tags, capture: t.capture, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql) };
         const { lastId: row } = st.trace.run(
           str(t.traceId, 64), str(t.spanId, 32), str(t.parentSpanId, 32), service, version, instance,
@@ -88,11 +106,36 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         for (const s of list(t.spans)) {
           if (!s || !s.parentId) continue; // the root span is the trace row itself
           const a = (s.attrs || {}) as Record<string, unknown>;
-          st.span.run(row, t.traceId, str(s.id, 32), str(s.parentId, 32), service, str(s.name, 300) || 'span', str(s.kind, 20) || 'function',
-            ts, num(s.start), num(s.duration) || 0, num(s.self) || 0, num(s.count) || 1, s.error ? 1 : 0,
-            str(a.system, 30), str(a.host, 200), str(a.statement || a.url, 2000), str(t.name, 300), version, env);
+          const spanName = str(s.name, 300) || 'span';
+          const spanKind = str(s.kind, 20) || 'function';
+          const statement = str(a.statement || a.url, 2000);
+          const host = str(a.host, 200);
+          const calls = num(s.count) || 1;
+          const self = num(s.self) || 0;
+          st.span.run(row, t.traceId, str(s.id, 32), str(s.parentId, 32), service, spanName, spanKind,
+            ts, num(s.start), num(s.duration) || 0, self, calls, s.error ? 1 : 0,
+            str(a.system, 30), host, statement, str(t.name, 300), version, env);
+          const op = str(t.name, 300);
+          if (op) {
+            const m = Math.floor(ts / MINUTE) * MINUTE;
+            const k = `${m}\u0000${op}\u0000${spanName}\u0000${spanKind}`;
+            const x = minutes.get(k);
+            const us = micros(num(s.duration) || 0);
+            if (x) { x.calls++; x.execs += calls; x.self += micros(self); x.total += us; if (x.row !== row) { x.traces++; x.row = row; } }
+            else minutes.set(k, { op, t: m, name: spanName, kind: spanKind, calls: 1, execs: calls, self: micros(self), total: us, traces: 1, row });
+          }
+          if (version) {
+            const k = profileKey(spanKind, spanName, statement, host);
+            const p = profile.get(k);
+            if (p) { p.calls += calls; p.us += micros(self); } else profile.set(k, { calls, us: micros(self) });
+          }
           counts.spans++;
         }
+      }
+      for (const x of minutes.values()) st.spanMinute.run(x.op, x.t, service, env ?? '', x.name, x.kind, x.calls, x.execs, x.self, x.total, x.traces);
+      if (version && v.last >= v.first) {
+        st.version.run(service, version, v.first, v.last, v.http, v.http ? v.httpFirst : null, v.http ? v.httpLast : null, v.sampled);
+        for (const [k, p] of profile) st.profile.run(service, version, k, p.calls, p.us);
       }
 
       for (const e of list(payload.errors)) {

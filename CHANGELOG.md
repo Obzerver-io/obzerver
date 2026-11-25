@@ -2,6 +2,33 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.16.0-alpha01
+
+A pre-release: the dashboard's read path rebuilt for large databases, with every number still exact. Comparison with 0.15.0 on the same data: [docs/perf/0.16.0-alpha01.md](docs/perf/0.16.0-alpha01.md).
+
+### Changed
+- **Dashboard numbers are computed without loading rows into JavaScript.** A window's requests are read once from a new covering index (`traces_window`: every column the numbers need, so no table row with its JSON detail is touched) and handed over as compact columns (typed arrays, ~25 bytes a row instead of an object). Counts and sums are one pass; percentiles stay exact (nearest rank, as before): each group's values are laid out with a counting sort and sorted natively. One read of the window answers the overview's totals, chart and route tables. The index replaces `traces_kind_ts`.
+- **Totals kept at ingest**, and taken back out exactly by retention and span pruning:
+  - per app version: first/last execution, HTTP requests, executions with span trees and the span profile (calls and own time per query, outbound host and method). The release list and release verdicts no longer scan every execution and span of every version; a version's numbers are recomputed only when its data changes.
+  - per route and minute: calls, own and total time per span name. A route page reads whole minutes from these and only the partial first and last minute from the spans.
+- **Dashboard reads, long-term roll-ups and retention run in a worker thread** with its own SQLite connection (`OBZERVER_READ_THREADS`, default 1; `0` runs them inline). A slow page, an hour being rolled up or a retention pass no longer holds up ingest or `/healthz`. In-memory databases (tests, the browser demo) still run inline.
+- **Retention deletes in slices** of 5,000 rows, each its own transaction, so ingest gets the write lock in between.
+- **A cap on the write-ahead log** (`OBZERVER_WAL_LIMIT_MB`, default 1024). With reads on their own connection, a steady flood of writes could keep the log from ever starting over (gigabytes a minute). Past the cap, writes to that database pause for at most 2 s (batches wait in the queue, or are told to retry later; the event loop is never blocked) while the log is truncated. `/healthz` reports truncations, and the read worker's queue.
+- Transactions start `IMMEDIATE`, and connections wait up to 10 s for each other (`busy_timeout`), now that two connections write.
+- Averages and totals are summed as whole microseconds, so they are exact. 0.15 summed floats, and an average on a rounding edge could come out 0.01 off (about 1 group in 1,000).
+- Upgrading builds the index and the totals from the data already stored, once, at the first start: about 30 s for a 3 GB database.
+
+### Fixed
+- Pages and MCP tools no longer fail with "Maximum call stack size exceeded" when a route has more than ~100,000 requests in the window, or a version has that many requests (0.15 took `Math.max` of every timestamp). The Simple home page hit this on large databases.
+
+### Added
+- `npm run readbench`: times every dashboard page on a large fixture database (built once, copied for every run, so two builds read the same data), with peak memory, then under ingest load; `--compare` prints two runs side by side. `npm run loadtest -- --server <cli.js>` load-tests another build.
+- Tests that hold the new read path to 0.15's implementation (kept in the test as the reference) on seeded data across windows, apps and environments, and the kept totals to the raw tables through retention and pruning.
+
+### Release
+- The sidebar shows a pre-release's full version on one line under the wordmark.
+- Pre-release tags (`v0.16.0-alpha01`) publish only their exact image tag; `latest` and `0.15` stay on the last stable release. docker-compose's default stays `0.15`.
+
 ## v0.15.0
 
 ### Added
