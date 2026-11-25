@@ -8,7 +8,7 @@ import { createServer } from '../dist/server.js';
 type Json = Record<string, any>;
 let seq = 0;
 const batch = (service: string, environment: string, n: number, opts: { failed?: number; log?: string } = {}) => ({
-  sdk: { name: '@obzerver/node', version: '0.16.0-alpha02' },
+  sdk: { name: '@obzerver/node', version: '0.16.0' },
   service: { id: service, version: '1.0.0', instance: `${service}-${environment}:1`, environment },
   traces: Array.from({ length: n }, (_, i) => {
     const id = (++seq).toString(16).padStart(32, '0');

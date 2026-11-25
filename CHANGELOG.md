@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.16.0
+
+The dashboard's read path rebuilt for large databases, with every number still exact. This release is v0.16.0-alpha01 and v0.16.0-alpha02 together (details below). Measured against 0.15.0 on the same 2.9 GB database: [docs/perf/0.16.0-alpha02.md](docs/perf/0.16.0-alpha02.md).
+
+### Highlights
+- **Pages 10–44× faster:** Overview over 24 h went from 11.0 s to 0.7 s, Requests over 24 h from 5.4 s to 0.12 s, a route page from 2.4 s to 0.13 s. Peak server memory went from 3.5 GB to 0.43 GB.
+- **Simple home works on large databases:** in 0.15 it failed with "Maximum call stack size exceeded".
+- **Ingest holds up while people browse:** at ~10k events/s with two people on the dashboard, ingest p95 went from 82.8 s to 3–4 s and `/healthz` p99 from 27 s to under 2.2 s. Peak throughput in the load ramp went from 11.1k to 20.1k events/s, with nothing lost.
+- **Still exact:** the read path is tested against 0.15's own code for p50/p95/p99, counts and charts. One deliberate change: averages are now summed exactly, in microseconds; 0.15 could be 0.01 ms off on a rounding edge.
+
+### Upgrading
+- **First start:** builds a covering index and per-version and per-minute totals from the data already stored, once: about 30 s for a 3 GB database.
+- **New settings:** `OBZERVER_READ_THREADS` (1), `OBZERVER_READ_CACHE_MB` (256), `OBZERVER_WAL_LIMIT_MB` (1024).
+- **docker-compose:** the default image is now `0.16`.
+
+### Known issue
+- **Event-loop stalls under heavy load:** ingest and the dashboard together on 2 vCPUs can still hold up the event loop for up to about 2 s. The cause hasn't been found yet.
+
 ## v0.16.0-alpha02
 
 The window cache. Numbers against alpha01 and 0.15.0: [docs/perf/0.16.0-alpha02.md](docs/perf/0.16.0-alpha02.md).
