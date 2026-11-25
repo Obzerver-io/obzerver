@@ -49,7 +49,8 @@ Environment:
   OBZERVER_PLAN (usage plan on first start: self-hosted (default, no limits), free, pro, scale or enterprise),
   OBZERVER_INGEST_QUEUE (batches waiting to be written before senders are told to retry later, default 100),
   OBZERVER_SHED_LAG_MS (event-loop lag that does the same, default 500), OBZERVER_BACKGROUND_CHECKPOINT (true),
-  OBZERVER_READ_THREADS (dashboard reads and roll-ups off the event loop, default 1), OBZERVER_WAL_LIMIT_MB (write-ahead log cap, default 1024)`);
+  OBZERVER_READ_THREADS (dashboard reads and roll-ups off the event loop, default 1), OBZERVER_WAL_LIMIT_MB (write-ahead log cap, default 1024),
+  OBZERVER_READ_CACHE_MB (cache of window slots that are over, default 256)`);
   process.exit(0);
 }
 

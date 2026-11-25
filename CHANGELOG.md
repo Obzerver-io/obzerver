@@ -2,6 +2,14 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.16.0-alpha02
+
+The window cache. Numbers against alpha01 and 0.15.0: [docs/perf/0.16.0-alpha02.md](docs/perf/0.16.0-alpha02.md).
+
+### Changed
+- **A cache for the parts of a window that are over.** Windows are read in 5-minute slots. A slot wholly inside the window is kept in memory after its first read and reused while nothing in it changes. Ingest and retention bump a write mark per slot (`slot_marks`) whenever they write or delete an execution there, so a late batch or a retention pass makes the next read fetch that slot again. Only the window's partial first slot, its open last slot and changed slots are read from SQLite. The numbers come from the same rows, so they stay exact. Used by the overview, the requests and jobs lists, the HTTP/GraphQL charts and the route page. `OBZERVER_READ_CACHE_MB` caps it (default 256, least recently used out first; `0` turns it off).
+- `npm run readbench` slides each run's window 5 s forward, like the dashboard's Live refresh, so the cache is measured as it is used.
+
 ## v0.16.0-alpha01
 
 A pre-release: the dashboard's read path rebuilt for large databases, with every number still exact. Comparison with 0.15.0 on the same data: [docs/perf/0.16.0-alpha01.md](docs/perf/0.16.0-alpha01.md).

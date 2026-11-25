@@ -288,3 +288,39 @@ test('a route\'s breakdown from per-minute totals equals summing its spans, thro
   pruneSpanTrees(d, t0 + 7 * 86400e3 - 12 * 3600e3);
   check('after pruning span trees');
 });
+
+// ---------------------------------------------------------------- the window cache
+
+test('cached slots give the same numbers, and a late or deleted execution is seen', async () => {
+  const d = new Db(':memory:');
+  const t0 = Math.floor(Date.now() / 60000) * 60000;
+  await generate(createIngest(d), { hours: 3, rpm: 40, now: t0, staging: true });
+  const w: Q.Window = { from: t0 - 2 * 3600e3 + 12345, to: t0 - 1, service: null };
+  const fresh = () => {
+    const s = scope(w);
+    const http = d.all<TimedRow>(`SELECT ts, duration, failed, status FROM traces WHERE kind = 'http' AND ${s.sql}`, ...s.args);
+    return { kpis: stats(http), series: series(http, w), ops: byKey(operations(d, w, 'http')) };
+  };
+  const got = () => {
+    const ov = Q.overview(d, w) as Json;
+    return { kpis: { requests: ov.kpis.requests, p95: ov.kpis.p95, p99: ov.kpis.p99, avg: ov.kpis.avg }, series: ov.series, ops: byKey(Q.operations(d, w, 'http') as Json[]) };
+  };
+  const check = (label: string) => {
+    const g = got();
+    const f = fresh();
+    assert.deepEqual(g.kpis, { requests: f.kpis.calls, p95: f.kpis.p95, p99: f.kpis.p99, avg: f.kpis.avg }, `${label}: totals`);
+    assert.deepEqual(g.series, f.series, `${label}: chart`);
+    assert.deepEqual(g.ops, f.ops, `${label}: routes`);
+  };
+  const before = Q.cacheStats.hits;
+  check('first read');
+  check('from the cache');
+  assert.ok(Q.cacheStats.hits > before, 'the second read used cached slots');
+  // A late batch lands in the middle of the window, in a slot that is cached.
+  createIngest(d)({ sdk: { name: 't', version: '0' }, service: { id: 'shop-api', instance: 'a', environment: 'production' }, traces: [
+    { traceId: 'f'.repeat(32), spanId: '2'.repeat(16), parentSpanId: null, kind: 'http', name: 'GET /late', method: 'GET', route: '/late', path: '/late', status: 500, ts: t0 - 3600e3, duration: 99999, failed: true, sampled: false },
+  ] } as never);
+  check('after a late execution');
+  retention(d, (t0 - (t0 - 5400e3)) / 86400e3, t0); // deletes everything older than 90 minutes
+  check('after retention');
+});

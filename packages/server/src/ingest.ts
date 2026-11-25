@@ -1,5 +1,5 @@
 import type { IngestPayload } from '@obzerver/node/protocol';
-import { profileKey, micros, MINUTE, type Db } from './db.js';
+import { profileKey, micros, MINUTE, SLOT_MS, type Db } from './db.js';
 import { recordFinding, scanText, type SecretGroupEvent } from './secrets.js';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -42,6 +42,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
     spanMinute: db.prepare(`INSERT INTO span_minutes(operation, t, service, env, name, kind, calls, execs, self_us, total_us, traces) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(operation, t, service, env, name, kind) DO UPDATE SET calls = calls + excluded.calls, execs = execs + excluded.execs,
         self_us = self_us + excluded.self_us, total_us = total_us + excluded.total_us, traces = traces + excluded.traces`),
+    slot: db.prepare('INSERT INTO slot_marks(slot, v) VALUES(?, 1) ON CONFLICT(slot) DO UPDATE SET v = v + 1'),
     profile: db.prepare(`INSERT INTO version_profile(service, version, key, calls, self_us) VALUES(?, ?, ?, ?, ?)
       ON CONFLICT(service, version, key) DO UPDATE SET calls = calls + excluded.calls, self_us = self_us + excluded.self_us`),
     serviceEnv: db.prepare(`INSERT INTO service_envs(service, env, first_seen, last_seen) VALUES(?, ?, ?, ?)
@@ -86,11 +87,14 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       // This batch's share of its version's totals.
       const v = { first: Infinity, last: -Infinity, http: 0, httpFirst: Infinity, httpLast: -Infinity, sampled: 0 };
       const profile = new Map<string, { calls: number; us: number }>();
+      // The read cache's slots this batch writes into.
+      const slots = new Set<number>();
       // Per minute and route: calls, own and total time per span name (whole minutes answer the route page).
       const minutes = new Map<string, { op: string; t: number; name: string; kind: string; calls: number; execs: number; self: number; total: number; traces: number; row: number }>();
       for (const t of list(payload.traces)) {
         if (!t || typeof t.traceId !== 'string' || num(t.duration) === null) continue;
         const ts = num(t.ts) || now;
+        slots.add(Math.floor(ts / SLOT_MS) * SLOT_MS);
         if (ts < v.first) v.first = ts;
         if (ts > v.last) v.last = ts;
         if (t.kind !== 'job') { v.http++; if (ts < v.httpFirst) v.httpFirst = ts; if (ts > v.httpLast) v.httpLast = ts; }
@@ -132,6 +136,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
           counts.spans++;
         }
       }
+      for (const t of slots) st.slot.run(t);
       for (const x of minutes.values()) st.spanMinute.run(x.op, x.t, service, env ?? '', x.name, x.kind, x.calls, x.execs, x.self, x.total, x.traces);
       if (version && v.last >= v.first) {
         st.version.run(service, version, v.first, v.last, v.http, v.http ? v.httpFirst : null, v.http ? v.httpLast : null, v.sampled);

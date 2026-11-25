@@ -188,6 +188,12 @@ export const micros = (ms: number): number => Math.round(ms * 1000);
 const MICROS_SQL = (col: string) => `CAST(ROUND(${col} * 1000) AS INTEGER)`;
 
 export const MINUTE = 60000;
+/** The read cache's slot (see readWindow in queries.ts). */
+export const SLOT_MS = 300000;
+/** Bump the write marks of the slots these executions (rowids) are in. */
+export function bumpSlotsOf(db: Db, ids: string): void {
+  db.run(`INSERT INTO slot_marks(slot, v) SELECT DISTINCT CAST(ts / ${SLOT_MS} AS INTEGER) * ${SLOT_MS}, 1 FROM traces WHERE rowid IN (${ids}) ON CONFLICT(slot) DO UPDATE SET v = v + 1`);
+}
 /** Recompute the per-minute span totals of the minutes from `from` up to `to` from the spans still stored. */
 export function rebuildSpanMinutes(db: Db, from: number, to: number): void {
   const lo = Number.isFinite(from) ? Math.floor(from / MINUTE) * MINUTE : -9e15;
@@ -299,6 +305,9 @@ export class Db {
         this.raw.exec("INSERT INTO settings(k, v) VALUES('versions_backfill', '1') ON CONFLICT(k) DO NOTHING");
       });
     }
+    // 0.16: a write mark per 5-minute slot of executions, bumped by every write or delete in the slot: the
+    // read path keeps slots it has read in memory and reuses them while their mark is unchanged.
+    this.raw.exec('CREATE TABLE IF NOT EXISTS slot_marks (slot INTEGER PRIMARY KEY, v INTEGER NOT NULL)');
     // 0.16: where each route's time goes (own time per span name), per minute, kept at ingest. A window reads
     // its whole minutes from here and only its partial first and last minute from the spans themselves.
     this.raw.exec(`CREATE TABLE IF NOT EXISTS span_minutes (operation TEXT NOT NULL, t INTEGER NOT NULL, service TEXT NOT NULL, env TEXT NOT NULL, name TEXT NOT NULL,
@@ -470,7 +479,7 @@ export function retention(db: Db, days: number, now = Date.now()): void {
       if (!ids.length) return;
       const list = ids.join(',');
       db.tx(() => {
-        if (table === 'traces') forgetTraces(db, list);
+        if (table === 'traces') { forgetTraces(db, list); bumpSlotsOf(db, list); }
         if (table === 'spans') forgetSpans(db, `rowid IN (${list})`);
         db.run(`DELETE FROM ${table} WHERE rowid IN (${list})`);
       });
@@ -481,6 +490,7 @@ export function retention(db: Db, days: number, now = Date.now()): void {
   // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.
   slice('secret_findings', Math.min(cutoff, now - 90 * 86400000));
   db.tx(() => {
+    db.run('DELETE FROM slot_marks WHERE slot < ?', cutoff - 86400000);
     // Span minutes: whole minutes before the cutoff go; the minute it falls in is recounted.
     db.run('DELETE FROM span_minutes WHERE t < ?', Math.floor(cutoff / MINUTE) * MINUTE);
     if (cutoff % MINUTE) rebuildSpanMinutes(db, cutoff, cutoff + 1);

@@ -3,6 +3,7 @@ import type { Db, Row } from './db.js';
 import type { StackFrame } from '@obzerver/node/protocol';
 import { VERSION } from './version.js';
 import { maxOf, minOf } from './mathutil.js';
+import { SLOT_MS } from './db.js';
 import { openSecretCount, secretGroups } from './secrets.js';
 import { band, baseline, typical, historySplit, hybridOperations, hybridSeries, hybridTotals, historyErrorCount, usualWindow, rawOldest } from './history.js';
 
@@ -192,6 +193,103 @@ export function readColumns(db: Db, where: string, args: Array<string | number>,
   return { n, ts: Float64Array.from(JSON.parse(r.ts) as number[]), d: Float64Array.from(JSON.parse(r.d) as number[]), failed, status, qw, op, ops: list };
 }
 
+// ------------------------------------------------------------------ the window cache
+
+/**
+ * A window is read as 5-minute slots. A slot that lies wholly inside the window is kept in memory after it is
+ * read, together with the slot's write mark (`slot_marks`, bumped by ingest and retention whenever a row in
+ * that slot is written or deleted); the next read reuses it while the mark is unchanged. Only the window's
+ * partial first slot, its open last slot and slots that changed are read from SQLite again. The numbers are
+ * computed from the same rows as before, so they stay exact; the cache only saves reading them.
+ */
+export const SLOT = SLOT_MS;
+const cacheLimit = (() => { const mb = Number(process.env.OBZERVER_READ_CACHE_MB ?? 256); return Number.isFinite(mb) && mb >= 0 ? mb * 1024 * 1024 : 256 * 1024 * 1024; })();
+interface Cached { mark: number; cols: Columns; bytes: number }
+const slotCaches = new WeakMap<object, Map<string, Cached>>();
+let cachedBytes = 0;
+export const cacheStats = { hits: 0, misses: 0, evicted: 0, get bytes() { return cachedBytes; } };
+
+const colBytes = (c: Columns) => c.n * (8 + 8 + 1 + 4 + (c.qw ? 8 : 0) + (c.op ? 4 : 0)) + c.ops.length * 64;
+
+/**
+ * The window's rows as columns: `base` filters (no time condition) and the time range is [from, to], both ends
+ * included. Same rows, same numbers as `readColumns` over the whole window.
+ */
+export function readWindow(db: Db, base: string, args: Array<string | number>, from: number, to: number, opts: { ops?: boolean; queueWait?: boolean } = {}): Columns {
+  const range = (lo: number, hi: number, inclusive: boolean) =>
+    readColumns(db, `${base} AND ts >= ? AND ts ${inclusive ? '<=' : '<'} ?`, [...args, lo, hi], opts);
+  const first = Math.ceil(from / SLOT) * SLOT;
+  const last = Math.floor((to + 1) / SLOT) * SLOT; // whole slots [first, last) lie inside [from, to]
+  if (!cacheLimit || last - first < SLOT) return range(from, to, true);
+  let cache = slotCaches.get(db.raw);
+  if (!cache) slotCaches.set(db.raw, (cache = new Map()));
+  // Marks first, rows second: a write in between leaves a newer mark than the cached rows' and is read again.
+  const marks = new Map(db.all<{ slot: number; v: number }>('SELECT slot, v FROM slot_marks WHERE slot >= ? AND slot < ?', first, last).map((r) => [r.slot, r.v]));
+  const key = `${base}\u0001${JSON.stringify(args)}\u0001${opts.ops ? 1 : 0}${opts.queueWait ? 1 : 0}\u0001`;
+  const parts: Columns[] = [];
+  if (from < first) parts.push(range(from, first, false));
+  for (let t = first; t < last; t += SLOT) {
+    const mark = marks.get(t) ?? 0;
+    const k = key + t;
+    const hit = cache.get(k);
+    if (hit && hit.mark === mark) {
+      cacheStats.hits++;
+      cache.delete(k); cache.set(k, hit); // most recently used last
+      parts.push(hit.cols);
+      continue;
+    }
+    cacheStats.misses++;
+    const cols = range(t, t + SLOT, false);
+    if (hit) { cachedBytes -= hit.bytes; cache.delete(k); }
+    const bytes = colBytes(cols);
+    cache.set(k, { mark, cols, bytes });
+    cachedBytes += bytes;
+    parts.push(cols);
+  }
+  if (last <= to) parts.push(range(last, to, true));
+  // Least recently used first out.
+  for (const [k, v] of cache) {
+    if (cachedBytes <= cacheLimit) break;
+    cache.delete(k); cachedBytes -= v.bytes; cacheStats.evicted++;
+  }
+  return concatColumns(parts, opts);
+}
+
+/** Columns end to end, with each part's operations mapped onto one list. */
+function concatColumns(parts: Columns[], { ops = false, queueWait = false }: { ops?: boolean; queueWait?: boolean }): Columns {
+  const n = parts.reduce((a, c) => a + c.n, 0);
+  const out: Columns = {
+    n, ts: new Float64Array(n), d: new Float64Array(n), failed: new Uint8Array(n), status: new Int32Array(n),
+    qw: queueWait ? new Float64Array(n) : null, op: ops ? new Int32Array(n) : null, ops: [],
+  };
+  const ids = new Map<string, number>();
+  let at = 0;
+  for (const c of parts) {
+    out.ts.set(c.ts, at); out.d.set(c.d, at); out.failed.set(c.failed, at); out.status.set(c.status, at);
+    if (out.qw && c.qw) out.qw.set(c.qw, at);
+    if (out.op && c.op) {
+      const map = c.ops.map(({ service, name }) => {
+        const k = `${service}\u0000${name}`;
+        let id = ids.get(k);
+        if (id === undefined) { id = out.ops.length; ids.set(k, id); out.ops.push({ service, name }); }
+        return id;
+      });
+      for (let i = 0; i < c.n; i++) out.op[at + i] = map[c.op[i]];
+    }
+    at += c.n;
+  }
+  return out;
+}
+
+/** The scope's conditions without the time range (readWindow adds it). */
+function scopeBase(w: Window): { sql: string; args: Array<string | number> } {
+  const cond: string[] = [];
+  const args: Array<string | number> = [];
+  if (w.service) { cond.push('service = ?'); args.push(w.service); }
+  if (w.env) { cond.push('env = ?'); args.push(w.env); }
+  return { sql: cond.length ? ` AND ${cond.join(' AND ')}` : '', args };
+}
+
 /** One group's numbers: exact counts, sums and percentiles of the measured value. */
 export interface Agg {
   calls: number; failed: number; s4xx: number; s5xx: number;
@@ -344,11 +442,12 @@ export function overview(db: Db, w: Window) {
   const ps = scope({ ...w, from: w.from - (w.to - w.from), to: w.from });
   const minutes = (w.to - w.from) / 60000;
   // One read of the window's requests answers the totals, the chart and the route tables.
-  const http = readColumns(db, `kind = 'http' AND ${s.sql}`, s.args, { ops: true });
+  const b = scopeBase(w);
+  const http = readWindow(db, `kind = 'http'${b.sql}`, b.args, w.from, w.to, { ops: true });
   const curAgg = groupAgg(http, 1, allRows)[0];
   const cur = statsOf(curAgg);
-  const pre = statsOf(groupAgg(readColumns(db, `kind = 'http' AND ${ps.sql}`, ps.args), 1, allRows)[0]);
-  const jobCols = readColumns(db, `kind = 'job' AND ${s.sql}`, s.args, { queueWait: true });
+  const pre = statsOf(groupAgg(readWindow(db, `kind = 'http'${b.sql}`, b.args, w.from - (w.to - w.from), w.from), 1, allRows)[0]);
+  const jobCols = readWindow(db, `kind = 'job'${b.sql}`, b.args, w.from, w.to, { queueWait: true });
   const jobs = statsOf(groupAgg(jobCols, 1, allRows)[0]);
   const ops = operationsOf(db, http, w, 'http');
   const errorCount = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE handled = 0 AND ${s.sql}`, ...s.args)!.n;
@@ -448,7 +547,8 @@ export function operationsBy(db: Db, w: Window, kind: string, protocol?: string)
 export function protocolSeries(db: Db, w: Window, protocol: string) {
   const s = scope(w);
   const gql = protocol === 'graphql';
-  return seriesOf(readColumns(db, `kind = 'http' AND ${s.sql} AND ${gql ? '' : 'NOT '}COALESCE(method, '') IN (${GRAPHQL_METHODS.map(() => '?').join(', ')})`, [...s.args, ...GRAPHQL_METHODS]), w);
+  const b = scopeBase(w);
+  return seriesOf(readWindow(db, `kind = 'http'${b.sql} AND ${gql ? '' : 'NOT '}COALESCE(method, '') IN (${GRAPHQL_METHODS.map(() => '?').join(', ')})`, [...b.args, ...GRAPHQL_METHODS], w.from, w.to), w);
 }
 
 export function operations(db: Db, w: Window, kind = 'http'): OperationRow[] {
@@ -456,7 +556,8 @@ export function operations(db: Db, w: Window, kind = 'http'): OperationRow[] {
   const split = histSplit(db, w);
   if (split != null) return hybridOperations(db, w, kind, split) as unknown as OperationRow[];
   const s = scope(w);
-  return operationsOf(db, readColumns(db, `kind = ? AND ${s.sql}`, [kind, ...s.args], { ops: true, queueWait: kind === 'job' }), w, kind);
+  const b = scopeBase(w);
+  return operationsOf(db, readWindow(db, `kind = ?${b.sql}`, [kind, ...b.args], w.from, w.to, { ops: true, queueWait: kind === 'job' }), w, kind);
 }
 
 /**
@@ -519,9 +620,8 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
   const s = scope(w);
   const svcCond = service ? ' AND service = ?' : '';
   const svcArgs = service ? [service] : [];
-  const opWhere = `kind = ? AND name = ? AND ${s.sql}${svcCond}`;
-  const opArgs: Array<string | number> = [kind, name, ...s.args, ...svcArgs];
-  const cols = readColumns(db, opWhere, opArgs, { queueWait: kind === 'job' });
+  const ob = scopeBase(w);
+  const cols = readWindow(db, `kind = ? AND name = ?${ob.sql}${svcCond}`, [kind, name, ...ob.args, ...svcArgs], w.from, w.to, { queueWait: kind === 'job' });
   const st = statsOf(groupAgg(cols, 1, allRows)[0]);
   const statuses: Record<string, number> = {};
   for (let i = 0; i < cols.n; i++) { const k = cols.status[i] < 0 ? 'none' : String(cols.status[i]); statuses[k] = (statuses[k] || 0) + 1; }

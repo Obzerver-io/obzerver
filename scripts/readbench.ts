@@ -159,6 +159,7 @@ const PAGES: [string, string][] = [
   ['simple home · 1 h', `/api/simple?${hour}`],
   ['errors · 1 h', `/api/errors?${hour}`],
 ];
+const slide = (u: string, ms: number) => u.replace(/from=(\d+)&to=(\d+)/, (_, f, t) => `from=${Number(f) + ms}&to=${Number(t) + ms}`);
 const pct = (xs: number[], p: number) => { const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)]; };
 const r1 = (v: number) => Math.round(v * 10) / 10;
 
@@ -171,7 +172,8 @@ for (const [name, u] of PAGES) {
   let failed: string | null = null;
   for (let i = 0; i <= runs; i++) {
     const s = performance.now();
-    const r = await fetch(url + u);
+    // Like the dashboard's Live refresh: each run's window ends 5 s later than the one before.
+    const r = await fetch(url + slide(u, i * 5000));
     const text = await r.text();
     if (!r.ok) { failed = `HTTP ${r.status}: ${(JSON.parse(text) as Json).message ?? ''}`; break; }
     const ms = performance.now() - s;
@@ -207,7 +209,8 @@ if (loadRate > 0) {
   let busy = 0;
   const reader = async () => {
     for (let k = 0; !stop; k++) {
-      const [, u] = PAGES[1 + (k % 10)];
+      const [, u0] = PAGES[1 + (k % 10)];
+      const u = slide(u0, Math.round(performance.now() - start));
       const s = performance.now();
       try { await (await fetch(url + u)).arrayBuffer(); readLat.push(performance.now() - s); } catch { /* counted by absence */ }
     }
@@ -219,8 +222,8 @@ if (loadRate > 0) {
       await sleep(250);
     }
   };
-  const bg = [reader(), reader(), prober()];
   const start = performance.now();
+  const bg = [reader(), reader(), prober()];
   const inflight: Promise<void>[] = [];
   while (performance.now() - start < loadMs) {
     const due = start + (sent / loadRate) * 1000;
