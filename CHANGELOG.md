@@ -2,6 +2,27 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.17.0
+
+### Added
+- **OpenTelemetry in (OTLP/HTTP).** Apps instrumented with the official OpenTelemetry SDKs, in any language and including Next.js, report traces to `/v1/traces` with an ingest key (`OTEL_EXPORTER_OTLP_HEADERS=x-obzerver-key=…`). Protobuf (the SDKs' default) and JSON, gzipped or not. A small protobuf reader for the trace schema; no new dependency. Spans map to what the Node SDK sends:
+  - a SERVER span is a request, named by its route (`http.route`, or `next.route`); a CONSUMER span is a job run;
+  - under them, `db.*` spans are queries (with their statement), CLIENT `http.*`/`url.*` spans are outbound calls (by host), and the rest are methods, with own time computed;
+  - `exception` events are errors, grouped by class and in-app frames, from Node, Python, .NET or Java stack traces (Python's innermost frame first);
+  - the resource gives the app, version, environment, instance and runtime; the instrumentation scopes give the framework (FastAPI, Django, Flask, Next.js, ASP.NET Core, Express, Spring…), shown like the Node SDK's;
+  - ASGI's per-message send/receive spans are left out of the waterfall.
+- **Grouping a request's spans:** exporters send spans as they end, several exports at once, so a request is written 2 s after its own span comes, with every span of its trace that came by then. Spans with no request wait up to a minute, then are dropped. `/healthz` → `otlp` shows how many are waiting and dropped, and names the last few dropped.
+- **Keys, limits and plans as for SDK apps:** ingest keys (`x-obzerver-key` or `Authorization: Bearer`), environment-limited keys (other environments' spans aren't stored and the exporter is told why), per-key rate limits, *busy, retry later*, and usage metering. When the plan refuses events, exporters get 429 with Retry-After.
+- `/v1/metrics` and `/v1/logs` answer 200 with a partial-success warning (not stored yet), so exporters don't retry them forever.
+- **Tests:** the official OpenTelemetry Node SDK, auto-instrumenting a real Express app over protobuf and JSON; decoding (protobuf and JSON give the same spans); mapping; late and early spans; keys and environments. Checked by hand with FastAPI (`opentelemetry-instrument`, Python SDK 1.45) and Next.js 16 with `@vercel/otel`.
+
+### Changed
+- An SDK with no version is shown without a trailing `@`.
+- docker-compose defaults to `0.17`.
+
+### Not yet
+- OTLP metrics and logs, and the runtime view and profiler for OpenTelemetry apps.
+
 ## v0.16.0
 
 The dashboard's read path rebuilt for large databases, with every number still exact. This release is v0.16.0-alpha01 and v0.16.0-alpha02 together (details below). Measured against 0.15.0 on the same 2.9 GB database: [docs/perf/0.16.0-alpha02.md](docs/perf/0.16.0-alpha02.md).

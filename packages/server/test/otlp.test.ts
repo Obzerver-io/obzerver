@@ -1,0 +1,175 @@
+// OpenTelemetry in: apps instrumented with the official SDKs (any language) report over OTLP/HTTP, and show up
+// like apps with the Obzerver SDK: requests with their queries and outbound calls, errors, the app's version,
+// environment and framework.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { createServer } from '../dist/server.js';
+import { OtlpConverter, GRACE_MS, decodeJson, decodeProtobuf, framesOf, frameworksOf } from '../dist/otlp.js';
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
+import { resourceFromAttributes } from '@opentelemetry/resources';
+import { JsonTraceSerializer, ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
+import { context, trace, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+
+type Json = Record<string, any>;
+const here = path.dirname(new URL(import.meta.url).pathname);
+
+/** Spans made with the real SDK, kept in memory. */
+function makeSpans(build: (tracer: ReturnType<BasicTracerProvider['getTracer']>) => void) {
+  const mem = new InMemorySpanExporter();
+  const provider = new BasicTracerProvider({
+    resource: resourceFromAttributes({ 'service.name': 'checkout', 'service.version': '1.2.3', 'deployment.environment.name': 'staging', 'telemetry.sdk.language': 'python', 'telemetry.sdk.version': '1.30.0', 'process.runtime.name': 'cpython', 'process.runtime.version': '3.12.4' }),
+    spanProcessors: [new SimpleSpanProcessor(mem)],
+  });
+  build(provider.getTracer('opentelemetry.instrumentation.fastapi'));
+  return mem.getFinishedSpans();
+}
+
+/** A FastAPI-like request: server span, a query, an outbound call, and an exception from Python. */
+function checkoutRequest(failed: boolean) {
+  return makeSpans((tracer) => {
+    const t = Date.now() - 2000;
+    const root = tracer.startSpan('POST /orders/{order_id}', { kind: SpanKind.SERVER, startTime: t, attributes: { 'http.request.method': 'POST', 'http.route': '/orders/{order_id}', 'url.path': '/orders/42', 'enduser.id': 'u-7' } });
+    const ctx = trace.setSpan(context.active(), root);
+    const q = tracer.startSpan('SELECT orders', { kind: SpanKind.CLIENT, startTime: t + 2, attributes: { 'db.system': 'postgresql', 'db.statement': 'SELECT * FROM orders WHERE id = %s' } }, ctx);
+    q.end(t + 12);
+    tracer.startSpan('POST /orders/{order_id} http send', { kind: SpanKind.INTERNAL, startTime: t + 56, attributes: { 'asgi.event.type': 'http.response.start' } }, ctx).end(t + 56.1);
+    const h = tracer.startSpan('POST', { kind: SpanKind.CLIENT, startTime: t + 15, attributes: { 'http.request.method': 'POST', 'url.full': 'https://api.stripe.com/v1/charges', 'http.response.status_code': 200 } }, ctx);
+    h.end(t + 55);
+    if (failed) {
+      root.recordException({ name: 'KeyError', message: "'total'", stack: 'Traceback (most recent call last):\n  File "/app/main.py", line 40, in create_order\n    return charge(order)\n  File "/app/billing.py", line 12, in charge\n    amount = order["total"]\nKeyError: \'total\'' }, t + 58);
+      root.setStatus({ code: SpanStatusCode.ERROR, message: "KeyError: 'total'" });
+    }
+    root.setAttribute('http.response.status_code', failed ? 500 : 201);
+    root.end(t + 60);
+  });
+}
+
+test('protobuf and JSON exports decode to the same spans', () => {
+  const spans = checkoutRequest(true);
+  const fromProto = decodeProtobuf(ProtobufTraceSerializer.serializeRequest(spans)!);
+  const fromJson = decodeJson(JSON.parse(new TextDecoder().decode(JsonTraceSerializer.serializeRequest(spans)!)));
+  assert.deepEqual(fromProto, fromJson);
+  const [res] = fromProto;
+  assert.equal(res.attrs['service.name'], 'checkout');
+  assert.equal(res.spans.length, 4);
+  const root = res.spans.find((s) => s.kind === 2)!;
+  assert.equal(root.status, 2);
+  assert.equal(root.events[0].name, 'exception');
+  assert.equal(root.attrs['http.route'], '/orders/{order_id}');
+  assert.ok(Math.abs(root.end - root.start - 60) < 0.01, 'times in ms');
+});
+
+test('a request becomes one execution with its query, outbound call and error', () => {
+  const conv = new OtlpConverter();
+  conv.add(decodeProtobuf(ProtobufTraceSerializer.serializeRequest(checkoutRequest(true))!));
+  assert.equal(conv.take().length, 0, 'the request waits a moment for late spans');
+  const [p] = conv.take(Date.now() + GRACE_MS + 1);
+  assert.deepEqual(p.service, { id: 'checkout', version: '1.2.3', instance: 'otlp', environment: 'staging', node: 'cpython 3.12.4', host: undefined, pid: undefined, frameworks: ['fastapi'] });
+  assert.equal(p.sdk!.name, 'opentelemetry-python');
+  const [t] = p.traces!;
+  assert.equal(t.name, 'POST /orders/{order_id}');
+  assert.equal(t.status, 500);
+  assert.equal(t.failed, true);
+  assert.equal(t.userId, 'u-7');
+  assert.equal(t.errorClass, 'KeyError');
+  assert.deepEqual(t.spans!.map((s) => [s.kind, s.name, s.parentId === null]), [['request', 'POST /orders/{order_id}', true], ['db', 'SELECT * FROM orders WHERE id = %s', false], ['http', 'POST api.stripe.com', false]]);
+  assert.ok(Math.abs(t.spans![0].self - (60 - 10 - 40)) < 1e-9, 'own time: minus the query and the call (the left-out plumbing span counts as its own)');
+  const [e] = p.errors!;
+  assert.deepEqual([e.class, e.handled, e.frames[0].fn, e.frames[0].rel, e.frames[0].inApp], ['KeyError', false, 'charge', 'app/billing.py', true], 'innermost Python frame first');
+});
+
+test('spans that arrive before or just after their request are kept with it; strays are dropped', () => {
+  const spans = checkoutRequest(false);
+  const enc = (list: typeof spans) => decodeProtobuf(ProtobufTraceSerializer.serializeRequest(list)!);
+  const query = spans.filter((s) => s.kind === SpanKind.CLIENT && s.name === 'SELECT orders');
+  const call = spans.filter((s) => s.kind === SpanKind.CLIENT && s.name === 'POST');
+  const root = spans.filter((s) => s.kind === SpanKind.SERVER);
+  const conv = new OtlpConverter();
+  const t = Date.now();
+  conv.add(enc(query), t); // before the request
+  conv.add(enc(root), t + 10);
+  conv.add(enc(call), t + 500); // just after it
+  assert.equal(conv.take(t + 1000).length, 0);
+  const [p] = conv.take(t + 10 + GRACE_MS);
+  assert.equal(p.traces![0].spans!.length, 3);
+  assert.equal(conv.waiting, 0);
+  // Too late (after the request was written) or never under a request: dropped after a minute.
+  conv.add(enc(call), t + 5000);
+  assert.equal(conv.take(t + 30_000).length, 0);
+  conv.take(t + 70_000);
+  assert.deepEqual([conv.waiting, conv.dropped], [0, 1]);
+});
+
+test('stack frames and frameworks in other languages', () => {
+  const dotnet = framesOf('System.InvalidOperationException: Sequence contains no elements\n   at System.Linq.ThrowHelper.ThrowNoElementsException()\n   at Shop.Orders.OrderService.Total(Order o) in /src/Shop/Orders/OrderService.cs:line 42');
+  assert.deepEqual(dotnet.map((f) => [f.fn, f.inApp, f.line]), [['System.Linq.ThrowHelper.ThrowNoElementsException', false, 0], ['Shop.Orders.OrderService.Total', true, 42]]);
+  assert.deepEqual(frameworksOf(['next.js', 'Microsoft.AspNetCore', '@opentelemetry/instrumentation-express', 'opentelemetry.instrumentation.django', 'io.opentelemetry.spring-webmvc-6.0', 'orders-db']).sort(), ['aspnetcore', 'django', 'express', 'nextjs']);
+});
+
+test('the endpoints: keys, environments, metrics and logs answered, gzip', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const body = Buffer.from(ProtobufTraceSerializer.serializeRequest(checkoutRequest(false))!);
+  const post = (url: string, payload: Buffer | string, headers: Json = {}) => srv.app.inject({ method: 'POST', url, payload, headers: { 'content-type': 'application/x-protobuf', 'x-obzerver-key': 'k', ...headers } });
+  assert.equal((await post('/v1/traces', body, { 'x-obzerver-key': 'nope' })).statusCode, 401);
+  const ok = await post('/v1/traces', body);
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.headers['content-type'], 'application/x-protobuf');
+  assert.equal(ok.rawPayload.length, 0, 'an empty ExportTraceServiceResponse');
+  const zipped = await post('/v1/traces', (await import('node:zlib')).gzipSync(body), { 'content-encoding': 'gzip' });
+  assert.equal(zipped.statusCode, 200);
+  await new Promise((r) => setTimeout(r, GRACE_MS + 700));
+  const ops = (await srv.app.inject({ url: '/api/operations?kind=http&range=3600000' })).json() as Json[];
+  assert.deepEqual(ops.map((o) => [o.name, o.calls]), [['POST /orders/{order_id}', 2]]);
+  const json = await post('/v1/traces', '{"resourceSpans":[]}', { 'content-type': 'application/json' });
+  assert.deepEqual(json.json(), {});
+  const metrics = await post('/v1/metrics', '{}', { 'content-type': 'application/json' });
+  assert.equal(metrics.statusCode, 200);
+  assert.match(metrics.json().partialSuccess.errorMessage, /traces only/);
+  assert.equal((await post('/v1/logs', Buffer.alloc(0))).statusCode, 200);
+  assert.equal((await post('/v1/traces', Buffer.from([0x0a, 0xff]))).statusCode, 400, 'not OTLP');
+  // A key for production only: a staging app's spans are not stored, and the exporter is told why.
+  const keyRes = await srv.app.inject({ method: 'POST', url: '/api/keys', payload: { name: 'prod', environment: 'production' } });
+  const prodKey = keyRes.json().key as string;
+  const refused = await post('/v1/traces', body, { 'x-obzerver-key': prodKey, 'content-type': 'application/x-protobuf' });
+  assert.equal(refused.statusCode, 200);
+  assert.ok(refused.rawPayload.toString().includes('only accepts the "production" environment'));
+  await srv.app.close();
+});
+
+test('an Express app with the official OpenTelemetry SDK, over protobuf and JSON', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  await srv.app.listen({ port: 0, host: '127.0.0.1' });
+  const obz = `http://127.0.0.1:${(srv.app.server.address() as { port: number }).port}`;
+  for (const protocol of ['protobuf', 'json']) {
+    const app = spawn(process.execPath, [path.join(here, 'fixtures', 'otel-app.ts')], { env: { ...process.env, OBZ_URL: obz, OBZ_KEY: 'k', OTEL_PROTOCOL: protocol, OTEL_SERVICE_NAME: 'orders-otel', OTEL_RESOURCE_ATTRIBUTES: 'service.version=2.4.0,deployment.environment.name=production' }, stdio: ['ignore', 'pipe', 'inherit'] });
+    const port = await new Promise<number>((resolve, reject) => {
+      app.stdout!.on('data', (d) => { const m = /PORT (\d+)/.exec(String(d)); if (m) resolve(Number(m[1])); });
+      app.on('exit', (c) => reject(new Error(`the app exited (${c})`)));
+    });
+    for (let i = 0; i < 3; i++) assert.equal((await fetch(`http://127.0.0.1:${port}/users/${i}`)).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/boom`)).status, 500);
+    app.kill('SIGTERM');
+    await new Promise((r) => app.once('exit', r));
+  }
+  await new Promise((r) => setTimeout(r, GRACE_MS + 700));
+  const get = async (url: string) => (await srv.app.inject({ url })).json() as any;
+  const ops = await get('/api/operations?kind=http&range=3600000') as Json[];
+  const users = ops.find((o) => o.name === 'GET /users/:id')!;
+  assert.equal(users.calls, 6, 'three requests per protocol, named by their route');
+  assert.equal(ops.filter((o) => o.name.startsWith('GET /profile/')).length > 0, true, 'the upstream it calls is instrumented too: its own requests');
+  assert.equal(ops.find((o) => o.name === 'GET /boom')!.failed, 2);
+  const route = await get(`/api/operation?kind=http&name=${encodeURIComponent('GET /users/:id')}&service=orders-otel&range=3600000`);
+  const kinds = new Set((route.breakdown as Json[]).map((b) => b.kind)); 
+  assert.ok(kinds.has('db') && kinds.has('http'), `the query and the outbound call: ${[...kinds]}`);
+  const ex = await get(`/api/executions/${route.executions[0].id}`);
+  assert.ok(ex.waterfall.spans.some((s: Json) => s.kind === 'db' && s.name === 'SELECT * FROM users WHERE id = $1'));
+  const errors = await get('/api/errors?range=3600000') as Json[];
+  assert.ok(errors.some((e) => e.class === 'TypeError'), 'the exception, grouped');
+  const meta = await get('/api/meta');
+  const svc = meta.services.find((s: Json) => s.id === 'orders-otel');
+  assert.deepEqual([svc.sdk, svc.frameworks, svc.environment], [svc.sdk, ['express'], 'production']);
+  assert.match(svc.sdk, /^opentelemetry-nodejs/);
+  await srv.app.close();
+});

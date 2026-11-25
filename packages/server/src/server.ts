@@ -31,6 +31,7 @@ import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports
 import { AiMeter, type AiLimits } from './aiusage.js';
 import { IngestQueue } from './ingestqueue.js';
 import { Reader } from './reader.js';
+import { OtlpConverter, decodeJson, decodeProtobuf, partialSuccess, type OtelResource } from './otlp.js';
 import { walStats } from './checkpoint.js';
 import * as S from './simple.js';
 import * as H from './history.js';
@@ -229,7 +230,27 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.addHook('onClose', async () => { ingestQueue.close(); });
   // Dashboard reads and roll-ups: in the read worker for databases on disk (the current project's).
   const reader = new Reader(config.readThreads);
+  /** OpenTelemetry span assembly, per project (spans can arrive before their request's span). */
+  const otlp = new Map<string, OtlpConverter>();
+  const otlpRefused = new Map<string, { until: number; error: string }>();
+  /** Writes the OpenTelemetry requests whose grace period is over (see otlp.ts), through the ingest queue. */
+  const flushOtlp = async (all = false) => {
+    for (const [slug, conv] of otlp) {
+      const payloads = conv.take(Date.now(), all);
+      if (!payloads.length) continue;
+      try {
+        const rs = await ingestQueue.submit(slug, () => projects.db(slug).tx(() => payloads.map((p) => meteredIngest(slug, p))));
+        const stop = rs.find((r) => r.refuse);
+        if (stop?.refuse) otlpRefused.set(slug, { until: Date.now() + stop.seconds * 1000, error: stop.error });
+      } catch (e) {
+        app.log.warn({ err: e, slug }, 'OpenTelemetry spans could not be written');
+      }
+    }
+  };
+  const otlpTimer = setInterval(() => { void flushOtlp(); }, 500);
+  otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
+  app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
   const MODULES = { queries: Q, simple: S, history: H, maintenance: { retention, pruneSpanTrees } } as const;
   const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
     reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
@@ -317,7 +338,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get('/healthz', async (_req, reply) => {
     try {
       db.get('SELECT 1');
-      return { ok: true, version: VERSION, uptime: Math.round((Date.now() - started) / 1000), ingest: { queued: ingestQueue.queued, lagMs: Math.round(ingestQueue.lagMs), shed: ingestQueue.shed }, reads: reader.stats(), wal: walStats };
+      return { ok: true, version: VERSION, uptime: Math.round((Date.now() - started) / 1000), ingest: { queued: ingestQueue.queued, lagMs: Math.round(ingestQueue.lagMs), shed: ingestQueue.shed }, reads: reader.stats(), wal: walStats, otlp: { waiting: [...otlp.values()].reduce((a, c) => a + c.waiting, 0), dropped: [...otlp.values()].reduce((a, c) => a + c.dropped, 0), lastDropped: [...otlp.values()].flatMap((c) => c.lastDropped).slice(-10) } };
     } catch (e) {
       return reply.code(503).send({ ok: false, version: VERSION, error: (e as Error).message });
     }
@@ -425,6 +446,44 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       if (r.refuse) return reply.code(429).header('retry-after', String(r.seconds)).send({ error: r.error, usage: 'refused' });
       return { ok: true, project: slug, accepted: r.accepted, usage: r.state };
     });
+
+    // ------------------------------------------------------------ OpenTelemetry (OTLP/HTTP)
+    // Apps in any language report with the official OpenTelemetry SDKs: set OTEL_EXPORTER_OTLP_ENDPOINT to this
+    // server and OTEL_EXPORTER_OTLP_HEADERS to x-obzerver-key=<ingest key>. Protobuf (their default) or JSON.
+    scope.addContentTypeParser(['application/x-protobuf', 'application/protobuf'], { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    const isProto = (req: FastifyRequest) => String(req.headers['content-type'] || '').includes('protobuf');
+    const answer = (req: FastifyRequest, reply: FastifyReply, message: string | null) => {
+      const proto = isProto(req);
+      reply.header('content-type', proto ? 'application/x-protobuf' : 'application/json');
+      return message ? partialSuccess(message, proto) : proto ? Buffer.alloc(0) : {};
+    };
+    scope.post('/v1/traces', async (req, reply) => {
+      const k = (req as IngestReq).ingestKey ?? null;
+      let resources: OtelResource[];
+      try {
+        resources = isProto(req) ? decodeProtobuf(req.body as Buffer) : decodeJson(req.body as Record<string, unknown>);
+      } catch (e) {
+        return reply.code(400).send({ error: `Not an OTLP trace export: ${(e as Error).message}` });
+      }
+      const slug = k?.slug ?? DEFAULT_PROJECT;
+      if (k) markUsed(k);
+      // Over the plan's allowance (seen when the last spans were written): tell the exporter to wait.
+      const stop = otlpRefused.get(slug);
+      if (stop && stop.until > Date.now()) return reply.code(429).header('retry-after', String(Math.ceil((stop.until - Date.now()) / 1000))).send({ error: stop.error, usage: 'refused' });
+      // A key limited to one environment takes only that environment's apps.
+      const envOf = (r: OtelResource) => { const e = r.attrs['deployment.environment.name'] ?? r.attrs['deployment.environment']; return typeof e === 'string' && e ? e : null; };
+      const refused = k?.environment ? resources.filter((r) => envOf(r) !== k.environment) : [];
+      let conv = otlp.get(slug);
+      if (!conv) otlp.set(slug, (conv = new OtlpConverter()));
+      conv.add(refused.length ? resources.filter((r) => !refused.includes(r)) : resources);
+      return answer(req, reply, refused.length
+        ? `This key only accepts the "${k!.environment}" environment; spans from ${refused.map((r) => `"${String(r.attrs['service.name'] ?? 'unknown_service')}" (${envOf(r) ?? 'no environment'})`).join(', ')} were not stored.`
+        : null);
+    });
+    // Metrics and logs aren't stored yet: accepted with a warning, so exporters don't keep retrying them.
+    for (const what of ['metrics', 'logs'] as const) {
+      scope.post(`/v1/${what}`, async (req, reply) => answer(req, reply, `Obzerver stores OpenTelemetry traces only for now; ${what} were not stored. Set OTEL_${what.toUpperCase()}_EXPORTER=none to stop sending them.`));
+    }
   });
 
   // ---------------------------------------------------------------- MCP

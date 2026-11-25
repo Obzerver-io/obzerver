@@ -6,6 +6,8 @@
 
 **[Try the live demo →](https://kfiross.github.io/obzerver/)** No install, no sign-up: the dashboard and the server run in your browser on a day of generated telemetry.
 
+Apps in other languages (Python, .NET, Java, Go…) and Next.js report through the official **OpenTelemetry** SDKs: see [Any language](#any-language-opentelemetry).
+
 Obzerver is modelled on the product shape of [NestJS Observe](https://www.observe.nestjs.com/), adapted to plain Express 4/5 and Fastify 4/5 apps and fully self-hosted. It is an independent project, not affiliated with NestJS.
 
 ```
@@ -42,6 +44,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Environments** | Apps report their environment (`OBZERVER_ENV` or `NODE_ENV`), and a picker next to the app picker narrows every view to one: overview, requests, jobs, traces, errors, logs, queries, profiler, metrics, service map, Simple mode and the assistant's tools (`environment` argument). The same app can report from several environments. Shown once apps report from more than one; the choice is part of the URL. Baselines (*usual*), long-term history, releases, alerts, SLOs and secret leaks still cover all of an app's environments, so with an environment picked the *vs usual* comparisons are hidden rather than mixed. |
 | **Security** | No open dashboard by default (a password is generated and printed once). Keys and tokens are stored as hashes and shown once. **Ingest keys** can be limited to one environment, **read keys** give scripts and CI read-only API access to one project, and any key can expire, be rotated or revoked. Rate limits on password guesses, wrong keys and requests per key. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
+| **OpenTelemetry** | Apps instrumented with the official OpenTelemetry SDKs (any language, Next.js included) report traces over OTLP/HTTP on `/v1/traces`, as protobuf or JSON. Requests, jobs, queries, outbound calls and errors are shown like Node SDK apps, with their framework (FastAPI, Next.js, ASP.NET Core…). |
 | **GraphQL** | A second tab under Requests. Each GraphQL request is named after its **operation** (`QUERY GetOrders`, `MUTATION PlaceOrder`; anonymous ones by their root fields) instead of `POST /graphql`, with a span for the operation and one per resolver, nested by field, so a field resolver that runs once per item shows up as `Order.items ×19`. A resolver that throws **fails the request even though HTTP says 200**; client errors (bad input, unauthenticated, not found) are recorded as handled. Works with Apollo Server, Mercurius, graphql-yoga and graphql-http, with no setup. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working), grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
@@ -120,6 +123,53 @@ OBZERVER_KEY=… OBZERVER_ENDPOINT=… OBZERVER_SERVICE=api node --import @obzer
 node -r @obzerver/node/register dist/server.js      # compiled / CommonJS apps
 ```
 
+### Any language: OpenTelemetry
+
+Apps that aren't Node (Python, .NET, Java, Go, Ruby…), and Node apps like Next.js, can report with the official OpenTelemetry SDKs. Obzerver takes their traces over OTLP/HTTP on `/v1/traces`, as protobuf (the SDKs' default) or JSON, gzipped or not. Point the exporter at Obzerver with an ingest key:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=https://obzerver.example.com
+OTEL_EXPORTER_OTLP_HEADERS=x-obzerver-key=obz_live_…
+OTEL_SERVICE_NAME=checkout
+OTEL_RESOURCE_ATTRIBUTES=service.version=1.4.2,deployment.environment.name=production
+```
+
+**Python (FastAPI, Flask, Django):** no code changes.
+
+```bash
+pip install opentelemetry-distro opentelemetry-exporter-otlp
+opentelemetry-bootstrap -a install
+opentelemetry-instrument uvicorn main:app
+```
+
+**Next.js:** an `instrumentation.ts` in the project root, plus the variables above.
+
+```ts
+import { registerOTel } from '@vercel/otel';
+export function register() { registerOTel({ serviceName: 'storefront' }); }
+```
+
+This works self-hosted and on Vercel.
+
+**.NET, Java, Go and others:** set up OpenTelemetry tracing with its OTLP exporter, as each language's OpenTelemetry docs describe, and use the same variables.
+
+**How spans map to the dashboard:**
+- **Requests and jobs:** each request (SERVER span) is a request execution, named by its route (`http.route`). Each message handled (CONSUMER span) is a job run.
+- **Inside a request:** spans with `db.*` are queries, CLIENT spans with `http.*` or `url.*` are outbound calls, and the rest are methods.
+- **Errors:** `exception` events become errors, grouped by class and in-app frames. Python, .NET, Java and Node stack traces are read.
+- **App details:** the resource gives the app's name, version, environment and instance, and the instrumentation in use gives its framework (FastAPI, Next.js, ASP.NET Core…).
+
+**Grouping a request's spans:** exporters send spans as they end, several exports at a time, so a request's spans can arrive just before or just after the request's own span. A request is written 2 s after its span arrives, together with every span of its trace that has arrived by then. Spans that never find their request are dropped after a minute. `/healthz` counts them under `otlp` and names the last few.
+
+**Not available for these apps (the Node SDK has them):**
+- runtime metrics and the profiler;
+- logs and secret scanning in logs;
+- custom metrics.
+
+`/v1/metrics` and `/v1/logs` accept what's sent and answer with a warning, so exporters don't retry. To stop sending them, set `OTEL_METRICS_EXPORTER=none` and `OTEL_LOGS_EXPORTER=none`.
+
+**Tested with:** the Node SDK (Express, protobuf and JSON) in the test suite; FastAPI with `opentelemetry-instrument` (Python 1.45) and Next.js 16 with `@vercel/otel`, both by hand.
+
 ### Full demo (two services, Postgres, Redis, traffic)
 
 ```bash
@@ -135,12 +185,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.16.0`), the minor line (`0.16`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.17.0`), the minor line (`0.17`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.16
+  ghcr.io/kfiross/obzerver:0.17
 ```
 
 Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
@@ -153,7 +203,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.16.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.17.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -499,7 +549,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.16.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.17.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
@@ -510,6 +560,7 @@ Every release is tagged in git, and all packages share one version number. Versi
 - Express and Fastify have no DI container, so service classes are found by **file name** (`*.service.ts`, `*.repository.ts`, or your own `autoInstrument` globs) instead of by Nest providers. Other classes take one `instrument(MyClass)` call. Bundled apps (one file from esbuild/webpack) need `instrument()`, since there are no separate files to match.
 - Projects, but no user accounts: one dashboard password per installation. Teams, roles, SSO and payment are not included: plans and usage are metered and enforced, but nothing is charged.
 - Not included: Jira (GitHub, Linear, ClickUp and Trello are), production "rules", custom domains for status pages, and email subscriptions to status pages.
-- One collector on SQLite: on a 2-vCPU box (shared with the load generator), about 6,000 events/s with ingest p95 under 250 ms while the dashboard is in use, and around 11,000 events/s at its limit, where it starts answering *busy, retry later*. That is several hundred million events a day; run `npm run loadtest` on your own hardware. Past that, shard by service (one collector per group of apps) or put a queue in front. At those volumes the dashboard's widest views (24 h over hundreds of millions of rows) get slow before ingest does.
+- One collector on SQLite: on a 2-vCPU box (shared with the load generator), about 5,000 events/s with ingest p95 under 250 ms while the dashboard is in use, and around 20,000 events/s at its limit, where it starts answering *busy, retry later*. Under heavy load with people browsing, the event loop can still stall for up to about 2 s. Run `npm run loadtest` on your own hardware; past that, shard by service (one collector per group of apps) or put a queue in front.
 - GraphQL subscriptions over WebSockets, batching across HTTP requests, and persisted-query registries aren't traced separately; a batched request is named after its first operation, with the count on the execution.
+- OpenTelemetry apps: traces only (no OTLP metrics or logs yet), with no runtime view or profiler.
 - Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `obzerver.wrap()` or `obzerver.span()`.

@@ -81,7 +81,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       try { instances = existing?.instances ? (JSON.parse(existing.instances) as Record<string, number>) : {}; } catch { instances = {}; }
       if (instance) instances[instance] = now;
       for (const [k, t] of Object.entries(instances)) if (now - t > 86400000) delete instances[k];
-      st.upsertService.run(service, now, now, str(svc.environment, 50), payload.sdk ? `${payload.sdk.name}@${payload.sdk.version}` : null,
+      st.upsertService.run(service, now, now, str(svc.environment, 50), payload.sdk ? (payload.sdk.version ? `${payload.sdk.name}@${payload.sdk.version}` : String(payload.sdk.name)) : null,
         str(svc.node, 30), JSON.stringify(Array.isArray(svc.frameworks) ? svc.frameworks.slice(0, 20) : []), JSON.stringify(instances));
 
       // This batch's share of its version's totals.
