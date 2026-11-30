@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
-import { Check, Copy, Loader2, AlertTriangle, ArrowUp, ArrowDown, Inbox, CircleAlert, CircleCheck, CircleDot, ChevronUp, ChevronDown } from 'lucide-react';
+import { Check, Copy, Loader2, AlertTriangle, RefreshCw, ArrowUp, ArrowDown, Inbox, CircleAlert, CircleCheck, CircleDot, ChevronUp, ChevronDown } from 'lucide-react';
 
 export function Card({ title, sub, right, children, className = '', pad = true }: { title?: ReactNode; sub?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; pad?: boolean }) {
   return (
@@ -41,9 +41,18 @@ export function Empty({ title, children, icon }: { title: string; children?: Rea
   );
 }
 
-export function ErrorBox({ error }: { error: Error | null }) {
+/** Ask every page and card to load its data again (the error box's "Refresh stats"; see useApi and ctx). */
+export const refreshAll = () => window.dispatchEvent(new Event('obz:refresh'));
+
+export function ErrorBox({ error, onRetry }: { error: Error | null; onRetry?: () => void }) {
   if (!error) return null;
-  return <div className="card p-3 text-[12.5px] flex gap-2 items-center" style={{ borderColor: '#5a2328', color: '#ff9b9b' }}><AlertTriangle size={14} />{error.message}</div>;
+  return (
+    <div className="card px-4 py-10 text-[12.5px] flex flex-col items-center justify-center gap-3 text-center" role="alert" style={{ borderColor: '#5a2328', color: '#ff9b9b' }}>
+      <AlertTriangle size={20} />
+      <div className="max-w-[560px]">{error.message || 'Something went wrong loading this.'}</div>
+      <button type="button" className="btn mt-1" onClick={onRetry ?? refreshAll}><RefreshCw size={13} />Refresh stats</button>
+    </div>
+  );
 }
 
 export function Stat({ label, value, sub, deltaText, deltaDir, deltaTitle, badWhen = 'up', spark, color, onClick }: {

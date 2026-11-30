@@ -74,12 +74,13 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
           : graphql ? 'Every GraphQL operation, by its name (anonymous ones by their root fields). A resolver that throws fails the request even when HTTP says 200.'
           : 'Every HTTP route, by its route template. Click a route to see its executions.'} />
       {tab && (
-        <div className="flex gap-2" role="tablist" aria-label="Request type">
+        // Closer to the title than the page's usual gap, with a little space kept.
+        <div className="flex gap-2 -mt-3" role="tablist" aria-label="Request type">
           {([['http', 'HTTP', Globe, all ? all.length - gqlCount : null], ['graphql', 'GraphQL', Braces, all ? gqlCount : null]] as const).map(([k, label, Icon, n]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setParams({ tab: k === 'http' ? null : k, method: null })}
-              className={`flex items-center gap-2.5 h-11 px-4 rounded-xl border text-[14px] font-semibold transition-colors ${tab === k ? 'border-brand/60 bg-[rgba(255,61,127,.08)] text-ink' : 'border-line text-ink2 hover:bg-[#16161e]'}`}>
-              <Icon size={16} className={tab === k ? 'text-brand' : 'text-mute'} />{label}
-              {n != null && <span className={`text-[11.5px] font-medium px-1.5 rounded-full tabular-nums ${tab === k ? 'bg-[rgba(255,61,127,.18)] text-ink' : 'bg-[#1d1d27] text-mute'}`}>{n}</span>}
+              className={`group flex items-center gap-2 h-9 px-3 rounded-lg border text-[13px] font-semibold transition-colors ${tab === k ? 'border-brand/60 bg-[rgba(255,61,127,.08)] text-ink cursor-default' : 'border-line text-ink2 cursor-pointer hover:bg-[#1b1b25] hover:border-line2 hover:text-ink'}`}>
+              <Icon size={14} className={tab === k ? 'text-brand' : 'text-mute'} />{label}
+              {n != null && <span className={`text-[11px] font-medium px-1.5 rounded-full tabular-nums ${tab === k ? 'bg-[rgba(255,61,127,.18)] text-ink' : 'bg-[#1d1d27] text-mute group-hover:bg-[#2a2a37] group-hover:text-ink2'}`}>{n}</span>}
             </button>
           ))}
         </div>

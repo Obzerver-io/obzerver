@@ -25,8 +25,9 @@ export async function api<T = any>(path: string, init?: RequestInit & { json?: u
     window.dispatchEvent(new Event('obz:unauthorized'));
   }
   if (!res.ok) {
-    let msg = res.statusText;
-    try { msg = (await res.json()).error || msg; } catch { /* ignore */ }
+    // Never empty: HTTP/2 has no status text, and not every error body has an `error`.
+    let msg = res.statusText || `The server answered ${res.status}`;
+    try { const b = await res.json(); msg = b.error || b.message || msg; } catch { /* not JSON */ }
     throw new ApiError(res.status, msg);
   }
   if (res.status === 204 || res.status === 202) return undefined as T;
@@ -60,5 +61,11 @@ export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
     }
   }, [path]);
   useEffect(() => { load(); }, [load, ...deps]);
+  // "Refresh stats" on an error box reloads everything on the page.
+  useEffect(() => {
+    const again = () => { void load(); };
+    window.addEventListener('obz:refresh', again);
+    return () => window.removeEventListener('obz:refresh', again);
+  }, [load]);
   return { data, error, loading, reload: load, setData };
 }

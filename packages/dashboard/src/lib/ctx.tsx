@@ -75,6 +75,12 @@ export function WindowProvider({ children }: { children: ReactNode }) {
   const customFrom = Number(sp.get('from')) || 0;
   const customTo = Number(sp.get('to')) || 0;
   const [tick, setTick] = useState(0);
+  // An error box's "Refresh stats" also moves the time window to now, like the refresh button.
+  useEffect(() => {
+    const bump = () => setTick((x) => x + 1);
+    window.addEventListener('obz:refresh', bump);
+    return () => window.removeEventListener('obz:refresh', bump);
+  }, []);
   const [live, setLive] = useState(true);
   const [meta, setMeta] = useState<Meta | null>(null);
   const rangeMs = RANGES.find((r) => r.id === range)?.ms ?? 3600e3;

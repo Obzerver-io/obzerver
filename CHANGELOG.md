@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.17.1
+
+### Changed
+- **CI runs on version tags** (`v*`) as well as on `main` and pull requests, and can be started by hand (Run workflow). The Demo workflow already ran on tags and by hand.
+- **The demo on Render, too (optional):** a `render` job in the Demo workflow calls a Render deploy hook. Render builds the site from the repo itself; see "Live demo" in the README. It is off until you set `RENDER_ENABLED=true` (a repository variable) and the `RENDER_DEPLOY_HOOK_URL` secret.
+- **Requests:** the HTTP / GraphQL tabs are smaller and sit closer to the title. The tab that isn't selected has a pointer cursor and a visible hover (background, border, text and count).
+
+### Fixed
+- **Live demo: an empty error box after a few minutes.** The browser stops an idle service worker and restarts it without the list of pages it mocks for, so /api requests went to GitHub Pages (404). The demo now tells the worker about the page again when the tab comes back, and if an /api answer comes from the network anyway, it does so and asks once more.
+- **Error boxes are never blank:** with no status text (HTTP/2) and no `error` in the body, they show the body's `message` or the HTTP status.
+
+### Changed (error boxes)
+- Icon, message and a **Refresh stats** button, centered. The button reloads everything on the page and moves the time window to now, like the refresh button at the top.
+
+### Notes
+- **No "Run workflow" button?** GitHub shows it only when the workflow file on the repository's **default branch** has `workflow_dispatch`. Push this version to the default branch (`main`); if the default branch is another one, change it under Settings → General → Default branch. A workflow turned off under Actions has no button either.
+- **Deploying the demo from a tag:** GitHub Pages only deploys from the default branch unless the `github-pages` environment allows it. To let tags deploy, add a deployment tag rule `v*` under Settings → Environments → github-pages → Deployment branches and tags.
+
 ## v0.17.0
 
 ### Added

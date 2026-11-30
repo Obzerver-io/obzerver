@@ -44,3 +44,18 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # Render (optional): Render builds the demo from the repo itself (Static Site: build `npm ci && npm run build:demo`,
+  # publish `packages/demo/dist`, rewrite /* to /index.html). With Auto-Deploy off there, this job tells it when to
+  # deploy. Set the repository variable RENDER_ENABLED=true and the secret RENDER_DEPLOY_HOOK_URL (Render → the site's
+  # Settings → Deploy Hook). The hook deploys the latest commit of the branch set on Render.
+  render:
+    runs-on: ubuntu-latest
+    if: ${{ vars.RENDER_ENABLED == 'true' }}
+    steps:
+      - name: Deploy the demo on Render
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$HOOK" ]; then echo "::error::Set the RENDER_DEPLOY_HOOK_URL secret"; exit 1; fi
+          curl -fsS -X POST "$HOOK" > /dev/null && echo "Render deploy started"

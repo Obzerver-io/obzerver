@@ -3,7 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+    # Version tags too, so every release is tested on its own (the release workflow tests again before it publishes).
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:

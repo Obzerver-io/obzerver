@@ -185,7 +185,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.17.0`), the minor line (`0.17`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.17.1`), the minor line (`0.17`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -203,7 +203,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.17.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.17.1`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -496,6 +496,17 @@ npm run build:demo    # static site in packages/demo/dist (BASE=/obzerver/ for a
 
 `.github/workflows/demo.yml` publishes it to GitHub Pages on every push to `main` (turn on Pages with *Source: GitHub Actions*).
 
+**On Render as well (optional).** Render builds the site from the repo itself, so no workflow files are uploaded. Create a Static Site with:
+
+| Setting | Value |
+|---|---|
+| Build command | `npm ci && npm run build:demo` |
+| Publish directory | `packages/demo/dist` |
+| Environment variable | `NODE_VERSION=22` |
+| Rewrite | `/*` → `/index.html` |
+
+With Auto-Deploy on, Render deploys every push. To deploy only when the Demo workflow runs (on tags, or by hand), turn Auto-Deploy off, then add the site's Deploy Hook URL as the `RENDER_DEPLOY_HOOK_URL` secret and `RENDER_ENABLED=true` as a repository variable. The hook deploys the latest commit of the branch set on Render. No Render API key is needed.
+
 ## Tests and type checks
 
 ```bash
@@ -549,7 +560,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.17.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.17.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
