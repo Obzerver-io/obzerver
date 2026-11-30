@@ -2,6 +2,14 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.17.2
+
+### Added
+- **Pages on the Requests and Jobs lists:** 10, 20 or 50 rows a page (20 by default; the choice is remembered in this browser), with Prev/Next and "11–20 of 134". Sorting covers every row, not just the page shown. Changing the tab, filter, method, ranges, app, environment or sort goes back to the first page. With 10 rows or fewer there are no page controls. This matters most for OpenTelemetry apps whose instrumentation sends no route, where every path is its own row.
+
+### Changed
+- **Numbers in tables start where their column title starts.** Before, the titles were left-aligned and the numbers right-aligned, so they didn't line up. Digits keep equal widths, and the share bars next to totals (Total time, Self / exec, Share of own time, Events) start at the same point on every row.
+
 ## v0.17.1
 
 ### Changed

@@ -40,7 +40,7 @@ export default function Services() {
                 { key: 'avgTotal', label: 'Avg total', num: true, sort: (r: any) => r.avgTotal, render: (r: any) => ms(r.avgTotal) },
                 { key: 'self', label: 'Own time', num: true, sort: (r: any) => r.self, render: (r: any) => ms(r.self) },
                 { key: 'total', label: 'Total time', num: true, sort: (r: any) => r.total, render: (r: any) => ms(r.total) },
-                { key: 'share', label: 'Share of own time', num: true, sort: (r: any) => r.share, render: (r: any) => <span className="inline-flex items-center gap-2">{pct(r.share, 1)}<ShareBar value={r.share} max={maxShare} color={SERIES[4]} w={70} /></span> },
+                { key: 'share', label: 'Share of own time', num: true, sort: (r: any) => r.share, render: (r: any) => <span className="inline-flex items-center gap-2"><span className="inline-block min-w-[44px]">{pct(r.share, 1)}</span><ShareBar value={r.share} max={maxShare} color={SERIES[4]} w={70} /></span> },
                 { key: 'err', label: 'Errors', num: true, sort: (r: any) => r.errors, render: (r: any) => r.errors ? <span style={{ color: '#ff8a8a' }}>{num(r.errors)}</span> : <span className="text-mute">0</span> },
               ]} />
           )}

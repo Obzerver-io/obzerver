@@ -64,7 +64,7 @@ export default function Operation() {
               { key: 'n', label: 'Span', render: (b: any) => { const st = KIND_STYLE[b.kind] || KIND_STYLE.function; return <span className="inline-flex items-center gap-2 min-w-0"><st.Icon size={12} style={{ color: st.color }} /><span className={`truncate ${b.kind === 'db' ? 'mono text-[11.5px]' : ''}`}>{b.name}</span></span>; } },
               { key: 'k', label: 'Kind', render: (b: any) => <span className="text-mute">{KIND_STYLE[b.kind]?.label || b.kind}</span> },
               { key: 'per', label: 'Calls / exec', num: true, render: (b: any) => <span style={{ color: b.perExec >= 10 ? STATUS.serious : undefined }}>{num(b.perExec)}</span> },
-              { key: 'self', label: 'Self / exec', num: true, render: (b: any) => <span className="inline-flex items-center gap-2">{ms(b.avgSelf)}<ShareBar value={b.avgSelf} max={maxSelf} color={SERIES[1]} w={60} /></span> },
+              { key: 'self', label: 'Self / exec', num: true, render: (b: any) => <span className="inline-flex items-center gap-2"><span className="inline-block min-w-[52px]">{ms(b.avgSelf)}</span><ShareBar value={b.avgSelf} max={maxSelf} color={SERIES[1]} w={60} /></span> },
             ]} />
         </Card>
         <div className="flex flex-col gap-3">

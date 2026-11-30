@@ -113,7 +113,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
         </div>
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
-             <DataTable key={initialSort} rows={rows} initialSort={initialSort} initialDir={initialSort === 'name' || initialSort === 'service' ? 'asc' : 'desc'} onRow={(o) => nav(link(opLink(kind, o.service, o.name)))} rowKey={(o) => o.service + o.name}
+             <DataTable key={initialSort} rows={rows} paged resetKey={`${tab}|${q}|${sp.get('method')}|${sp.get('avgMin')}|${sp.get('avgMax')}|${sp.get('callsMin')}|${sp.get('callsMax')}|${win.service}|${win.env}`} initialSort={initialSort} initialDir={initialSort === 'name' || initialSort === 'service' ? 'asc' : 'desc'} onRow={(o) => nav(link(opLink(kind, o.service, o.name)))} rowKey={(o) => o.service + o.name}
               empty={graphql
                 ? <Empty title="No GraphQL operations in this window">Nothing to set up: the SDK names each request after its operation with Apollo Server, Mercurius, graphql-yoga or graphql-http (graphql-js 16 or 17).</Empty>
                 : <Empty title={isJob ? 'No jobs in this window' : 'No requests in this window'}>{isJob ? 'Wrap processors with obzerver.bullmq(), obzerver.job() or obzerver.cron().' : 'Send some traffic to an instrumented app.'}</Empty>}
@@ -128,7 +128,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
                 { key: 'p95', label: 'p95', num: true, sort: (o) => o.p95, render: (o) => ms(o.p95) },
                 ...(isJob ? [{ key: 'qw', label: 'Wait p95', num: true, sort: (o: any) => o.queueWaitP95 || 0, render: (o: any) => <span style={{ color: o.queueWaitP95 > 1000 ? STATUS.serious : undefined }}>{ms(o.queueWaitP95)}</span> }] : []),
                 { key: 'fail', label: 'Failure', num: true, sort: (o) => o.failureRate, render: (o) => <span style={{ color: o.failureRate >= 5 ? '#ff7070' : o.failureRate > 1 ? '#ffb38a' : o.failureRate > 0 ? 'var(--color-ink2)' : 'var(--color-mute)' }}>{pct(o.failureRate)}</span> },
-                { key: 'time', label: 'Total time', num: true, sort: (o) => o.totalTime, render: (o) => <span className="inline-flex items-center gap-2">{ms(o.totalTime)}<ShareBar value={o.totalTime} max={maxTime} w={50} /></span> },
+                { key: 'time', label: 'Total time', num: true, sort: (o) => o.totalTime, render: (o) => <span className="inline-flex items-center gap-2"><span className="inline-block min-w-[52px]">{ms(o.totalTime)}</span><ShareBar value={o.totalTime} max={maxTime} w={50} /></span> },
                 { key: 'last', label: 'Last', num: true, sort: (o) => o.lastSeen, render: (o) => <span className="text-mute">{ago(o.lastSeen)}</span> },
               ]} />
           )}

@@ -283,7 +283,7 @@ function ByProject({ report }: { report: UsageReport }) {
     ...(report.byProject.length > 1 ? [{ key: 'project', label: 'Project', sort: (r: R) => r.project, render: (r: R) => r.project }] : []),
     { key: 'app', label: 'App', sort: (r) => r.service, render: (r) => <span className="font-medium">{r.service}</span> },
     { key: 'env', label: 'Environment', sort: (r) => r.env ?? '', render: (r) => r.env ?? <span className="text-mute">—</span> },
-    { key: 'billed', label: 'Events', num: true, sort: (r) => r.billed, render: (r) => <span className="inline-flex items-center gap-2 justify-end"><ShareBar value={r.billed} max={max} />{events(r.billed)}</span> },
+    { key: 'billed', label: 'Events', num: true, sort: (r) => r.billed, render: (r) => <span className="inline-flex items-center gap-2"><ShareBar value={r.billed} max={max} />{events(r.billed)}</span> },
     n('requests', 'Requests'), n('jobs', 'Jobs'), n('errors', 'Errors'), n('logs', 'Logs'), n('spans', 'Spans'),
   ];
   return (

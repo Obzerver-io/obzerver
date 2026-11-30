@@ -43,6 +43,8 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 .tbl tbody tr:hover { background: #181821; }
 .tbl tbody tr:last-child td { border-bottom: 0; }
 .num { font-variant-numeric: tabular-nums; text-align: right; }
+/* In tables, numbers start where their column title starts (the title is left-aligned like every other). */
+.tbl th.num, .tbl td.num { text-align: left; }
 .mono { font-family: var(--font-mono); font-size: 12px; }
 .btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 7px; border: 1px solid var(--color-line2); background: var(--color-panel2); color: var(--color-ink); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .btn:hover { border-color: #44445a; background: #20202a; }

@@ -150,11 +150,22 @@ export interface Col<T> {
   className?: string;
 }
 
-export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'desc', empty, maxHeight, rowKey }: {
+export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'desc', empty, maxHeight, rowKey, paged, resetKey }: {
   rows: T[]; cols: Col<T>[]; onRow?: (r: T) => void; initialSort?: string; initialDir?: 'asc' | 'desc'; empty?: ReactNode; maxHeight?: number; rowKey?: (r: T, i: number) => string | number;
+  /** Pages of 10, 20 or 50 rows (the choice is remembered in this browser), sorted across all rows. */
+  paged?: boolean;
+  /** When this changes (a filter, a tab), go back to the first page. */
+  resetKey?: string;
 }) {
   const [sort, setSort] = useState(initialSort);
   const [dir, setDir] = useState<'asc' | 'desc'>(initialDir);
+  const [size, setSizeState] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('obz.pageSize')); return PAGE_SIZES.includes(v) ? v : 20; } catch { return 20; }
+  });
+  const [page, setPage] = useState(0);
+  const [seen, setSeen] = useState(resetKey);
+  if (seen !== resetKey) { setSeen(resetKey); setPage(0); }
+  const setSize = (n: number) => { setSizeState(n); setPage(0); try { localStorage.setItem('obz.pageSize', String(n)); } catch { /* private mode */ } };
   const sorted = useMemo(() => {
     const c = cols.find((x) => x.key === sort);
     if (!c || !c.sort) return rows;
@@ -166,21 +177,25 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
     });
   }, [rows, cols, sort, dir]);
   if (!rows.length && empty) return <>{empty}</>;
+  const pages = paged ? Math.max(1, Math.ceil(sorted.length / size)) : 1;
+  const at = Math.min(page, pages - 1); // rows can shrink under the current page (a refresh, a filter)
+  const shown = paged ? sorted.slice(at * size, at * size + size) : sorted;
   return (
+    <>
     <div className="overflow-auto" style={maxHeight ? { maxHeight } : undefined}>
       <table className="tbl">
         <thead>
           <tr>
             {cols.map((c) => (
               <th key={c.key} style={{ width: c.width }} className={`${c.num ? 'num' : ''} ${c.sort ? 'cursor-pointer select-none hover:text-ink' : ''}`}
-                onClick={() => { if (!c.sort) return; if (sort === c.key) setDir(dir === 'asc' ? 'desc' : 'asc'); else { setSort(c.key); setDir('desc'); } }}>
+                onClick={() => { if (!c.sort) return; setPage(0); if (sort === c.key) setDir(dir === 'asc' ? 'desc' : 'asc'); else { setSort(c.key); setDir('desc'); } }}>
                 <span className="inline-flex items-center gap-0.5">{c.label}{sort === c.key && (dir === 'asc' ? <ChevronUp size={11} /> : <ChevronDown size={11} />)}</span>
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {sorted.map((r, i) => (
+          {shown.map((r, i) => (
             <tr key={rowKey ? rowKey(r, i) : i} className={onRow ? 'clickable' : ''} onClick={onRow ? () => onRow(r) : undefined}>
               {cols.map((c) => <td key={c.key} className={`${c.num ? 'num' : ''} ${c.className || ''}`}>{c.render(r)}</td>)}
             </tr>
@@ -188,8 +203,26 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
         </tbody>
       </table>
     </div>
+    {paged && sorted.length > PAGE_SIZES[0] && (
+      <div className="flex items-center justify-between gap-3 px-3 pt-3 pb-1 text-[12px] text-mute">
+        <div className="flex items-center gap-2">
+          <span>Rows per page</span>
+          <div className="seg" role="group" aria-label="Rows per page">
+            {PAGE_SIZES.map((n) => <button key={n} type="button" className={n === size ? 'on' : ''} aria-pressed={n === size} onClick={() => setSize(n)}>{n}</button>)}
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="tabular-nums">{num(at * size + 1)}–{num(Math.min(sorted.length, (at + 1) * size))} of {num(sorted.length)}</span>
+          <button type="button" className="btn h-7" disabled={at === 0} onClick={() => setPage(at - 1)}>Prev</button>
+          <button type="button" className="btn h-7" disabled={at >= pages - 1} onClick={() => setPage(at + 1)}>Next</button>
+        </div>
+      </div>
+    )}
+    </>
   );
 }
+const PAGE_SIZES = [10, 20, 50];
+const num = (n: number) => n.toLocaleString('en-US');
 
 /** Horizontal share bar, used inline in tables. */
 export function ShareBar({ value, max, color = 'var(--color-s1)', w = 80 }: { value: number; max: number; color?: string; w?: number }) {
