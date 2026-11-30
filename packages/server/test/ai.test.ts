@@ -14,7 +14,7 @@ let seq = 0;
 function traffic(service: string, route: string, n: number, opts: { fail?: boolean; duration?: number } = {}): IngestPayload {
   const ts = Date.now() - 5 * 60000;
   return {
-    sdk: { name: '@obzerver/node', version: '0.17.3' }, service: { id: service, version: '1.2.0', instance: 'h:1' },
+    sdk: { name: '@obzerver/node', version: '0.17.4' }, service: { id: service, version: '1.2.0', instance: 'h:1' },
     traces: Array.from({ length: n }, (_, i) => ({
       traceId: (++seq).toString(16).padStart(32, 'c'), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http' as const, name: `GET ${route}`, method: 'GET', route, path: route,
       status: opts.fail ? 500 : 200, ts: ts + i * 100, duration: opts.duration ?? 20, userId: null, failed: !!opts.fail, errorClass: null, fingerprint: null, errorMessage: null,

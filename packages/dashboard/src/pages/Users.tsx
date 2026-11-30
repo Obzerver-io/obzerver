@@ -27,7 +27,10 @@ export default function Users() {
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : group === 'user' ? (
             <DataTable rows={rows} initialSort="calls" onRow={(r: any) => nav(link(`/users/${enc(r.userId)}`))} rowKey={(r: any) => r.userId}
-              empty={<Empty title="No identified users">Set http.getUserId in the SDK options, or populate req.user.</Empty>}
+              paged noun="users" resetKey={`${q}|${group}|${win.service}|${win.env}`}
+              empty={data.length > 0
+                ? <Empty title="No users match the filter">Change or clear the filter above to see more.</Empty>
+                : <Empty title="No identified users">Set http.getUserId in the SDK options, or populate req.user.</Empty>}
               cols={[
                 { key: 'u', label: 'User', sort: (r: any) => r.userId, render: (r: any) => <span className="font-medium">{r.userId}</span> },
                 { key: 'c', label: 'Calls', num: true, sort: (r: any) => r.calls, render: (r: any) => num(r.calls) },
@@ -38,6 +41,10 @@ export default function Users() {
               ]} />
           ) : (
             <DataTable rows={rows} initialSort="calls" rowKey={(r: any) => r.customer}
+              paged noun="customers" resetKey={`${q}|${group}|${win.service}|${win.env}`}
+              empty={data.length > 0
+                ? <Empty title="No customers match the filter">Change or clear the filter above to see more.</Empty>
+                : <Empty title="No customers yet">Customers are the email domains of identified users.</Empty>}
               cols={[
                 { key: 'c', label: 'Customer', sort: (r: any) => r.customer, render: (r: any) => <span className="font-medium">{r.customer}</span> },
                 { key: 'u', label: 'Users', num: true, sort: (r: any) => r.users, render: (r: any) => num(r.users) },

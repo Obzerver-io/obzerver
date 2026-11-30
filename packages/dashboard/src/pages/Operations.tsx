@@ -95,7 +95,8 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
       <Card pad={false} title={`${rows.length}${filtering && data ? ` of ${data.length}` : ''} ${isJob ? 'job' : graphql ? 'operation' : 'route'}${(filtering ? data?.length : rows.length) === 1 ? '' : 's'}`} right={
         <RouteSearch q={q} setQ={setQ} ops={data || []} label={isJob ? 'jobs' : graphql ? 'operations' : 'routes'} onPick={(o) => nav(link(opLink(kind, o.service, o.name)))} />
       }>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 pt-3 pb-1 text-[12px]">
+        {/* Two parts on one row: the method filter at the start, the number filters at the end. */}
+        <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 pt-3 pb-1 text-[12px]">
           {!isJob && allMethods.length > 0 && (
             <div className="flex items-center gap-2">
               <span className="text-mute">{graphql ? 'Type' : 'Method'}</span>
@@ -107,14 +108,19 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
               </div>
             </div>
           )}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 ml-auto">
           <RangeFilter label="Mean duration" unit="ms" min={avgMin} max={avgMax} onChange={(a, b) => setParams({ avgMin: a, avgMax: b })} />
           <RangeFilter label={isJob ? 'Runs' : 'Calls'} min={callsMin} max={callsMax} onChange={(a, b) => setParams({ callsMin: a, callsMax: b })} />
           {filtering && <button className="btn btn-ghost h-7 text-[12px]" onClick={() => setParams({ method: null, avgMin: null, avgMax: null, callsMin: null, callsMax: null })}><X size={12} />Clear filters</button>}
+          </div>
         </div>
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
              <DataTable key={initialSort} rows={rows} paged resetKey={`${tab}|${q}|${sp.get('method')}|${sp.get('avgMin')}|${sp.get('avgMax')}|${sp.get('callsMin')}|${sp.get('callsMax')}|${win.service}|${win.env}`} initialSort={initialSort} initialDir={initialSort === 'name' || initialSort === 'service' ? 'asc' : 'desc'} onRow={(o) => nav(link(opLink(kind, o.service, o.name)))} rowKey={(o) => o.service + o.name}
-              empty={graphql
+              noun={isJob ? 'jobs' : graphql ? 'operations' : 'routes'}
+              empty={data.length > 0
+                ? <Empty title={`No ${isJob ? 'jobs' : graphql ? 'operations' : 'routes'} match the filters`}>Change or clear the filters above to see more.</Empty>
+                : graphql
                 ? <Empty title="No GraphQL operations in this window">Nothing to set up: the SDK names each request after its operation with Apollo Server, Mercurius, graphql-yoga or graphql-http (graphql-js 16 or 17).</Empty>
                 : <Empty title={isJob ? 'No jobs in this window' : 'No requests in this window'}>{isJob ? 'Wrap processors with obzerver.bullmq(), obzerver.job() or obzerver.cron().' : 'Send some traffic to an instrumented app.'}</Empty>}
               cols={[

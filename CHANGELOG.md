@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.17.4
+
+### Changed
+- **Users is paged too:** both lists (by user and by customer) have the same 10 / 20 / 50 pages, kept size and empty messages as Requests ("No users match the filter" when the filter is the reason).
+- **Paged lists keep their size** (Requests, Jobs, GraphQL, Users). Changing page, filtering or a refresh no longer moves what is below:
+  - with more than one page, every page takes the height of a full page; the rest of a shorter last page stays empty;
+  - with one page, the list takes the height of the smallest page size that holds it (10, 20 or 50, at most the size chosen);
+  - with no rows, the message ("No routes match the filters", with a hint to clear them) sits in that same space;
+  - with fewer rows than a full page, the columns keep the widths of the last full page, so they don't shift sideways;
+  - the footer (rows per page, the count, Prev/Next) is always there, also for short lists ("0 routes" when empty).
+- With data in the window but none matching, the empty message says the filters are the reason, not that there were no requests.
+- **Filter row:** the method filter sits at the start of the row and the duration and calls filters at its end.
+
 ## v0.17.3
 
 ### Added

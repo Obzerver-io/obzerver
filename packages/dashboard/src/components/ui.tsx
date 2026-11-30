@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, Loader2, AlertTriangle, RefreshCw, ArrowUp, ArrowDown, Inbox, CircleAlert, CircleCheck, CircleDot, ChevronUp, ChevronDown } from 'lucide-react';
 
 export function Card({ title, sub, right, children, className = '', pad = true }: { title?: ReactNode; sub?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; pad?: boolean }) {
@@ -151,12 +151,14 @@ export interface Col<T> {
   className?: string;
 }
 
-export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'desc', empty, maxHeight, rowKey, paged, resetKey }: {
+export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'desc', empty, maxHeight, rowKey, paged, resetKey, noun = 'rows' }: {
   rows: T[]; cols: Col<T>[]; onRow?: (r: T) => void; initialSort?: string; initialDir?: 'asc' | 'desc'; empty?: ReactNode; maxHeight?: number; rowKey?: (r: T, i: number) => string | number;
   /** Pages of 10, 20 or 50 rows (the choice is remembered in this browser), sorted across all rows. */
   paged?: boolean;
   /** When this changes (a filter, a tab), go back to the first page. */
   resetKey?: string;
+  /** What a row is, for the note under a short list ("routes"). */
+  noun?: string;
 }) {
   const [sort, setSort] = useState(initialSort);
   const [dir, setDir] = useState<'asc' | 'desc'>(initialDir);
@@ -166,6 +168,18 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
   const [page, setPage] = useState(0);
   const [seen, setSeen] = useState(resetKey);
   if (seen !== resetKey) { setSeen(resetKey); setPage(0); }
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const widths = useRef<number[] | null>(null);
+  useLayoutEffect(() => {
+    const t = tableRef.current;
+    if (!paged || !t || t.style.tableLayout === 'fixed') return;
+    const ths = [...t.querySelectorAll('thead th')] as HTMLElement[];
+    const full = t.querySelectorAll('tbody tr:not(.filler)').length >= Math.min(size, rows.length) && rows.length > 0;
+    if (full && ths.length) widths.current = ths.map((h) => h.getBoundingClientRect().width);
+  });
+  // The height of a row, measured, so the space kept for missing rows matches real ones.
+  const [rowH, setRowH] = useState(41);
+  const measure = (el: HTMLTableRowElement | null) => { if (el) { const h = el.getBoundingClientRect().height; if (h > 0 && Math.abs(h - rowH) > 0.5) setRowH(h); } };
   const setSize = (n: number) => { setSizeState(n); setPage(0); try { localStorage.setItem('obz.pageSize', String(n)); } catch { /* private mode */ } };
   const sorted = useMemo(() => {
     const c = cols.find((x) => x.key === sort);
@@ -177,14 +191,23 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
       return dir === 'asc' ? r : -r;
     });
   }, [rows, cols, sort, dir]);
-  if (!rows.length && empty) return <>{empty}</>;
+  if (!rows.length && empty && !paged) return <>{empty}</>;
   const pages = paged ? Math.max(1, Math.ceil(sorted.length / size)) : 1;
   const at = Math.min(page, pages - 1); // rows can shrink under the current page (a refresh, a filter)
   const shown = paged ? sorted.slice(at * size, at * size + size) : sorted;
+  // A paged table keeps its height while its rows change: with more than one page, a full page; with one,
+  // the smallest page size that holds the rows (10, 20, 50), at most the chosen size. What is left is a
+  // quiet space with a note (or, with no rows, the empty message), so nothing below it jumps.
+  const reserved = !paged ? 0 : pages > 1 ? size : Math.min(size, PAGE_SIZES.find((n) => n >= shown.length) ?? size);
+  const filler = Math.max(0, reserved - shown.length);
+  // Column widths follow their content; with fewer rows than a full page they'd shift sideways. Keep the
+  // widths of the last full page then (when there was one, and the columns are the same).
+  const keep = paged && filler > 0 && widths.current && widths.current.length === cols.length ? widths.current : null;
   return (
     <>
     <div className="overflow-auto" style={maxHeight ? { maxHeight } : undefined}>
-      <table className="tbl">
+      <table className="tbl" ref={tableRef} style={keep ? { tableLayout: 'fixed', width: keep.reduce((a, b) => a + b, 0) } : undefined}>
+        {keep && <colgroup>{keep.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>}
         <thead>
           <tr>
             {cols.map((c) => (
@@ -197,14 +220,21 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
         </thead>
         <tbody>
           {shown.map((r, i) => (
-            <tr key={rowKey ? rowKey(r, i) : i} className={onRow ? 'clickable' : ''} onClick={onRow ? () => onRow(r) : undefined}>
+            <tr key={rowKey ? rowKey(r, i) : i} ref={i === 0 ? measure : undefined} className={onRow ? 'clickable' : ''} onClick={onRow ? () => onRow(r) : undefined}>
               {cols.map((c) => <td key={c.key} className={`${c.num ? 'num' : ''} ${c.className || ''}`}>{c.render(r)}</td>)}
             </tr>
           ))}
+          {filler > 0 && (
+            <tr aria-hidden={shown.length > 0} className="filler">
+              <td colSpan={cols.length} style={{ height: filler * rowH, padding: 0, borderBottom: 'none' }}>
+                {!shown.length && <div className="h-full flex items-center justify-center">{empty ?? <Empty title={`No ${noun}`} />}</div>}
+              </td>
+            </tr>
+          )}
         </tbody>
       </table>
     </div>
-    {paged && sorted.length > PAGE_SIZES[0] && (
+    {paged && (
       <div className="flex items-center justify-between gap-3 px-3 pt-3 pb-1 text-[12px] text-mute">
         <div className="flex items-center gap-2">
           <span>Rows per page</span>
@@ -213,7 +243,7 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
           </div>
         </div>
         <div className="flex items-center gap-3">
-          <span className="tabular-nums">{num(at * size + 1)}–{num(Math.min(sorted.length, (at + 1) * size))} of {num(sorted.length)}</span>
+          <span className="tabular-nums">{sorted.length ? `${num(at * size + 1)}–${num(Math.min(sorted.length, (at + 1) * size))} of ${num(sorted.length)}` : `0 ${noun}`}</span>
           <button type="button" className="btn h-7" disabled={at === 0} onClick={() => setPage(at - 1)}>Prev</button>
           <button type="button" className="btn h-7" disabled={at >= pages - 1} onClick={() => setPage(at + 1)}>Next</button>
         </div>
