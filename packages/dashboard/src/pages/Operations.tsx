@@ -93,7 +93,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
         </div>
       )}
       <Card pad={false} title={`${rows.length}${filtering && data ? ` of ${data.length}` : ''} ${isJob ? 'job' : graphql ? 'operation' : 'route'}${(filtering ? data?.length : rows.length) === 1 ? '' : 's'}`} right={
-        <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><input className="input pl-8 w-[240px] h-7" placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <RouteSearch q={q} setQ={setQ} ops={data || []} label={isJob ? 'jobs' : graphql ? 'operations' : 'routes'} onPick={(o) => nav(link(opLink(kind, o.service, o.name)))} />
       }>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 pt-3 pb-1 text-[12px]">
           {!isJob && allMethods.length > 0 && (
@@ -134,6 +134,57 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
           )}
         </div>
       </Card>
+    </div>
+  );
+}
+
+/**
+ * The filter box, with suggestions: routes (or jobs, or operations) in this window whose name or app contains
+ * what is typed, busiest first. Up/Down and Enter open one; Esc closes the list. Typing still filters the table.
+ */
+function RouteSearch({ q, setQ, ops, label, onPick }: { q: string; setQ: (v: string) => void; ops: any[]; label: string; onPick: (o: any) => void }) {
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(-1);
+  const needle = q.trim().toLowerCase();
+  const matches = needle
+    ? ops.filter((o) => o.name.toLowerCase().includes(needle) || o.service.toLowerCase().includes(needle)).sort((a, b) => b.calls - a.calls).slice(0, 8)
+    : [];
+  const show = open && matches.length > 0;
+  const mark = (text: string) => {
+    const i = text.toLowerCase().indexOf(needle);
+    if (!needle || i < 0) return text;
+    return <>{text.slice(0, i)}<mark className="bg-transparent text-brand">{text.slice(i, i + needle.length)}</mark>{text.slice(i + needle.length)}</>;
+  };
+  const pick = (o: any) => { setOpen(false); setAt(-1); onPick(o); };
+  return (
+    <div className="relative">
+      <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
+      <input className="input pl-8 w-[240px] h-7" placeholder="Filter…" value={q} role="combobox" aria-expanded={show} aria-controls="route-suggestions" aria-autocomplete="list"
+        aria-activedescendant={show && at >= 0 ? `route-suggestion-${at}` : undefined}
+        onChange={(e) => { setQ(e.target.value); setOpen(true); setAt(-1); }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 120)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { setOpen(false); return; }
+          if (!show) { if (e.key === 'ArrowDown' && matches.length) { setOpen(true); setAt(0); e.preventDefault(); } return; }
+          if (e.key === 'ArrowDown') { setAt((at + 1) % matches.length); e.preventDefault(); }
+          else if (e.key === 'ArrowUp') { setAt(at <= 0 ? matches.length - 1 : at - 1); e.preventDefault(); }
+          else if (e.key === 'Enter' && at >= 0) { pick(matches[at]); e.preventDefault(); }
+        }} />
+      {show && (
+        <ul id="route-suggestions" role="listbox" aria-label={`Matching ${label}`}
+          className="absolute right-0 top-[calc(100%+4px)] z-30 w-[420px] max-w-[80vw] rounded-lg border border-line2 bg-panel2 shadow-xl py-1 text-[12.5px]">
+          {matches.map((o, i) => (
+            <li key={o.service + o.name} id={`route-suggestion-${i}`} role="option" aria-selected={i === at}
+              className={`flex items-center gap-3 px-3 h-8 cursor-pointer ${i === at ? 'bg-[#22222d]' : 'hover:bg-[#1b1b25]'}`}
+              onMouseDown={(e) => { e.preventDefault(); pick(o); }} onMouseEnter={() => setAt(i)}>
+              <div className="min-w-0 flex-1 truncate"><OpName name={o.name} render={mark} /></div>
+              <span className="text-mute shrink-0">{mark(o.service)}</span>
+              <span className="text-mute tabular-nums shrink-0 w-[64px] text-right">{num(o.calls)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

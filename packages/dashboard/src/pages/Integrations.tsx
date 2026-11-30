@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus, Sparkles } from 'lucide-react';
 import { api, useApi } from '../lib/api';
@@ -60,10 +60,36 @@ function status(id: Id, c: Ctx): { kind: Kind; text: string } {
   }
 }
 
+/**
+ * The integration's logo, if its file is in the dashboard's public/logos/ (<id>.svg, e.g. github.svg; use each
+ * company's official asset), on a light tile so dark and colored logos both read. Otherwise its initials.
+ */
+const logos = new Map<string, Promise<boolean>>();
+/** Whether a logo file is there (loaded once per page view, in the background). */
+const hasLogo = (url: string) => {
+  let p = logos.get(url);
+  if (!p) {
+    p = new Promise<boolean>((resolve) => { const img = new Image(); img.onload = () => resolve(img.naturalWidth > 0); img.onerror = () => resolve(false); img.src = url; });
+    logos.set(url, p);
+  }
+  return p;
+};
+
 function Mono({ item, size = 36 }: { item: Item; size?: number }) {
+  const url = `${import.meta.env.BASE_URL}logos/${item.id}.svg`;
+  // Initials until the logo has loaded, so a missing file never shows an empty tile.
+  const [logo, setLogo] = useState(false);
+  useEffect(() => { let live = true; void hasLogo(url).then((ok) => { if (live) setLogo(ok); }); return () => { live = false; }; }, [url]);
+  if (logo) {
+    return (
+      <span className="inline-flex items-center justify-center rounded-lg shrink-0 bg-white" style={{ width: size, height: size }}>
+        <img src={url} alt="" width={size * 0.6} height={size * 0.6} className="object-contain" style={{ width: size * 0.6, height: size * 0.6 }} />
+      </span>
+    );
+  }
   return (
     <span className="inline-flex items-center justify-center rounded-lg font-semibold shrink-0"
-      style={{ width: size, height: size, fontSize: size * 0.36, color: item.color, background: `${item.color}1f`, border: `1px solid ${item.color}55` }}>{item.mono}</span>
+      style={{ width: size, height: size, fontSize: size * 0.36, color: item.color, background: `${item.color}26` }}>{item.mono}</span>
   );
 }
 

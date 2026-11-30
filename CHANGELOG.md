@@ -2,6 +2,15 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.17.3
+
+### Added
+- **Route suggestions in the Requests filter** (and Jobs, and GraphQL operations). As you type, up to 8 routes in the window whose name or app contains the text appear, busiest first, each with its method, app and calls; the typed part is highlighted. Up/Down and Enter, or a click, open the route; Esc closes the list. Typing still filters the table as before.
+- **Logos on the Integrations page:** put a company's official logo in `packages/dashboard/public/logos/<id>.svg` (`github`, `linear`, `clickup`, `trello`, `jira`, `email`, `slack`, `webhook`, `ai`, `mcp`; see the README there) and its card shows it on a light tile. The initials show until the logo has loaded, and stay when there is no file. No logos ship with Obzerver: use each company's asset under its usage rules.
+
+### Changed
+- The initials badges are flatter (no border, a stronger tint).
+
 ## v0.17.2
 
 ### Added
