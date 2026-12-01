@@ -2,8 +2,8 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ClipboardPlus, CheckCircle2, EyeOff, RotateCcw } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { num, ago, time, enc } from '../lib/format';
-import { Card, Spinner, ErrorBox, DataTable, Stat, StateTag, Empty, OpName } from '../components/ui';
+import { num, time, enc } from '../lib/format';
+import { Card, Spinner, ErrorBox, DataTable, Stat, StateTag, Empty, OpName, Ago } from '../components/ui';
 import { TimeChart, ChartCard, STATUS } from '../components/charts';
 import { StackTrace } from '../components/StackTrace';
 
@@ -46,8 +46,8 @@ export default function ErrorGroup() {
         <Stat label="In this window" value={num(data.windowCount)} />
         <Stat label="All time" value={num(g.count)} />
         <Stat label="Users affected" value={num(data.users.length)} />
-        <Stat label="First seen" value={<span className="text-[16px]">{ago(g.firstSeen)}</span>} sub={g.firstVersion ? `in release ${g.firstVersion}` : undefined} />
-        <Stat label="Last seen" value={<span className="text-[16px]">{ago(g.lastSeen)}</span>} />
+        <Stat label="First seen" value={<span className="text-[16px]"><Ago ts={g.firstSeen} /></span>} sub={g.firstVersion ? `in release ${g.firstVersion}` : undefined} />
+        <Stat label="Last seen" value={<span className="text-[16px]"><Ago ts={g.lastSeen} /></span>} />
       </div>
       <ChartCard title="Occurrences"><TimeChart data={data.series.points} series={[{ key: 'count', label: 'Occurrences', color: g.handled ? '#82829a' : STATUS.crit, type: 'bar' }]} height={130} fmt={(v) => num(v)} /></ChartCard>
       <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
@@ -59,7 +59,7 @@ export default function ErrorGroup() {
             <DataTable rows={data.versions} cols={[
               { key: 'v', label: 'Version', render: (v: any) => <span className="mono">{v.version || '—'}</span> },
               { key: 'n', label: 'Events', num: true, render: (v: any) => num(v.n) },
-              { key: 'l', label: 'Last', num: true, render: (v: any) => <span className="text-mute">{ago(v.last)}</span> },
+              { key: 'l', label: 'Last', num: true, render: (v: any) => <span className="text-mute"><Ago ts={v.last} /></span> },
             ]} />
           </Card>
           <Card title="Operations" pad={false}>

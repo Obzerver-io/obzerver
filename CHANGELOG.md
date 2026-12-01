@@ -2,6 +2,12 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.18.1
+
+### Changed
+- **Every "time ago"** in the dashboard ("5m ago", "Last seen", "First seen", "Deployed", "Updated"…) is underlined on hover and shows the full date and time in a tooltip: "Tue, Dec 1, 2026, 15:33:12 GMT+2". One `Ago` component for all of them.
+- Tooltips near the edge of the screen move in instead of being cut off.
+
 ## v0.18.0
 
 ### Added

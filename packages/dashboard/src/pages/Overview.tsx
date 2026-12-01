@@ -2,8 +2,8 @@ import { useNavigate } from 'react-router-dom';
 import { Bell, ArrowRight, History, ShieldAlert } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ms, num, pct, delta, ago, enc } from '../lib/format';
-import { Card, Stat, Spinner, ErrorBox, DataTable, OpName, Spark, StateTag, Empty, PageHeader } from '../components/ui';
+import { ms, num, pct, delta, enc } from '../lib/format';
+import { Card, Stat, Spinner, ErrorBox, DataTable, OpName, Spark, StateTag, Empty, PageHeader, Ago } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { SetupSnippets } from './Settings';
 import { useAppsInEnv } from '../components/EnvPicker';
@@ -109,7 +109,7 @@ export default function Overview() {
               { key: 'cpu', label: 'CPU', num: true, render: (r: any) => pct(r.cpu, 0) },
               { key: 'rss', label: 'RSS', num: true, render: (r: any) => `${Math.round(r.rss / 1048576)}MB` },
               { key: 'el', label: 'Loop p99', num: true, render: (r: any) => <span style={{ color: r.elP99 > 100 ? STATUS.serious : undefined }}>{ms(r.elP99)}</span> },
-              { key: 'ts', label: 'Seen', num: true, render: (r: any) => <span className="text-mute">{ago(r.ts)}</span> },
+              { key: 'ts', label: 'Seen', num: true, render: (r: any) => <span className="text-mute"><Ago ts={r.ts} /></span> },
             ]} />
         </Card>
       </div>

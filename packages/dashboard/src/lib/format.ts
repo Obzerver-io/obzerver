@@ -39,6 +39,11 @@ export function ago(ts: number | null | undefined): string {
   return `${Math.round(d / 86400e3)}d ago`;
 }
 
+/** The full date and time, for tooltips: "Tue, Dec 1, 2026, 10:25:28 GMT+2". */
+export function exactTime(ts: number): string {
+  return new Date(ts).toLocaleString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZoneName: 'short' });
+}
+
 export function time(ts: number, withDate = false): string {
   const d = new Date(ts);
   const t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });

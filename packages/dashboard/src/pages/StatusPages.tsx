@@ -3,8 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { Radio, Plus, Pencil, Trash2, ExternalLink, Megaphone, X } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin } from '../lib/ctx';
-import { ago, time, ms, pct } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, Empty, StateTag, Modal, Field, CopyButton, Seg } from '../components/ui';
+import { time, ms, pct } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, Empty, StateTag, Modal, Field, CopyButton, Seg, Ago } from '../components/ui';
 
 type CStatus = 'operational' | 'degraded' | 'partial_outage' | 'major_outage' | 'no_data';
 type IStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved';
@@ -142,7 +142,7 @@ function IncidentRow({ inc, name, onChanged }: { inc: Incident; name: (id: strin
       <div className="text-mute text-[11.5px]">Affects: {inc.components.map(name).join(', ') || '—'}</div>
       <div className="flex flex-col gap-1 border-l border-line2 pl-3">
         {[...inc.updates].reverse().map((u, k) => (
-          <div key={k} className="text-[12.5px]"><b className="capitalize">{u.status}</b> <span className="text-ink2">— {u.text}</span> <span className="text-mute text-[11px]">{ago(u.ts)}</span></div>
+          <div key={k} className="text-[12.5px]"><b className="capitalize">{u.status}</b> <span className="text-ink2">— {u.text}</span> <span className="text-mute text-[11px]"><Ago ts={u.ts} /></span></div>
         ))}
       </div>
       {open && (

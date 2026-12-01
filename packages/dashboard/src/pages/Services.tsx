@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Boxes, Search } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin } from '../lib/ctx';
-import { ms, num, pct } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, ShareBar, Seg } from '../components/ui';
+import { ms, num, pct, exactTime } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, ShareBar, Seg, Ago } from '../components/ui';
 import { KIND_STYLE } from '../components/Waterfall';
 import { SERIES } from '../components/charts';
 import { AppFrameworks, FrameworkBadges } from '../components/Frameworks';
@@ -65,10 +65,10 @@ function Apps() {
         return (
           <div key={s.id} className="card px-4 py-3 flex flex-col gap-2 min-w-0">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="w-2 h-2 rounded-full shrink-0" style={{ background: live ? '#3ccf7a' : '#5c5c70' }} title={live ? 'Reporting' : `Last heard ${ago(s.lastSeen)}`} />
+              <span className="w-2 h-2 rounded-full shrink-0" style={{ background: live ? '#3ccf7a' : '#5c5c70' }} title={live ? 'Reporting' : `Last heard $<Ago ts={s.lastSeen} /> (${exactTime(s.lastSeen)})`} />
               <span className="font-medium text-[13.5px] truncate">{s.id}</span>
               <span className="flex-1" />
-              <span className="text-[11.5px] text-mute shrink-0">{live ? 'reporting' : ago(s.lastSeen)}</span>
+              <span className="text-[11.5px] text-mute shrink-0">{live ? 'reporting' : <Ago ts={s.lastSeen} />}</span>
             </div>
             <FrameworkBadges frameworks={s.frameworks} />
             <div className="text-[11.5px] text-mute truncate">{[s.node ? `Node ${s.node.replace(/^v/, '')}` : null, `${s.instances.length} instance${s.instances.length === 1 ? '' : 's'}`, inEnvs.length ? inEnvs.join(', ') : s.environment].filter(Boolean).join(' · ')}</div>

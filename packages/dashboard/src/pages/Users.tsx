@@ -3,8 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Users as UsersIcon, Search } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ms, num, pct, ago, enc } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg } from '../components/ui';
+import { ms, num, pct, enc } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, Ago } from '../components/ui';
 
 /** A code name in running text. */
 const C = ({ children }: { children: string }) => <code className="mono text-[11.5px] text-ink2 bg-[#1b1b24] border border-line rounded px-1 py-[1px]">{children}</code>;
@@ -63,7 +63,7 @@ export default function Users() {
                 { key: 'o', label: 'Operations', num: true, sort: (r: any) => r.operations, render: (r: any) => num(r.operations) },
                 { key: 'f', label: 'Failure rate', num: true, sort: (r: any) => r.failureRate, render: (r: any) => <span style={{ color: r.failureRate > 2 ? '#ff8a8a' : r.failureRate > 0 ? 'var(--color-ink2)' : 'var(--color-mute)' }}>{pct(r.failureRate)} <span className="text-mute text-[11px]">({r.failed})</span></span> },
                 { key: 'a', label: 'Avg latency', num: true, sort: (r: any) => r.avg, render: (r: any) => ms(r.avg) },
-                { key: 'l', label: 'Last seen', num: true, sort: (r: any) => r.lastSeen, render: (r: any) => <span className="text-ink2">{ago(r.lastSeen)}</span> },
+                { key: 'l', label: 'Last seen', num: true, sort: (r: any) => r.lastSeen, render: (r: any) => <span className="text-ink2"><Ago ts={r.lastSeen} /></span> },
               ]} />
           ) : (
             <DataTable key="tenants" rows={rows} initialSort="n" rowKey={(r: any) => `${r.tenant}|${r.guessed}`} onRow={(r: any) => openTenant(r.tenant)}
@@ -76,7 +76,7 @@ export default function Users() {
                 { key: 'u', label: 'Users', num: true, sort: (r: any) => r.users, render: (r: any) => num(r.users) },
                 { key: 'n', label: 'Calls', num: true, sort: (r: any) => r.calls, render: (r: any) => num(r.calls) },
                 { key: 'f', label: 'Failure rate', num: true, sort: (r: any) => r.failureRate, render: (r: any) => <span style={{ color: r.failureRate > 2 ? '#ff8a8a' : undefined }}>{pct(r.failureRate)} <span className="text-mute text-[11px]">({r.failed})</span></span> },
-                { key: 'l', label: 'Last seen', num: true, sort: (r: any) => r.lastSeen, render: (r: any) => ago(r.lastSeen) },
+                { key: 'l', label: 'Last seen', num: true, sort: (r: any) => r.lastSeen, render: (r: any) => <Ago ts={r.lastSeen} /> },
               ]} />
           )}
         </div>

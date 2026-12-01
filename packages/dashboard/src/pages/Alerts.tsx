@@ -3,8 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Bell, Plus, Pencil, Trash2, Send, Play } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ago, time, num } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Modal, Field } from '../components/ui';
+import { time, num } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Modal, Field, Ago } from '../components/ui';
 
 type Channel = { type: string; url?: string; to?: string };
 type Rule = { id?: number; name: string; type: string; params: any; channels: Channel[]; enabled: boolean; create_issue: boolean; state?: string; last_value?: number; last_eval?: number; last_change?: number; builtin?: number };
@@ -55,7 +55,7 @@ export default function Alerts() {
             { key: 'n', label: 'Rule', render: (r) => <div><div className="font-medium">{r.name}</div><div className="text-mute text-[11.5px]">{types[r.type]?.family} · {types[r.type]?.label}{r.params.mode === 'anomaly' ? ' · anomaly' : r.params.threshold != null && r.type !== 'silence' ? ` ${r.params.op || '>'} ${r.params.threshold}${unit(r.type)}` : ''}{r.params.windowMin ? ` over ${r.params.windowMin}m` : ''}{r.params.service ? ` · ${r.params.service}` : ''}{r.params.route ? ` ${r.params.route}` : ''}</div></div> },
             { key: 'v', label: 'Current', num: true, render: (r) => r.type === 'new_error_group' || r.type === 'secret_leak' ? <span className="text-mute">event</span> : r.last_value != null ? `${num(Math.round(r.last_value * 100) / 100)}${unit(r.type) ? ` ${unit(r.type)}` : ''}` : '—' },
             { key: 'c', label: 'Channels', render: (r) => <div className="flex gap-1">{r.channels.map((c: any, i: number) => <span key={i} className="pill">{c.type}</span>)}{r.create_issue && <span className="pill">issue</span>}</div> },
-            { key: 'ch', label: 'Last change', num: true, render: (r) => <span className="text-mute">{ago(r.last_change)}</span> },
+            { key: 'ch', label: 'Last change', num: true, render: (r) => <span className="text-mute"><Ago ts={r.last_change} /></span> },
             { key: 'a', label: '', render: (r) => (
               <div className="flex justify-end gap-1">
                 <button className="btn btn-ghost h-7 px-2" title="Send test notification" onClick={async () => { const res = await api<any>(`/api/alerts/${r.id}/test`, { method: 'POST' }); alertResult(res.deliveries); }}><Send size={13} /></button>

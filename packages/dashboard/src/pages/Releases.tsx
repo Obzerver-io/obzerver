@@ -4,8 +4,8 @@ import { useNavigate } from 'react-router-dom';
 import { Rocket, Database, Globe, Box } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ms, num, pct, time, ago } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, HoverTip } from '../components/ui';
+import { ms, num, pct, time } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, HoverTip, Ago } from '../components/ui';
 
 const VERDICT: Record<string, { kind: 'crit' | 'warn' | 'good' | 'neutral'; label: string }> = {
   regression: { kind: 'crit', label: 'Regression' },
@@ -37,7 +37,7 @@ export default function Releases() {
               cols={[
                 { key: 'v', label: 'Release', render: (r: any) => <div className={sel && sel.service === r.service && sel.version === r.version ? 'text-brand2' : ''}><div className="mono font-medium">{r.version}</div><div className="text-mute text-[11px]">{r.service}</div></div> },
                 { key: 'verdict', label: 'Verdict', render: (r: any) => <StateTag kind={VERDICT[r.verdict]?.kind || 'neutral'}>{VERDICT[r.verdict]?.label || r.verdict}</StateTag> },
-                { key: 'f', label: 'Deployed', num: true, render: (r: any) => <HoverTip tip={exact(r.first)} className="text-ink2">{ago(r.first)}</HoverTip> },
+                { key: 'f', label: 'Deployed', num: true, render: (r: any) => <Ago ts={r.first} className="text-ink2" /> },
                 { key: 'n', label: 'Requests', num: true, render: (r: any) => num(r.requests) },
               ]} />
           </Card>

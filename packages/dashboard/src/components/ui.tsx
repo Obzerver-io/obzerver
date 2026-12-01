@@ -1,5 +1,6 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, Loader2, AlertTriangle, RefreshCw, ArrowUp, ArrowDown, Inbox, CircleAlert, CircleCheck, CircleDot, ChevronUp, ChevronDown } from 'lucide-react';
+import { ago, exactTime } from '../lib/format';
 
 export function Card({ title, sub, right, children, className = '', pad = true }: { title?: ReactNode; sub?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; pad?: boolean }) {
   return (
@@ -312,17 +313,33 @@ export const METHOD_COLORS: Record<string, string> = { GET: '#5aa2f0', POST: '#3
 /** GraphQL requests are named after their operation type: QUERY GetOrders. */
 export const GRAPHQL_METHODS = ['QUERY', 'MUTATION', 'SUBSCRIPTION'];
 
-export function HoverTip({ tip, children, className = '' }: { tip: ReactNode; children: ReactNode; className?: string }) {
+export function HoverTip({ tip, children, className = '', underline = 'always' }: { tip: ReactNode; children: ReactNode; className?: string; underline?: 'always' | 'hover' }) {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
+  // Keep the tooltip on screen: near an edge it shifts in instead of being centered.
+  useLayoutEffect(() => {
+    const el = tipRef.current;
+    if (!el || !pos) return;
+    const w = el.offsetWidth, pad = 8;
+    const left = Math.min(Math.max(pos.x - w / 2, pad), window.innerWidth - w - pad);
+    el.style.left = `${left}px`;
+    el.style.visibility = 'visible';
+  }, [pos]);
   return (
-    <span className={`cursor-help underline decoration-dotted decoration-[#55556a] underline-offset-4 ${className}`}
+    <span className={`cursor-help decoration-dotted underline-offset-4 ${underline === 'always' ? 'underline decoration-[#55556a]' : 'hover:underline decoration-[#8a8aa0]'} ${className}`}
       onMouseEnter={(e) => { const r = e.currentTarget.getBoundingClientRect(); setPos({ x: r.left + r.width / 2, y: r.top }); }}
       onMouseLeave={() => setPos(null)}>
       {children}
       {pos && (
-        <span role="tooltip" className="mono fixed z-[100] -translate-x-1/2 -translate-y-full rounded-md border border-[#2c2c36] px-2.5 py-1.5 text-[11.5px] text-ink whitespace-nowrap shadow-2xl pointer-events-none"
-          style={{ left: pos.x, top: pos.y - 6, background: 'rgba(17,17,22,.97)' }}>{tip}</span>
+        <span ref={tipRef} role="tooltip" className="mono fixed z-[100] -translate-y-full rounded-md border border-[#2c2c36] px-2.5 py-1.5 text-[11.5px] text-ink whitespace-nowrap shadow-2xl pointer-events-none"
+          style={{ left: pos.x, top: pos.y - 6, background: 'rgba(17,17,22,.97)', visibility: 'hidden' }}>{tip}</span>
       )}
     </span>
   );
+}
+
+/** "5m ago"; on hover, underlined with the full date and time in a tooltip. */
+export function Ago({ ts, className = '', empty = '—' }: { ts: number | null | undefined; className?: string; empty?: ReactNode }) {
+  if (!ts) return <>{empty}</>;
+  return <HoverTip tip={exactTime(ts)} underline="hover" className={className}>{ago(ts)}</HoverTip>;
 }

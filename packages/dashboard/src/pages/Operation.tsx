@@ -3,8 +3,8 @@ import { useNavigate, useParams, Link } from 'react-router-dom';
 import { ChevronLeft, History } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ms, num, pct, ago, time, enc } from '../lib/format';
-import { Card, Spinner, ErrorBox, DataTable, OpName, PageHeader, Stat, Seg, StatusBadge, Empty, ShareBar, StateTag } from '../components/ui';
+import { ms, num, pct, time, enc } from '../lib/format';
+import { Card, Spinner, ErrorBox, DataTable, OpName, PageHeader, Stat, Seg, StatusBadge, Empty, ShareBar, StateTag, Ago } from '../components/ui';
 import { TimeChart, ChartCard, Histogram, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { KIND_STYLE } from '../components/Waterfall';
 import { HistoryNote } from './Overview';
@@ -93,7 +93,7 @@ export default function Operation() {
         <div className="pt-2">
           <DataTable rows={data.executions} onRow={(e: any) => nav(link(`/executions/${e.id}`))} empty={<Empty title="No executions match" />}
             cols={[
-              { key: 'ts', label: 'Time', render: (e: any) => <span className="tabular-nums">{time(e.ts, win.rangeMs > 86400e3)}<span className="text-mute ml-2 text-[11px]">{ago(e.ts)}</span></span> },
+              { key: 'ts', label: 'Time', render: (e: any) => <span className="tabular-nums">{time(e.ts, win.rangeMs > 86400e3)}<span className="text-mute ml-2 text-[11px]"><Ago ts={e.ts} /></span></span> },
               { key: 'st', label: 'Status', render: (e: any) => <StatusBadge status={e.status} /> },
               { key: 'd', label: 'Duration', num: true, render: (e: any) => <span style={{ color: s.p95 && e.duration >= s.p95 ? '#ffb38a' : undefined }}>{ms(e.duration)}</span> },
               ...(isJob ? [{ key: 'qw', label: 'Queue wait', num: true, render: (e: any) => ms(e.queue_wait) }, { key: 'at', label: 'Attempt', num: true, render: (e: any) => e.attempt ?? '—' }] : []),

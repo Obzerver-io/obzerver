@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FolderKanban, Plus, Pencil, Trash2, ArrowRight } from 'lucide-react';
 import { api, useApi } from '../lib/api';
-import { ago } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Modal, Field, CopyButton, StateTag } from '../components/ui';
+
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Modal, Field, CopyButton, StateTag, Ago } from '../components/ui';
 import { projectHref, type ProjectInfo } from '../components/ProjectSwitcher';
 
 export default function Projects() {
@@ -32,7 +32,7 @@ export default function Projects() {
             </div>) },
           { key: 's', label: 'Slug', render: (p: ProjectInfo) => <span className="mono text-ink2">{p.slug}</span> },
           { key: 'a', label: 'Apps', num: true, render: (p: ProjectInfo) => p.apps },
-          { key: 'l', label: 'Last data', render: (p: ProjectInfo) => <span className="text-ink2">{p.lastSeen ? ago(p.lastSeen) : '—'}</span> },
+          { key: 'l', label: 'Last data', render: (p: ProjectInfo) => <span className="text-ink2">{p.lastSeen ? <Ago ts={p.lastSeen} /> : '—'}</span> },
           { key: 'x', label: '', render: (p: ProjectInfo) => (
             <div className="flex justify-end gap-1">
               {p.slug !== current && <button className="btn h-7" onClick={() => nav(projectHref(p.slug, '/', sp))}>Open<ArrowRight size={12} /></button>}

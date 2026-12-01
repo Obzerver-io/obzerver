@@ -3,8 +3,8 @@ import { useSearchParams, Link } from 'react-router-dom';
 import { Target, Plus, Pencil, Trash2, AlertTriangle } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { num, pct, time, ago } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, Empty, StateTag, Modal, Field, KV, Seg, OpName, DataTable } from '../components/ui';
+import { num, pct, time } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, Empty, StateTag, Modal, Field, KV, Seg, OpName, DataTable, Ago } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { EmailField } from './Alerts';
 
@@ -141,7 +141,7 @@ function SloView({ id, onEdit, onDeleted }: { id: number; onEdit: (s: Slo) => vo
           <div className="border-t border-line">
             {data.events.slice(0, 8).map((e) => (
               <div key={e.id} className="flex gap-3 px-3.5 py-2 border-b border-[#1d1d26] last:border-0 text-[12px]">
-                <span className="text-mute w-32 shrink-0">{ago(e.ts)}</span>
+                <span className="text-mute w-32 shrink-0"><Ago ts={e.ts} /></span>
                 {e.state === 'firing' ? <StateTag kind="crit">firing</StateTag> : <StateTag kind="good">{e.state}</StateTag>}
                 <span className="text-ink2 truncate">{e.message}</span>
               </div>

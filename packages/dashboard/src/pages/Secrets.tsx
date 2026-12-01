@@ -3,8 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck, ExternalLink } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { num, ago, time } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, StateTag, OpName, HoverTip } from '../components/ui';
+import { num, time } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, StateTag, OpName, HoverTip, Ago } from '../components/ui';
 
 const exact = (t: number) => new Date(t).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZoneName: 'short' });
 
@@ -47,7 +47,7 @@ export default function Secrets() {
               <div className="grid grid-cols-2 @lg:grid-cols-4 gap-4">
                 <div><div className="text-mute">Where</div><div className="font-medium">{detail.data.service}</div><div className="text-ink2">{detail.data.operation ? <OpName name={detail.data.operation} /> : 'outside a request or job'}</div></div>
                 <div><div className="text-mute">Logger</div><div className="font-medium mono">{detail.data.logger || '—'}</div><div className="text-mute">{detail.data.detectedBy === 'sdk' ? 'Redacted by the SDK, in the process' : 'Redacted by the server, before storage'}</div></div>
-                <div><div className="text-mute">Seen</div><div className="font-medium">{num(detail.data.count)} times</div><div className="text-ink2">first <HoverTip tip={exact(detail.data.firstSeen)}>{ago(detail.data.firstSeen)}</HoverTip>{detail.data.firstVersion ? ` in ${detail.data.firstVersion}` : ''} · last <HoverTip tip={exact(detail.data.lastSeen)}>{ago(detail.data.lastSeen)}</HoverTip></div></div>
+                <div><div className="text-mute">Seen</div><div className="font-medium">{num(detail.data.count)} times</div><div className="text-ink2">first <Ago ts={detail.data.firstSeen} />{detail.data.firstVersion ? ` in ${detail.data.firstVersion}` : ''} · last <Ago ts={detail.data.lastSeen} /></div></div>
                 <div className="flex flex-col items-start gap-1.5">
                   <div className="text-mute">Status</div>
                   <div className="flex gap-1.5">
@@ -97,8 +97,8 @@ export default function Secrets() {
                 { key: 'ex', label: 'Example (redacted)', render: (g: any) => <span className="mono text-[11.5px] text-ink2 truncate inline-block max-w-[380px] align-bottom">{highlight(g.sample || '')}</span> },
                 { key: 'win', label: 'In window', num: true, sort: (g: any) => g.inWindow, render: (g: any) => num(g.inWindow) },
                 { key: 'c', label: 'Total', num: true, sort: (g: any) => g.count, render: (g: any) => num(g.count) },
-                { key: 'first', label: 'First seen', sort: (g: any) => g.firstSeen, render: (g: any) => <span className="text-ink2"><HoverTip tip={exact(g.firstSeen)}>{ago(g.firstSeen)}</HoverTip>{g.firstVersion ? <span className="text-mute"> · {g.firstVersion}</span> : ''}</span> },
-                { key: 'last', label: 'Last seen', sort: (g: any) => g.lastSeen, render: (g: any) => <HoverTip tip={exact(g.lastSeen)} className="text-ink2">{ago(g.lastSeen)}</HoverTip> },
+                { key: 'first', label: 'First seen', sort: (g: any) => g.firstSeen, render: (g: any) => <span className="text-ink2"><Ago ts={g.firstSeen} />{g.firstVersion ? <span className="text-mute"> · {g.firstVersion}</span> : ''}</span> },
+                { key: 'last', label: 'Last seen', sort: (g: any) => g.lastSeen, render: (g: any) => <Ago ts={g.lastSeen} className="text-ink2" /> },
               ]} />
           )}
         </div>

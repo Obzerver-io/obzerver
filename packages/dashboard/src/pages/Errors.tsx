@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Bug } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { num, ago } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Spark, Empty, Seg, StateTag, OpName } from '../components/ui';
+import { num } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Spark, Empty, Seg, StateTag, OpName, Ago } from '../components/ui';
 import { STATUS } from '../components/charts';
 
 export default function Errors() {
@@ -44,8 +44,8 @@ export default function Errors() {
                 { key: 'count', label: 'Events', num: true, sort: (g: any) => g.count, render: (g: any) => num(g.count) },
                 { key: 'users', label: 'Users', num: true, sort: (g: any) => g.users, render: (g: any) => num(g.users) },
                 { key: 'rel', label: 'Introduced', render: (g: any) => <span className="mono text-[11.5px] text-ink2">{g.firstVersion || '—'}</span> },
-                { key: 'first', label: 'First seen', num: true, sort: (g: any) => g.firstSeen, render: (g: any) => <span className="text-mute">{ago(g.firstSeen)}</span> },
-                { key: 'last', label: 'Last seen', num: true, sort: (g: any) => g.lastSeen, render: (g: any) => <span className="text-ink2">{ago(g.lastSeen)}</span> },
+                { key: 'first', label: 'First seen', num: true, sort: (g: any) => g.firstSeen, render: (g: any) => <span className="text-mute"><Ago ts={g.firstSeen} /></span> },
+                { key: 'last', label: 'Last seen', num: true, sort: (g: any) => g.lastSeen, render: (g: any) => <span className="text-ink2"><Ago ts={g.lastSeen} /></span> },
               ]} />
           )}
         </div>

@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { ClipboardList, Plus } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ago, time } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Seg, Modal, Field } from '../components/ui';
+import { time } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Seg, Modal, Field, Ago } from '../components/ui';
 import { TicketBadge, useTrackers, PROVIDER_LABEL, type Provider } from '../lib/trackers';
 
 export const ISSUE_STATUS: Record<string, { kind: 'crit' | 'warn' | 'good' | 'neutral' | 'serious'; label: string }> = {
@@ -43,7 +43,7 @@ export default function Issues() {
               { key: 'tk', label: 'Ticket', render: (i: any) => i.ticket ? <TicketBadge ticket={i.ticket} /> : <span className="text-mute">—</span> },
               { key: 'o', label: 'Owner', render: (i: any) => i.owner || <span className="text-mute">unassigned</span> },
               { key: 'd', label: 'Due', render: (i: any) => i.due ? <span style={{ color: i.due < Date.now() && !['closed', 'resolved'].includes(i.status) ? '#ff8a8a' : undefined }}>{time(i.due, true).split(' ').slice(0, 2).join(' ')}</span> : <span className="text-mute">—</span> },
-              { key: 'u', label: 'Updated', num: true, render: (i: any) => <span className="text-mute">{ago(i.updated)}</span> },
+              { key: 'u', label: 'Updated', num: true, render: (i: any) => <span className="text-mute"><Ago ts={i.updated} /></span> },
             ]} />
         </div>
       </Card>

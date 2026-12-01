@@ -1,8 +1,8 @@
 import { useNavigate } from 'react-router-dom';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useLinkQS } from '../lib/ctx';
-import { ms, num, time, ago } from '../lib/format';
-import { OpName, StatusBadge } from './ui';
+import { ms, num, time } from '../lib/format';
+import { OpName, StatusBadge, Ago } from './ui';
 
 export interface Action { id: number; ts: number; name: string; status: number | null; duration: number; failed: number; error_message: string | null }
 export interface Session { n: number; start: number; end: number; actions: number; failed: number; items?: Action[] }
@@ -73,7 +73,7 @@ export function LastSeen({ ts }: { ts: number | null }) {
       <span className={`w-2 h-2 rounded-full ${live ? 'bg-good shadow-[0_0_0_3px_rgba(12,163,12,0.25)]' : 'bg-mute'}`} />
       <div className="leading-tight">
         <div className="text-[10.5px] uppercase tracking-wider text-mute">Last seen</div>
-        <div className="text-ink text-[14px] font-semibold">{ts ? (live ? 'Active now' : ago(ts)) : 'Never'}</div>
+        <div className="text-ink text-[14px] font-semibold">{ts ? (live ? 'Active now' : <Ago ts={ts} />) : 'Never'}</div>
       </div>
       {ts != null && <div className="text-mute text-[11.5px] tabular-nums pl-3 border-l border-line">{time(ts, true)}</div>}
     </div>

@@ -3,8 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { GitBranch, Search } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ms, time, ago } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, OpName, StatusBadge, Empty, Seg } from '../components/ui';
+import { ms, time } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, OpName, StatusBadge, Empty, Seg, Ago } from '../components/ui';
 
 export default function Traces() {
   const win = useWin();
@@ -28,7 +28,7 @@ export default function Traces() {
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
             <DataTable rows={rows} onRow={(r: any) => nav(link(`/executions/${r.id}`))} empty={<Empty title="No traces match" />}
               cols={[
-                { key: 't', label: 'Time', render: (r: any) => <span className="tabular-nums">{time(r.ts)} <span className="text-mute text-[11px] ml-1">{ago(r.ts)}</span></span> },
+                { key: 't', label: 'Time', render: (r: any) => <span className="tabular-nums">{time(r.ts)} <span className="text-mute text-[11px] ml-1"><Ago ts={r.ts} /></span></span> },
                 { key: 'n', label: 'Operation', render: (r: any) => <OpName name={r.name} /> },
                 { key: 's', label: 'Application', render: (r: any) => <span className="text-ink2">{r.service}</span> },
                 { key: 'p', label: 'Apps', num: true, render: (r: any) => r.parts > 1 ? <span className="pill" style={{ color: '#9cc4ff' }}>{r.parts}</span> : <span className="text-mute">1</span> },
