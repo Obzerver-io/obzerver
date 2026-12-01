@@ -4,13 +4,13 @@ import { instrumentExpress } from './instrument/express';
 import { fastifyPlugin, type FastifyPlugin } from './instrument/fastify';
 import { pinoOptions, type PinoOptions } from './instrument/console';
 import { wrapMethods } from './instrument/classes';
-import type { Counter, Gauge, Summary } from './runtime';
+import type { Counter, Gauge, GaugeOptions, Summary } from './runtime';
 import type { ObzerverOptions } from './options';
 import type { SpanKind } from './protocol';
 
 export type { ObzerverOptions, IgnoreRule, CaptureOptions, HttpOptions, InstrumentationName } from './options';
 export type { JobOptions, JobMeta } from './agent';
-export type { Counter, Gauge, Summary } from './runtime';
+export type { Counter, Gauge, GaugeKind, GaugeOptions, Summary } from './runtime';
 export type { PinoOptions } from './instrument/console';
 export type * from './protocol';
 
@@ -35,6 +35,12 @@ export interface Obzerver {
   setUser(id: string | number | null): void;
   /** The tenant (organization, account, workspace) of the current request or job. */
   setTenant(id: string | number | null): void;
+  /**
+   * Group this request under a name of your own instead of its route ("/rpc/orders.list"); the method stays in front.
+   * Use stable, bounded names, never a raw client value: a process keeps at most 100 different ones, and a request
+   * named past that keeps its route. Outside a request, does nothing.
+   */
+  setOperationId(name: string): void;
   captureError(error: unknown, extra?: { handled?: boolean; operation?: string }): void;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string, attrs?: Record<string, unknown>): void;
   currentTraceId(): string | null;
@@ -44,7 +50,8 @@ export interface Obzerver {
   bullmq<J extends BullJobLike, R>(processor: (job: J, ...rest: any[]) => R, opts?: { name?: string; queue?: string }): (job: J, ...rest: any[]) => R;
   metrics: {
     counter(name: string, labels?: Record<string, string>): Counter;
-    gauge(name: string, labels?: Record<string, string>): Gauge;
+    /** `kind` says how series and instances combine: `additive` (sum), `ratio` (average), `peak` (max). */
+    gauge(name: string, labels?: Record<string, string>, opts?: GaugeOptions): Gauge;
     summary(name: string, labels?: Record<string, string>): Summary;
   };
   /** Explicit Express instrumentation (normally automatic). */
@@ -63,6 +70,9 @@ const getAgent = (): Agent | null => agent;
 
 const noopSpan: SpanHandle = { end() {}, setAttr: () => noopSpan, addTags: () => noopSpan, fail: () => noopSpan };
 const noop = { inc() {}, set() {}, observe() {} };
+
+/** Custom operation names seen by this process (`setOperationId`), at most 100. */
+const operationIds = new Set<string>();
 
 const obzerver: Obzerver = {
   init(options = {}) {
@@ -100,6 +110,13 @@ const obzerver: Obzerver = {
   },
   setUser(id) { const t = ctx.currentTrace(); if (t) t.userId = id == null ? null : String(id); },
   setTenant(id) { const t = ctx.currentTrace(); if (t) t.tenantId = id == null ? null : String(id); },
+  setOperationId(name) {
+    const t = ctx.currentTrace();
+    if (!t || t.kind !== 'http' || typeof name !== 'string' || !name.trim()) return;
+    const n = name.trim().slice(0, 255);
+    if (!operationIds.has(n)) { if (operationIds.size >= 100) return; operationIds.add(n); }
+    t.operationId = n;
+  },
   captureError(err, extra) { agent?.captureError(err, extra); },
   log(level, message, attrs) { agent?.recordLog(level, message, 'app', attrs); },
   currentTraceId() { return agent ? agent.currentTraceId() : null; },
@@ -117,7 +134,7 @@ const obzerver: Obzerver = {
   },
   metrics: {
     counter: (name, labels) => agent?.metrics?.counter(name, labels) ?? noop,
-    gauge: (name, labels) => agent?.metrics?.gauge(name, labels) ?? noop,
+    gauge: (name, labels, opts) => agent?.metrics?.gauge(name, labels, opts) ?? noop,
     summary: (name, labels) => agent?.metrics?.summary(name, labels) ?? noop,
   },
   express(expressModule) { if (agent) instrumentExpress(agent, expressModule); return expressModule; },
@@ -129,5 +146,5 @@ const obzerver: Obzerver = {
 // CommonJS consumers get the API object itself (`require('@obzerver/node').init()`),
 // ESM consumers can use the default export or named functions.
 export default obzerver;
-export const { init, span, startSpan, wrap, instrument, tag, setUser, setTenant, captureError, log, currentTraceId, job, cron, bullmq, metrics, fastify, pino, flush } = obzerver;
+export const { init, span, startSpan, wrap, instrument, tag, setUser, setTenant, setOperationId, captureError, log, currentTraceId, job, cron, bullmq, metrics, fastify, pino, flush } = obzerver;
 export { Agent };

@@ -494,11 +494,11 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     const cart = 60 + rnd() * 40;
     shop.metrics.push({ ts: m, name: 'cart_value_usd', type: 'summary', labels: {}, value: cart, count: 5, sum: cart * 5 });
     const worker = batchFor('shop-worker', '1.2.3', 'worker-1');
-    worker.metrics.push({ ts: m, name: 'queue_depth', type: 'gauge', labels: { queue: 'emails' }, value: Math.round(load * 40 + rnd() * 10), count: 1 });
-    worker.metrics.push({ ts: m, name: 'queue_depth', type: 'gauge', labels: { queue: 'invoices' }, value: Math.round(load * 12 + rnd() * 4), count: 1 });
+    worker.metrics.push({ ts: m, name: 'queue_depth', type: 'gauge', kind: 'additive', labels: { queue: 'emails' }, value: Math.round(load * 40 + rnd() * 10), count: 1 });
+    worker.metrics.push({ ts: m, name: 'queue_depth', type: 'gauge', kind: 'additive', labels: { queue: 'invoices' }, value: Math.round(load * 12 + rnd() * 4), count: 1 });
     // More business numbers for the metrics page; computed from the minute, so the random sequence above is unchanged.
     const wave = Math.sin((m / 60000) / 37), wave2 = Math.cos((m / 60000) / 53);
-    shop.metrics.push({ ts: m, name: 'cache.hit_ratio', type: 'gauge', labels: {}, value: Math.round((0.72 + wave * 0.08 - load * 0.05) * 100) / 100, count: 1 });
+    shop.metrics.push({ ts: m, name: 'cache.hit_ratio', type: 'gauge', kind: 'ratio', labels: {}, value: Math.round((0.72 + wave * 0.08 - load * 0.05) * 100) / 100, count: 1 });
     shop.metrics.push({ ts: m, name: 'payments.declined', type: 'counter', labels: { reason: 'card' }, value: whole('declined', Math.max(0, n * 0.004 * (1 + wave2 * 0.5))), count: 1 });
     worker.metrics.push({ ts: m, name: 'emails.sent', type: 'counter', labels: { template: 'receipt' }, value: whole('emails', n * 0.05 * (0.9 + wave * 0.1)), count: 1 });
     const ms = 180 + load * 140 + wave2 * 30;

@@ -28,7 +28,9 @@ export class Span {
     attrs?: Record<string, unknown>,
   ) {
     this.attrs = attrs ?? {};
-    if (trace) trace.spans.push(this);
+    // Past the cap a span still times and runs its callback, but isn't kept: a loop over a list a client
+    // sent can't make the agent hold unbounded memory. The trace counts what it didn't keep.
+    if (trace) { if (trace.spans.length < Trace.maxSpans) trace.spans.push(this); else trace.unrecorded++; }
   }
 
   setAttr(k: string, v: unknown): this { this.attrs[k] = v; return this; }
@@ -56,7 +58,13 @@ export class Trace {
   readonly parentSpanId: string | null;
   readonly kind: 'http' | 'job';
   name: string;
+  /** Most spans one trace records (`maxSpans`); set from the options at start-up. */
+  static maxSpans = 10000;
   readonly spans: Span[] = [];
+  /** Spans past `maxSpans`, not recorded. */
+  unrecorded = 0;
+  /** A name the application chose for this request (`setOperationId`), in place of its route. */
+  operationId: string | null = null;
   readonly tags: Record<string, unknown> = {};
   readonly errors: ErrorRecord[] = [];
   /** Closers for spans that end when the request ends (Express middleware, handlers). */

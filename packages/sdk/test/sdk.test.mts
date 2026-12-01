@@ -44,6 +44,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     appKey: 'test-key', endpoint: collectorUrl, serviceId: 'test-svc', serviceVersion: '9.9.9',
     flushInterval: 60000, runtimeMetricsInterval: 60000,
     http: { capture: { headers: ['authorization'], body: true, slowerThanMs: 10000 } },
+    skipSpans: [410], maxSpans: 300,
   });
   // Loaded after init on purpose, through the CommonJS loader the SDK hooks.
   const express = require('express') as typeof import('express');
@@ -54,6 +55,11 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   }
   obzerver.instrument(OrdersService);
   const orders = new OrdersService();
+  // Repeated calls: each check runs a rule of its own, and one check throws.
+  class Rule { apply(i: number) { return i % 2; } }
+  class Validator { rule: Rule; constructor(rule: Rule) { this.rule = rule; } check(i: number) { if (i === 7) throw new Error('bad item 7'); return this.rule.apply(i); } }
+  obzerver.instrument(Rule); obzerver.instrument(Validator);
+  const validator = new Validator(new Rule());
 
   // ---- Fastify (callee)
   const fapp = Fastify();
@@ -75,6 +81,10 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     res.json({ o, inv });
   });
   app.options('/orders/:id', function orderPreflight(_req, res) { res.set('access-control-allow-origin', '*').sendStatus(204); });
+  app.get('/bulk', function bulk(_req, res) { for (let i = 0; i < 60; i++) { try { validator.check(i); } catch { /* counted below */ } } res.json({ ok: true }); });
+  app.get('/gone', function gone(_req, res) { orders.find('1').then(() => res.status(410).json({ gone: true })); });
+  app.get('/many', function many(_req, res) { const r = new Rule(); for (let i = 0; i < 400; i++) obzerver.span(`step ${i % 3}`, () => r.apply(i)); res.json({ ok: true }); });
+  app.post('/rpc', function rpc(req, res) { const m = String(req.body?.method || ''); obzerver.setOperationId(['orders.list'].includes(m) ? `/rpc/${m}` : '/rpc/unknown'); res.json({ ok: true }); });
   app.post('/carts/:cartId/items', function addItem(req, res) { res.status(201).json({ ok: true, n: (req.body.items || []).length }); });
   app.get('/missing', (_req, _res, next) => { next(Object.assign(new Error('nope'), { status: 404 })); });
   app.use(function onError(err: Error & { status?: number }, _req: import('express').Request, res: import('express').Response, _next: import('express').NextFunction) {
@@ -89,6 +99,10 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/42`, { headers: { 'x-user': 'u1@acme.io', 'x-org': 'org_acme' } })).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/0`, { headers: { 'x-user': 'u2@acme.io', 'x-org': 'org_acme', authorization: 'Bearer secret-token-123' } })).status, 500);
   assert.equal((await fetch(`http://127.0.0.1:${eport}/missing`)).status, 404);
+  for (const path of ['/bulk', '/gone', '/many']) assert.ok((await fetch(`http://127.0.0.1:${eport}${path}`)).status < 500, path);
+  for (const method of ['orders.list', 'drop table']) await fetch(`http://127.0.0.1:${eport}/rpc`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method }) });
+  obzerver.metrics.gauge('pool.in_use', {}, { kind: 'additive' }).set(3);
+  obzerver.metrics.gauge('plain.gauge').set(1);
   assert.equal((await fetch(`http://127.0.0.1:${eport}/carts/c-9/items?expand=true&token=sk_live_abcdefghijklmnop1234`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: [{ id: 1, qty: 2 }, { id: 2, qty: 1, note: null }], password: 'hunter2', gift: false }) })).status, 201);
   assert.equal((await fetch(`http://127.0.0.1:${fport}/explode`)).status, 500);
   await fetch(`http://127.0.0.1:${pport}/items/12345/detail`);
@@ -179,6 +193,45 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(byName('GET /missing')[0].request, undefined, 'nothing to record');
   });
 
+  await t.test('span volume: repeats collapse (errors and the slowest stay), children follow, caps say what they left out', () => {
+    const spans = byName('GET /bulk')[0].spans!;
+    const checks = spans.filter((s) => s.name === 'Validator.check');
+    const node = checks.find((s) => (s.count ?? 1) > 1)!;
+    assert.ok(node, 'a collapsed node');
+    const single = checks.filter((s) => (s.count ?? 1) === 1);
+    // The 3 slowest and the one that threw stay (3 or 4: the one that threw can be among the slowest).
+    assert.ok(single.length === 3 || single.length === 4, `kept ${single.length}`);
+    assert.equal(node.count! + single.length, 60, 'the node stands for the rest');
+    assert.ok(checks.some((s) => s.error === 'bad item 7'), 'the error is its own span');
+    const rules = spans.filter((s) => s.name === 'Rule.apply');
+    const under = rules.filter((s) => s.parentId === node.id);
+    assert.ok(under.some((s) => (s.count ?? 1) > 1), "the collapsed calls' children move onto the node and collapse in turn");
+    assert.equal(rules.reduce((n, s) => n + (s.count ?? 1), 0), 59, 'every rule call is still counted (60 checks, one threw first)');
+    const many = byName('GET /many')[0];
+    const root = many.spans!.find((s) => !s.parentId)!;
+    assert.ok(Number(root.attrs?.unrecordedSpans) > 0, 'past maxSpans the trace says how many it did not record');
+    assert.ok(many.spans!.length <= 300);
+  });
+
+  await t.test('skipSpans: the request is reported without its spans', () => {
+    const g = byName('GET /gone')[0];
+    assert.equal(g.status, 410);
+    assert.equal(g.spans, undefined);
+    assert.equal(g.spansSkipped, true);
+  });
+
+  await t.test('setOperationId names the request; method stays in front', () => {
+    assert.equal(byName('POST /rpc/orders.list').length, 1);
+    assert.equal(byName('POST /rpc/unknown').length, 1, 'a value outside the list maps to one bounded name');
+    assert.equal(byName('POST /rpc/orders.list')[0].route, '/rpc/orders.list');
+  });
+
+  await t.test('gauge kind goes on the wire; none when not set', () => {
+    const k = received.metrics.find((m) => m.name === 'pool.in_use')!;
+    assert.equal(k.kind, 'additive');
+    assert.equal(received.metrics.find((m) => m.name === 'plain.gauge')!.kind, undefined);
+  });
+
   await t.test('fastify thrown error captured', () => {
     assert.equal(byName('GET /explode')[0].status, 500);
     assert.ok(received.errors.some((e) => e.message === 'fastify kaboom' && !e.handled));
@@ -207,7 +260,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(b.key, 'test-key');
     assert.equal(b.body.service.id, 'test-svc');
     assert.equal(b.body.service.version, '9.9.9');
-    assert.equal(b.body.sdk!.version, '0.18.5');
+    assert.equal(b.body.sdk!.version, '0.19.0');
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('express@5')));
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('fastify@5')));
   });

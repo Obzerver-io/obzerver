@@ -11,18 +11,26 @@ import { TimeChart, ChartCard, SERIES } from '../components/charts';
 export const METRIC_COLORS: Record<string, string> = { counter: '#9b8cff', gauge: '#2fc191', summary: '#f0a93a' };
 const colorOf = (type: string) => METRIC_COLORS[type] || '#82829a';
 
-export function MetricType({ type, small }: { type: string; small?: boolean }) {
+/** How a gauge combines across series and instances, as its badge and chart say it. */
+export const KIND_WORDS: Record<string, { badge: string; how: string }> = {
+  additive: { badge: 'sum', how: 'summed across instances' },
+  ratio: { badge: 'ratio', how: 'averaged across instances' },
+  peak: { badge: 'peak', how: 'the highest instance' },
+};
+
+export function MetricType({ type, kind, small }: { type: string; kind?: string | null; small?: boolean }) {
   const c = colorOf(type);
+  const k = type === 'gauge' && kind ? KIND_WORDS[kind] : null;
   return (
     <span className={`mono uppercase tracking-wider font-semibold rounded-full border whitespace-nowrap ${small ? 'text-[9.5px] px-1.5 py-[1px]' : 'text-[10.5px] px-2 py-[2px]'}`}
-      style={{ color: c, borderColor: `${c}66`, background: `${c}1a` }}>{type}</span>
+      style={{ color: c, borderColor: `${c}66`, background: `${c}1a` }} title={k ? `Gauge, ${k.how}` : undefined}>{type}{k && <span className="opacity-70"> · {k.badge}</span>}</span>
   );
 }
 
 const compact = (v: number | null | undefined) => (v == null ? '—' : new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(v));
 
 interface MetricCardData {
-  name: string; type: string; services: string[]; series: number; value: number | null; last: number | null;
+  name: string; type: string; kind?: string | null; services: string[]; series: number; value: number | null; last: number | null;
   lifetime?: number; observations?: number; spark: Array<{ t: number; value: number | null }>;
 }
 
@@ -67,7 +75,7 @@ function KpiCard({ m, onOpen }: { m: MetricCardData; onOpen: () => void }) {
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpen(); } }}>
       <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-line">
         <span className="text-[14px] text-ink font-semibold truncate" title={m.name}>{m.name}</span>
-        <MetricType type={m.type} />
+        <MetricType type={m.type} kind={m.kind} />
       </div>
       <div className="px-4 pt-3.5 flex flex-col gap-1.5">
         <div className="font-semibold tracking-tight text-ink tabular-nums leading-none" style={{ fontFamily: 'var(--font-mono)', fontSize: 30 }}>{num(m.value)}</div>
@@ -158,18 +166,19 @@ function MetricList({ rows, names, selected, onSelect }: { rows: any[]; names: s
       <Card pad={false} title="Metrics">
         <div className="py-1.5 max-h-[70vh] overflow-auto">
           {names.map((n) => {
-            const t = rows.find((m) => m.name === n)!.type;
+            const row = rows.find((m) => m.name === n)!;
+            const t = row.type;
             return (
               <button key={n} ref={(el) => { if (el) itemRefs.current.set(n, el); else itemRefs.current.delete(n); }} onClick={() => onSelect(n)}
                 className={`w-full text-left px-3.5 py-2 flex items-center justify-between gap-2 border-l-2 ${n === current ? 'bg-[#1d1d27] border-l-brand' : 'border-l-transparent hover:bg-[#16161e]'}`}>
-                <span className="mono text-[12px] truncate">{n}</span><MetricType type={t} small />
+                <span className="mono text-[12px] truncate">{n}</span><MetricType type={t} kind={row.kind} small />
               </button>
             );
           })}
         </div>
       </Card>
       <div className="flex flex-col gap-3 min-w-0">
-        <ChartCard title={<span className="inline-flex items-center gap-2"><span className="mono">{current}</span>{meta[0] && <MetricType type={meta[0].type} small />}</span>} sub={meta[0]?.type === 'counter' ? 'sum per bucket' : meta[0]?.type === 'gauge' ? 'last value per bucket' : 'average per bucket'} series={series}>
+        <ChartCard title={<span className="inline-flex items-center gap-2"><span className="mono">{current}</span>{meta[0] && <MetricType type={meta[0].type} kind={meta[0].kind} small />}</span>} sub={meta[0]?.type === 'counter' ? 'sum per bucket' : meta[0]?.type === 'gauge' ? `last value per bucket, ${KIND_WORDS[meta[0].kind || 'additive'].how}` : 'average per bucket'} series={series}>
           {s.data ? <TimeChart data={data} series={series} height={260} fmt={(v) => num(v)} /> : <Spinner />}
         </ChartCard>
         <Card title="Series" pad={false}>

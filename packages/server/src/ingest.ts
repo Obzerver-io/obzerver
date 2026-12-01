@@ -51,7 +51,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
     runtime: db.prepare(`INSERT INTO runtime(ts, service, instance, cpu, rss, heap_used, heap_total, external, el_p50, el_p99, el_max, elu,
       gc_count, gc_ms, handles, inflight, cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit, env)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    metric: db.prepare('INSERT INTO metrics(ts, service, name, type, labels, value, count, sum, min, max, env) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+    metric: db.prepare('INSERT INTO metrics(ts, service, name, type, labels, value, count, sum, min, max, env, kind, instance) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     version: db.prepare(`INSERT INTO trace_versions(service, version, first, last, http_n, http_first, http_last, sampled_n) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(service, version) DO UPDATE SET first = MIN(first, excluded.first), last = MAX(last, excluded.last), http_n = http_n + excluded.http_n,
         http_first = MIN(COALESCE(http_first, excluded.http_first), COALESCE(excluded.http_first, http_first)),
@@ -116,7 +116,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         if (ts > v.last) v.last = ts;
         if (t.kind !== 'job') { v.http++; if (ts < v.httpFirst) v.httpFirst = ts; if (ts > v.httpLast) v.httpLast = ts; }
         if (t.spans) v.sampled++;
-        const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql) };
+        const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spansSkipped: t.spansSkipped ? true : undefined, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql) };
         const { lastId: row } = st.trace.run(
           str(t.traceId, 64), str(t.spanId, 32), str(t.parentSpanId, 32), service, version, instance,
           t.kind === 'job' ? 'job' : 'http', str(t.name, 300) || 'unknown', str(t.method, 12), str(t.route, 300), str(t.path, 500),
@@ -217,7 +217,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
 
       for (const m of list(payload.metrics)) {
         if (!m || !m.name) continue;
-        st.metric.run(num(m.ts) || now, service, str(m.name, 200), str(m.type, 20), json(m.labels || {}), num(m.value), num(m.count), num(m.sum), num(m.min), num(m.max), env);
+        st.metric.run(num(m.ts) || now, service, str(m.name, 200), str(m.type, 20), json(m.labels || {}), num(m.value), num(m.count), num(m.sum), num(m.min), num(m.max), env,
+          m.type === 'gauge' && ['additive', 'ratio', 'peak'].includes(m.kind as string) ? m.kind : null, instance);
         counts.metrics++;
       }
     });

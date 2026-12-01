@@ -92,6 +92,7 @@ export class RuntimeSampler {
 
 interface Series {
   type: MetricType;
+  kind?: GaugeKind;
   name: string;
   labels: Record<string, string>;
   value: number;
@@ -104,6 +105,15 @@ interface Series {
 
 export interface Counter { inc(value?: number): void }
 export interface Gauge { set(value: number): void }
+
+/**
+ * How a gauge combines when several series or instances report it at once:
+ * `additive` adds them up (pool sizes, queue lengths), `ratio` averages them (hit ratios, utilisation),
+ * `peak` takes the highest (high-water marks). Without one, the dashboard sums.
+ */
+export type GaugeKind = 'additive' | 'ratio' | 'peak';
+export interface GaugeOptions { kind?: GaugeKind }
+const GAUGE_KINDS = new Set<GaugeKind>(['additive', 'ratio', 'peak']);
 export interface Summary { observe(value: number): void }
 
 /** Counters, gauges and summaries, aggregated in-process and flushed as deltas. */
@@ -131,8 +141,9 @@ export class Metrics {
     return { inc: (v = 1) => { const s = this.get('counter', name, labels); if (s) { s.value += v; s.count++; s.dirty = true; } } };
   }
 
-  gauge(name: string, labels?: Record<string, string>): Gauge {
-    return { set: (v) => { const s = this.get('gauge', name, labels); if (s) { s.value = v; s.dirty = true; } } };
+  gauge(name: string, labels?: Record<string, string>, opts?: GaugeOptions): Gauge {
+    const kind = opts?.kind && GAUGE_KINDS.has(opts.kind) ? opts.kind : undefined;
+    return { set: (v) => { const s = this.get('gauge', name, labels); if (s) { s.value = v; s.dirty = true; if (kind) s.kind = kind; } } };
   }
 
   summary(name: string, labels?: Record<string, string>): Summary {
@@ -150,7 +161,7 @@ export class Metrics {
     for (const s of this.series.values()) {
       if (!s.dirty && s.type !== 'gauge') continue;
       this.agent.transport?.push('metrics', {
-        ts, name: s.name, type: s.type, labels: s.labels,
+        ts, name: s.name, type: s.type, labels: s.labels, ...(s.kind ? { kind: s.kind } : {}),
         value: s.type === 'summary' ? (s.count ? s.sum / s.count : 0) : s.value,
         count: s.count, sum: s.sum,
         min: Number.isFinite(s.min) ? s.min : null,

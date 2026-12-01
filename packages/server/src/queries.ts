@@ -44,7 +44,7 @@ export interface ExecutionRecord {
   id: number; traceId: string; spanId: string; parentSpanId: string | null; service: string; version: string | null; instance: string | null;
   kind: string; name: string; method: string | null; route: string | null; path: string | null; status: number | null; duration: number; ts: number;
   userId: string | null; failed: boolean; errorClass: string | null; fingerprint: string | null; errorMessage: string | null; queue: string | null;
-  queueWait: number | null; attempt: number | null; sampled: boolean; tags: Record<string, unknown> | null; capture: Record<string, any> | null; request: Record<string, any> | null; spans: ExecSpan[];
+  queueWait: number | null; attempt: number | null; sampled: boolean; tags: Record<string, unknown> | null; capture: Record<string, any> | null; request: Record<string, any> | null; spansSkipped: boolean; spans: ExecSpan[];
   /** Set for GraphQL requests: the operation, its query text and the errors in its result. */
   graphql: { type: string; operation: string | null; fields: string[]; document?: string; errors: number; clientErrors: number; batch?: number } | null;
 }
@@ -665,13 +665,13 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
 // ------------------------------------------------------------------ executions & traces
 
 function rowToExecution(r: Row): ExecutionRecord {
-  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; request?: Record<string, any>; spans?: ExecSpan[]; graphql?: ExecutionRecord['graphql'] }>(r.data, {});
+  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; request?: Record<string, any>; spansSkipped?: boolean; spans?: ExecSpan[]; graphql?: ExecutionRecord['graphql'] }>(r.data, {});
   return {
     id: r.id, traceId: r.trace_id, spanId: r.span_id, parentSpanId: r.parent_span_id, service: r.service, version: r.version,
     instance: r.instance, kind: r.kind, name: r.name, method: r.method, route: r.route, path: r.path, status: r.status,
     duration: r.duration, ts: r.ts, userId: r.user_id, failed: !!r.failed, errorClass: r.error_class, fingerprint: r.fingerprint,
     errorMessage: r.error_message, queue: r.queue, queueWait: r.queue_wait, attempt: r.attempt, sampled: !!r.sampled,
-    tags: data.tags || null, capture: data.capture || null, request: data.request || null, spans: data.spans || [], graphql: data.graphql || null,
+    tags: data.tags || null, capture: data.capture || null, request: data.request || null, spansSkipped: !!data.spansSkipped, spans: data.spans || [], graphql: data.graphql || null,
   };
 }
 
@@ -1180,10 +1180,26 @@ export function runtimeSpike(db: Db, { service, instance, ts, windowMs = 60000 }
   }).map((x) => ({ ...x, score: (x.latencyX || 1) * Math.sqrt(x.volumeX || 1) })).sort((a, b) => b.score - a.score).slice(0, 12);
 }
 
+/** How a gauge's series and instances combine: the newest kind reported, else `additive` (a sum). */
+export type GaugeKind = 'additive' | 'ratio' | 'peak';
+export function combineGauge(vals: number[], kind: GaugeKind | null | undefined): number | null {
+  if (!vals.length) return null;
+  if (kind === 'ratio') return sum(vals) / vals.length;
+  if (kind === 'peak') return maxOf(vals);
+  return sum(vals);
+}
+
+/** The newest kind reported for each gauge, by name. */
+function gaugeKinds(db: Db): Map<string, GaugeKind> {
+  return new Map(db.all<{ name: string; kind: GaugeKind }>(
+    "SELECT name, kind FROM metrics m WHERE type = 'gauge' AND kind IS NOT NULL AND ts = (SELECT MAX(ts) FROM metrics WHERE name = m.name AND kind IS NOT NULL) GROUP BY name").map((r) => [r.name, r.kind]));
+}
+
 export function metricsList(db: Db, w: Window) {
   const s = scope(w);
+  const kinds = gaugeKinds(db);
   return db.all(`SELECT name, type, labels, service, COUNT(*) points, SUM(count) count, AVG(value) avg, MAX(ts) last FROM metrics WHERE ${s.sql} GROUP BY name, labels, service ORDER BY name`, ...s.args)
-    .map((r) => ({ ...r, labels: parse<Record<string, string>>(r.labels, {}), avg: round(r.avg) }));
+    .map((r) => ({ ...r, labels: parse<Record<string, string>>(r.labels, {}), avg: round(r.avg), kind: r.type === 'gauge' ? kinds.get(r.name) ?? null : null }));
 }
 
 /**
@@ -1193,12 +1209,16 @@ export function metricsList(db: Db, w: Window) {
 export function metricCards(db: Db, w: Window) {
   const s = scope(w);
   const base = scopeBase(w);
-  const rows = db.all<{ ts: number; name: string; type: string; service: string | null; labels: string | null; value: number | null; count: number | null; sum: number | null }>(
-    `SELECT ts, name, type, service, labels, value, count, sum FROM metrics WHERE ${s.sql} ORDER BY ts`, ...s.args);
+  const rows = db.all<{ ts: number; name: string; type: string; service: string | null; instance: string | null; labels: string | null; value: number | null; count: number | null; sum: number | null }>(
+    `SELECT ts, name, type, service, instance, labels, value, count, sum FROM metrics WHERE ${s.sql} ORDER BY ts`, ...s.args);
   const b = buckets(w, 24);
+  const kinds = gaugeKinds(db);
+  // A gauge's series: one per application, instance and label set.
+  const seriesKey = (r: { service: string | null; instance: string | null; labels: string | null }) => `${r.service}\u0000${r.instance}\u0000${r.labels || '{}'}`;
   return [...group(rows, (r) => r.name).entries()].map(([name, list]) => {
     const type = list[list.length - 1].type;
     const services = [...new Set(list.map((r) => r.service).filter((x): x is string => !!x))].sort(cmp);
+    const kind = type === 'gauge' ? kinds.get(name) ?? null : null;
     const series = new Set(list.map((r) => `${r.service}\u0000${r.labels || '{}'}`)).size;
     // Per bucket: counter sums, summary averages, gauge the last reading of each series, summed (one series: its value).
     const acc = Array.from({ length: b.n }, () => ({ v: 0, c: 0, n: 0, last: new Map<string, number>() }));
@@ -1207,11 +1227,11 @@ export function metricCards(db: Db, w: Window) {
       const x = acc[i];
       if (type === 'counter') { x.v += r.value || 0; x.n++; }
       else if (type === 'summary') { x.v += r.sum || 0; x.c += r.count || 0; x.n++; }
-      else if (r.value != null) { x.last.set(`${r.service}\u0000${r.labels || '{}'}`, r.value); x.n++; }
+      else if (r.value != null) { x.last.set(seriesKey(r), r.value); x.n++; }
     }
     const spark = acc.map((x, i) => ({
       t: b.start + i * b.size,
-      value: !x.n ? (type === 'counter' ? 0 : null) : type === 'counter' ? round(x.v) : type === 'summary' ? (x.c ? round(x.v / x.c) : null) : round(sum([...x.last.values()])),
+      value: !x.n ? (type === 'counter' ? 0 : null) : type === 'counter' ? round(x.v) : type === 'summary' ? (x.c ? round(x.v / x.c) : null) : round(combineGauge([...x.last.values()], kind)),
     }));
     if (type === 'counter') {
       const total = sum(list.map((r) => r.value || 0));
@@ -1222,21 +1242,28 @@ export function metricCards(db: Db, w: Window) {
       const total = sum(list.map((r) => r.sum || 0)), n = sum(list.map((r) => r.count || 0));
       return { name, type, services, series, value: n ? round(total / n) : null, observations: n, last: list[list.length - 1].ts, spark };
     }
-    // Gauge: the newest reading of each series, summed when there are several (pool sizes per instance add up).
+    // Gauge: the newest reading of each series (application, instance, labels), combined by its kind.
     const latest = new Map<string, { ts: number; v: number }>();
-    for (const r of list) if (r.value != null) latest.set(`${r.service}\u0000${r.labels || '{}'}`, { ts: r.ts, v: r.value });
+    for (const r of list) if (r.value != null) latest.set(seriesKey(r), { ts: r.ts, v: r.value });
     const vals = [...latest.values()];
-    return { name, type, services, series, value: vals.length ? round(sum(vals.map((x) => x.v))) : null, last: vals.length ? Math.max(...vals.map((x) => x.ts)) : null, spark };
+    return { name, type, kind, services, series, value: round(combineGauge(vals.map((x) => x.v), kind)), last: vals.length ? Math.max(...vals.map((x) => x.ts)) : null, spark };
   }).sort((a, b2) => cmp(a.name, b2.name));
 }
 
 export function metricSeries(db: Db, w: Window, name: string) {
   const s = scope(w);
-  const rows = db.all<{ ts: number; type: string; labels: string | null; value: number | null; count: number | null; sum: number | null }>(
-    `SELECT ts, type, labels, value, count, sum FROM metrics WHERE name = ? AND ${s.sql} ORDER BY ts`, name, ...s.args);
+  const rows = db.all<{ ts: number; type: string; service: string | null; instance: string | null; labels: string | null; value: number | null; count: number | null; sum: number | null }>(
+    `SELECT ts, type, service, instance, labels, value, count, sum FROM metrics WHERE name = ? AND ${s.sql} ORDER BY ts`, name, ...s.args);
   const size = bucketFor(w.from, w.to);
+  const kind = gaugeKinds(db).get(name) ?? null;
+  // A gauge's bucket: each application and instance's last reading in it, combined by the gauge's kind.
+  const gaugeValue = (g: typeof rows) => {
+    const last = new Map<string, number>();
+    for (const r of g) if (r.value != null) last.set(`${r.service}\u0000${r.instance}`, r.value);
+    return combineGauge([...last.values()], kind);
+  };
   return {
-    name, bucketMs: size,
+    name, bucketMs: size, kind,
     series: [...group(rows, (r) => r.labels || '{}').entries()].map(([lk, list]) => {
       const type = list[0].type;
       return {
@@ -1244,7 +1271,7 @@ export function metricSeries(db: Db, w: Window, name: string) {
         points: [...group(list, (r) => Math.floor(r.ts / size) * size).entries()].sort((a, b) => a[0] - b[0]).map(([t, g]) => {
           const total = sum(g.map((r) => (type === 'summary' ? r.sum || 0 : r.value || 0)));
           const cnt = sum(g.map((r) => r.count || 0));
-          return { t, value: round(type === 'counter' ? total : type === 'gauge' ? g[g.length - 1].value : cnt ? total / cnt : null) };
+          return { t, value: round(type === 'counter' ? total : type === 'gauge' ? gaugeValue(g) : cnt ? total / cnt : null) };
         }),
       };
     }),

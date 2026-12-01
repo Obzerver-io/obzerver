@@ -85,6 +85,18 @@ To explore without an app, load 24 hours of realistic demo data:
 npm run seed           # or: npm start -- --seed
 ```
 
+### Connect an app in one command
+
+In your app's folder:
+
+```bash
+npx @obzerver/node init --key obz_live_…          # --url https://obzerver.example.com if it isn't on localhost:4319
+```
+
+It installs `@obzerver/node` with your package manager (npm, pnpm, yarn or bun, from the lockfile), adds `import '@obzerver/node/register'` as the first line of your entry file (found from `main`, the `start`/`dev` script or the usual names; `dist/server.js` maps back to `src/server.ts`; `require()` for CommonJS), writes `OBZERVER_ENDPOINT`, `OBZERVER_SERVICE` and `OBZERVER_KEY` to `.env` (never overwriting a value already there) and makes sure `.env` is git-ignored. Run it again and nothing changes. `--dry-run` shows the plan, `--entry` picks the file, `--service` names the app, `--no-install` skips the install.
+
+`@obzerver/node/register` reads the `OBZERVER_*` settings from `.env` in the working directory for any the environment doesn't set, so the app needs no dotenv ordering. It reads only `OBZERVER_*` lines.
+
 ### Connect an Express app (TypeScript)
 
 ```ts
@@ -122,7 +134,7 @@ const app = Fastify({ logger: { ...pino() } }); // optional: forward Fastify's l
 ### Zero code
 
 ```bash
-OBZERVER_KEY=… OBZERVER_ENDPOINT=… OBZERVER_SERVICE=api node --import @obzerver/node/register server.ts
+OBZERVER_KEY=… OBZERVER_ENDPOINT=… OBZERVER_SERVICE=api node --import @obzerver/node/register server.ts   # or put them in .env
 node -r @obzerver/node/register dist/server.js      # compiled / CommonJS apps
 ```
 
@@ -189,12 +201,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.18.5`), the minor line (`0.18`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.19.0`), the minor line (`0.19`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.18
+  ghcr.io/kfiross/obzerver:0.19
 ```
 
 Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
@@ -207,7 +219,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.18.5`.
+- **Pinning a version:** `OBZERVER_VERSION=0.19.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -248,7 +260,9 @@ What the image does:
 | `flushInterval` | `5000` | ms between batches (gzip) |
 | `runtimeMetricsInterval` | `15000` | ms between runtime samples |
 | `forwardLogs` | `true` | Forward console output |
-| `spanCollapse` | `{ threshold: 20, keepSlowest: 3 }` | `false` keeps every span |
+| `spanCollapse` | `{ threshold: 20, keepSlowest: 3 }` | Siblings with the same name repeated more than `threshold` times (an N+1 loop, a bulk insert) become one span with a count and the total time, keeping the slowest `keepSlowest` and every failed one. Their children collapse too. `false` keeps every span |
+| `maxSpans` | `10000` | Spans recorded per request or job (minimum 100). Past it, spans are counted, not kept, and the request's page says how many were left out. At most 2000 are sent after collapsing |
+| `skipSpans` | none | HTTP requests whose spans aren't sent: a list of status codes (`[404, 410]`) or `({ method, route, status, durationMs }) => boolean`. The request is still counted, timed and failed as usual; its page says the spans were left out |
 | `sourceContext` | `{ linesOfContext: 5, maxFrames: 5 }` | Source lines on in-app frames |
 | `redaction` | on | Built-in key and pattern redaction (passwords in `key=value`, `key: value` and JSON form, connection-string passwords, auth headers, cookies, bearer/JWT, AWS, GitHub, Stripe, Slack and Google keys, PEM private keys, card numbers with a Luhn check) plus your own `keys` and `patterns`. Secrets found in logs and error messages are also reported (rule and place, never the value): see *Secrets in logs* |
 | `http.ignore` | `['/favicon.ico']` | Strings, regexes, `{ method, path }` or predicates |
@@ -261,7 +275,11 @@ What the image does:
 | `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `graphql`, `console` |
 | `enabled` | `true` | `false` makes the SDK a no-op |
 
-API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `setTenant(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
+API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `setTenant(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)` (a gauge takes `{ kind }`, below), `setOperationId(name)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
+
+**Gauge kinds** say how values from several instances add up, on a metric card, in a chart and in an alert: `metrics.gauge('queue.depth', {}, { kind: 'additive' })` sums them (queue depth, open connections), `'ratio'` averages them (hit ratio, utilisation), `'peak'` takes the highest (memory, lag). A gauge without a kind is averaged across instances, as before. The kind shows on the metric's badge (GAUGE · SUM).
+
+**`setOperationId(name)`** names the current HTTP request in Requests instead of its route, e.g. a JSON-RPC or `/api/:action` endpoint where the route says little: `setOperationId(body.method)`. The method stays (`POST invoice.create`). Names are trimmed to 255 characters, and at most 100 distinct names per process are used, so a name with an id in it can't flood the list; after that the route is kept.
 
 How it works: the SDK gives every incoming request on any `http`/`https` server its own `AsyncLocalStorage` context, so plain `http.createServer` apps are traced too. Express is instrumented through its public `Router`/`Route` prototypes, preserving handler arity so error handlers still work. Fastify is instrumented via `onRoute`/`onRequest`/`onError` hooks. Database drivers and job libraries (BullMQ `Worker`, `node-cron`, `cron`'s `CronJob`) are patched at the prototype level; ESM `import`s of them are routed to the patched copy with `module.registerHooks`, so `import { Worker } from 'bullmq'` is covered too. Telemetry the SDK can't send because of a crash is spooled to disk and sent on next start.
 
@@ -566,7 +584,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.18.5`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.19.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

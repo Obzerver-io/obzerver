@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.19.0
+
+Less noise from busy requests, gauges that add up correctly across instances, and one command to connect an app.
+
+### Added
+- **`npx @obzerver/node init`** connects an app: it installs `@obzerver/node` with your package manager (from the lockfile), adds `import '@obzerver/node/register'` as the first line of the entry file (`require()` for CommonJS, after a shebang and `'use strict'`), writes `OBZERVER_ENDPOINT`, `OBZERVER_SERVICE` and `OBZERVER_KEY` to `.env` without overwriting values that are there, and git-ignores `.env`. It finds the entry file from `--entry`, `main` (mapping `dist/x.js` back to `src/x.ts`), the `start`/`dev` script, or the usual names. Running it again changes nothing; `--dry-run` shows the plan. The command is also installed as `obzerver-node`.
+- **`@obzerver/node/register` reads `OBZERVER_*` from `.env`** in the working directory when the environment doesn't set them. Only `OBZERVER_*` lines are read; the environment always wins.
+- **Gauge kinds:** `metrics.gauge(name, labels, { kind: 'additive' | 'ratio' | 'peak' })` says how values from several instances combine: summed, averaged or the highest. Metric cards, charts and `custom_metric` alerts use it, and the badge shows it (GAUGE · SUM, GAUGE · RATIO, GAUGE · PEAK). The server now tells instances apart, so two instances of a service no longer overwrite each other's gauge in a bucket. A gauge without a kind is averaged, as before.
+- **`maxSpans`** (default 10,000 per request or job): spans past it are counted, not kept. At most 2,000 spans are sent after collapsing. A request's page says how many spans were left out.
+- **`skipSpans`:** a list of status codes or a function `({ method, route, status, durationMs }) => boolean`; matching HTTP requests are counted, timed and alerted on as usual but send no spans. The page says so ("left out (skipSpans)").
+- **`setOperationId(name)`** names an HTTP request by its operation instead of its route (JSON-RPC, `/api/:action`). The method stays; names are cut to 255 characters and at most 100 distinct ones are used per process.
+
+### Changed
+- **Span collapsing goes deeper:** the children of collapsed spans are collapsed too (an N+1 loop inside a loop becomes two spans, not hundreds). Failed spans are always kept.
+
 ## v0.18.5
 
 ### Changed

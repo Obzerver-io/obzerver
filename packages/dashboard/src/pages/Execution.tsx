@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
-import { ms, time, enc, bytes } from '../lib/format';
+import { ms, time, enc, bytes, num } from '../lib/format';
 import { Card, Spinner, ErrorBox, OpName, StatusBadge, CopyButton, KV, StateTag, Empty } from '../components/ui';
 import { Waterfall } from '../components/Waterfall';
 import { StackTrace } from '../components/StackTrace';
@@ -109,7 +109,7 @@ export default function Execution() {
             <Card title="Request details" sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
               <RequestData e={e} rows={[
                 ['Services in trace', data.waterfall.services.join(', ')],
-                ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+                ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
                 ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
               ]} />
             </Card>
@@ -119,7 +119,7 @@ export default function Execution() {
                 ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : e.graphql ? `GraphQL ${e.graphql.type} over HTTP` : 'HTTP'],
                 ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
                 ['Services in trace', data.waterfall.services.join(', ')],
-                ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+                ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
                 ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
               ]} />
             </Card>
@@ -157,7 +157,7 @@ export default function Execution() {
           <Card title="Request details" sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
             <RequestData e={e} rows={[
               ['Services in trace', data.waterfall.services.join(', ')],
-              ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+              ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
               ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
             ]} />
           </Card>
@@ -167,7 +167,7 @@ export default function Execution() {
               ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : e.graphql ? `GraphQL ${e.graphql.type} over HTTP` : 'HTTP'],
               ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
               ['Services in trace', data.waterfall.services.join(', ')],
-              ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+              ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
               ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
             ]} />
           </Card>
@@ -201,9 +201,20 @@ export default function Execution() {
         </Card>
       )}
 
+      {(() => {
+        // Spans past the cap: not recorded (maxSpans) or recorded but not sent (more than 2,000).
+        const sum = (k: string) => data.waterfall.spans.reduce((n: number, sp: any) => n + (Number(sp.attrs?.[k]) || 0), 0);
+        const unrecorded = sum('unrecordedSpans'), dropped = sum('droppedSpans');
+        const omitted = unrecorded + dropped;
+        const both = unrecorded > 0 && dropped > 0;
+        const why = [unrecorded ? <>{both ? `${num(unrecorded)} ` : ''}past the app's <span className="mono">maxSpans</span> limit</> : null, dropped ? <>{both ? `${num(dropped)} ` : ''}past the 2,000 a request sends</> : null].filter(Boolean);
+        return omitted > 0 ? <div className="text-[12px] text-[#ffc85a] -mb-2">{num(omitted)} more {omitted === 1 ? 'span' : 'spans'} in this request weren't kept: {why.map((w, i) => <span key={i}>{i ? ', ' : ''}{w}</span>)}.</div> : null;
+      })()}
       <Card title="Waterfall" sub={data.waterfall.services.length > 1 ? `distributed across ${data.waterfall.services.length} services` : undefined} pad>
         {e.sampled || data.waterfall.services.length > 1 ? <Waterfall spans={data.waterfall.spans} logs={logs} /> : (
-          <Empty title="Span detail not kept" icon={<Gauge size={20} />}>This execution was not sampled. Failed, slow and sampled executions keep their full waterfall (tracesSampleRate).</Empty>
+          e.spansSkipped
+            ? <Empty title="Spans left out" icon={<Gauge size={20} />}>This request matched the app's <span className="mono">skipSpans</span> setting, so its spans weren't sent. It is still counted and timed, and counts toward failures and alerts.</Empty>
+            : <Empty title="Span detail not kept" icon={<Gauge size={20} />}>This execution was not sampled. Failed, slow and sampled executions keep their full waterfall (tracesSampleRate).</Empty>
         )}
       </Card>
 

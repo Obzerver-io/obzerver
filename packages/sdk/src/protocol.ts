@@ -86,6 +86,8 @@ export interface WireTrace {
   tags?: Record<string, unknown>;
   capture?: CaptureData;
   request?: RequestInfo;
+  /** The spans were left out by `skipSpans`, not by sampling. */
+  spansSkipped?: boolean;
   queue: string | null;
   queueWait: number | null;
   attempt: number | null;
@@ -166,6 +168,8 @@ export interface WireMetric {
   sum?: number;
   min?: number | null;
   max?: number | null;
+  /** Gauges: how series combine (`additive`, `ratio`, `peak`). */
+  kind?: 'additive' | 'ratio' | 'peak';
 }
 
 export interface ServiceInfo {

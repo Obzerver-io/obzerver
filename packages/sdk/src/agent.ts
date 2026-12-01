@@ -120,6 +120,8 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
     runtimeMetricsInterval: options.runtimeMetricsInterval ?? 15000,
     forwardLogs: options.forwardLogs ?? env.OBZERVER_FORWARD_LOGS !== 'false',
     spanCollapse: options.spanCollapse === false ? false : { threshold: 20, keepSlowest: 3, ...(options.spanCollapse || {}) },
+    maxSpans: Math.max(100, Math.floor(options.maxSpans ?? 10000)),
+    skipSpans: Array.isArray(options.skipSpans) || typeof options.skipSpans === 'function' ? options.skipSpans : null,
     sourceContext: options.sourceContext ?? { linesOfContext: 5, maxFrames: 5 },
     http: {
       ignore: options.http?.ignore ?? ['/favicon.ico'],
@@ -164,6 +166,49 @@ interface LoadResult { format?: string | null; source?: string | ArrayBuffer | U
 type LoadHook = (url: string, context: { format?: string | null; conditions?: string[] }, nextLoad: (url: string, context: { format?: string | null; conditions?: string[] }) => LoadResult) => LoadResult;
 export interface JobOptions<A extends unknown[]> { queue?: string; meta?: (...args: A) => JobMeta | undefined }
 
+
+/**
+ * Collapse repeated siblings: when more than `threshold` spans under one parent share a name, the slowest
+ * `keepSlowest` and every one that errored stay; the rest become one span carrying how many calls it stands for
+ * (`count`), their summed self time, and their children, re-parented onto it. Repeats among those children collapse
+ * in turn. The node spans from the first call's start to the last call's end.
+ */
+export function collapseSpans(spans: WireSpan[], threshold: number, keepSlowest: number): WireSpan[] {
+  let out = spans;
+  for (let pass = 0; pass < 6; pass++) {
+    const groups = new Map<string, WireSpan[]>();
+    for (const s of out) {
+      if (!s.parentId || (s.count ?? 1) > 1) continue;
+      const k = `${s.parentId}\u0000${s.name}`;
+      let g = groups.get(k); if (!g) groups.set(k, (g = []));
+      g.push(s);
+    }
+    const replaced = new Map<string, string>();
+    const extra: WireSpan[] = [];
+    for (const list of groups.values()) {
+      if (list.length <= threshold) continue;
+      const slowest = new Set([...list].sort((a, b) => b.duration - a.duration).slice(0, keepSlowest).map((s) => s.id));
+      const rest = list.filter((s) => !slowest.has(s.id) && !s.error);
+      if (rest.length < 2) continue;
+      const id = `${rest[0].id}x`;
+      for (const s of rest) replaced.set(s.id, id);
+      const start = Math.min(...rest.map((s) => s.start));
+      const end = Math.max(...rest.map((s) => s.start + s.duration));
+      const total = rest.reduce((n, s) => n + s.duration, 0);
+      extra.push({
+        id, parentId: rest[0].parentId, name: rest[0].name, kind: rest[0].kind, start, duration: +(end - start).toFixed(3),
+        self: +rest.reduce((n, s) => n + s.self, 0).toFixed(3), count: rest.length,
+        attrs: { collapsed: rest.length, totalMs: +total.toFixed(3) },
+      });
+    }
+    if (!replaced.size) break;
+    out = out.filter((s) => !replaced.has(s.id))
+      .map((s) => (s.parentId && replaced.has(s.parentId) ? { ...s, parentId: replaced.get(s.parentId)! } : s))
+      .concat(extra).sort((a, b) => a.start - b.start);
+  }
+  return out;
+}
+
 export class Agent implements AgentHooks {
   readonly cwd: string;
   readonly options: ResolvedOptions;
@@ -179,6 +224,7 @@ export class Agent implements AgentHooks {
   constructor(options: ObzerverOptions = {}) {
     this.cwd = options.cwd || process.cwd();
     this.options = resolveOptions(options, this.cwd);
+    Trace.maxSpans = this.options.maxSpans;
     this.redactor = createRedactor(options.redaction);
   }
 
@@ -387,7 +433,7 @@ export class Agent implements AgentHooks {
         if (op) gql = { ...op, errors: 0, clientErrors: status < 500 ? 1 : 0 };
       }
       const method = gql ? gql.type.toUpperCase() : trace.method;
-      const route = gql ? operationLabel(gql) : httpRoute;
+      const route = trace.operationId ?? (gql ? operationLabel(gql) : httpRoute);
       trace.name = `${method} ${route || '(unmatched)'}`;
       const gqlFailed = !!gql && gql.errors > 0;
       let userId = trace.userId;
@@ -513,38 +559,38 @@ export class Agent implements AgentHooks {
       attrs: Object.keys(s.attrs).length ? this.redactor.value(s.attrs) : undefined, error: s.error ? this.redactor.string(s.error) : undefined,
     }));
     const sc = this.options.spanCollapse;
-    if (sc) {
-      const groups = new Map<string, WireSpan[]>();
-      for (const s of out) {
-        const k = `${s.parentId}|${s.name}`;
-        if (!groups.has(k)) groups.set(k, []);
-        groups.get(k)!.push(s);
-      }
-      const drop = new Set<string>();
-      const extra: WireSpan[] = [];
-      for (const list of groups.values()) {
-        if (list.length <= sc.threshold) continue;
-        const rest = [...list].sort((a, b) => b.duration - a.duration).slice(sc.keepSlowest).filter((s) => !(children.get(s.id) || []).length);
-        if (rest.length < 2) continue;
-        for (const s of rest) drop.add(s.id);
-        const start = Math.min(...rest.map((s) => s.start));
-        const end = Math.max(...rest.map((s) => s.start + s.duration));
-        extra.push({
-          id: `${rest[0].id}c`, parentId: rest[0].parentId, name: rest[0].name, kind: rest[0].kind, start, duration: +(end - start).toFixed(3),
-          self: +rest.reduce((n, s) => n + s.self, 0).toFixed(3), count: rest.length,
-          attrs: { ...(rest[0].attrs || {}), collapsed: rest.length, totalMs: +rest.reduce((n, s) => n + s.duration, 0).toFixed(3) },
-          error: rest.find((s) => s.error)?.error,
-        });
-      }
-      if (drop.size) out = out.filter((s) => !drop.has(s.id)).concat(extra).sort((a, b) => a.start - b.start);
+    if (sc) out = collapseSpans(out, sc.threshold, sc.keepSlowest);
+    // What reaches the collector is capped too; the request says how much was left out, and why.
+    const root = out.find((x) => x.id === trace.root.id);
+    const MAX_SENT = 2000;
+    const dropped = Math.max(0, out.length - MAX_SENT);
+    if (root && (trace.unrecorded || dropped)) {
+      root.attrs = { ...(root.attrs || {}), ...(trace.unrecorded ? { unrecordedSpans: trace.unrecorded } : {}), ...(dropped ? { droppedSpans: dropped } : {}) };
     }
-    return out.slice(0, 2000);
+    return dropped ? out.slice(0, MAX_SENT) : out;
   }
+
+  /** Whether `skipSpans` drops this request's spans. A function that throws keeps them (and is reported once). */
+  private skipsSpans(trace: Trace, f: EmitFields, failed: boolean): boolean {
+    const rule = this.options.skipSpans;
+    if (!rule) return false;
+    const status = f.status ?? (failed ? 500 : null);
+    if (Array.isArray(rule)) return status != null && rule.includes(status);
+    try {
+      const firstErr = f.errorEvents.find((e) => !e.handled) || f.errorEvents[0];
+      return !!rule({ statusCode: status, duration: trace.root.duration, method: f.method || null, route: f.route || null, errorClass: firstErr ? firstErr.class : null });
+    } catch (e) {
+      if (!this.skipSpansFailed) { this.skipSpansFailed = true; this.debug(`skipSpans threw, keeping spans: ${(e as Error).message}`); }
+      return false;
+    }
+  }
+  private skipSpansFailed = false;
 
   emitTrace(trace: Trace, f: EmitFields): void {
     if (!this.transport) return;
     const failed = !!(f.unhandled || f.failed);
-    const keepSpans = trace.sampled || failed || f.errorEvents.length > 0 || f.slow;
+    const skipped = trace.kind === 'http' && this.skipsSpans(trace, f, failed);
+    const keepSpans = !skipped && (trace.sampled || failed || f.errorEvents.length > 0 || f.slow);
     const firstErr = f.errorEvents.find((e) => !e.handled) || f.errorEvents[0];
     for (const ev of f.errorEvents) this.transport.push('errors', { ...ev, userId: ev.userId || f.userId || null, tenantId: ev.tenantId || f.tenantId || null, ts: Math.round(trace.start) });
     this.transport.push('traces', {
@@ -572,6 +618,7 @@ export class Agent implements AgentHooks {
       queueWait: f.queueWait ?? null,
       attempt: f.attempt ?? null,
       sampled: keepSpans,
+      ...(skipped ? { spansSkipped: true } : {}),
       spans: keepSpans ? this.serializeSpans(trace) : undefined,
       ...(f.graphql ? { graphql: f.graphql } : {}),
     });

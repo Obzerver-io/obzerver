@@ -166,11 +166,12 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
     }
     case 'custom_metric': {
       if (!p.metric) return null;
-      const rows = db.all<{ type: string; value: number | null; labels: string | null }>('SELECT type, value, labels FROM metrics WHERE name = ? AND ts > ? AND ts <= ?', p.metric, from, to)
+      const rows = db.all<{ type: string; kind: string | null; value: number | null; labels: string | null }>('SELECT type, kind, value, labels FROM metrics WHERE name = ? AND ts > ? AND ts <= ?', p.metric, from, to)
         .filter((r) => !p.labels || Object.entries(p.labels).every(([k, v]) => parse<Record<string, string>>(r.labels, {})[k] === v));
       if (!rows.length) return { value: 0, n: 0 };
       const vals = rows.map((r) => r.value || 0);
-      const agg = p.agg || (rows[0].type === 'counter' ? 'sum' : 'avg');
+      // Default: a counter sums, a peak gauge takes the highest, any other gauge or summary averages.
+      const agg = p.agg || (rows[0].type === 'counter' ? 'sum' : rows.some((r) => r.kind === 'peak') ? 'max' : 'avg');
       const total = vals.reduce((a, b) => a + b, 0);
       const value = agg === 'sum' ? total : agg === 'max' ? maxOf(vals) : agg === 'min' ? minOf(vals) : total / vals.length;
       return { value, n: rows.length };

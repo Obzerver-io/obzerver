@@ -4,6 +4,9 @@ import type { SourceContextOptions } from './errors';
 
 export type IgnoreRule = string | RegExp | { method?: string; path: string | RegExp } | ((req: IncomingMessage) => boolean);
 
+/** What `skipSpans` is told about a finished request. */
+export interface SkipSpansInfo { statusCode: number | null; duration: number; method: string | null; route: string | null; errorClass: string | null }
+
 export interface CaptureOptions {
   /** Extra request headers to record on failed or slow requests (an allow-list is always recorded). */
   headers?: string[];
@@ -76,6 +79,13 @@ export interface ObzerverOptions {
   forwardLogs?: boolean;
   /** Collapse repeated sibling spans. Default { threshold: 20, keepSlowest: 3 } */
   spanCollapse?: false | { threshold?: number; keepSlowest?: number };
+  /** Most spans one request or job records; past it they run untraced and the trace says how many. Default 10000. */
+  maxSpans?: number;
+  /**
+   * Send these requests without their spans: the request, its status, duration, user and error are still reported,
+   * the waterfall under it isn't. Status codes (`[400, 401, 403, 404]`) or a function. Jobs always keep their spans.
+   */
+  skipSpans?: number[] | ((info: SkipSpansInfo) => boolean);
   /** Source lines attached to in-app stack frames. */
   sourceContext?: false | SourceContextOptions;
   redaction?: false | RedactionOptions;
@@ -107,6 +117,8 @@ export interface ResolvedOptions {
   runtimeMetricsInterval: number;
   forwardLogs: boolean;
   spanCollapse: false | { threshold: number; keepSlowest: number };
+  maxSpans: number;
+  skipSpans: number[] | ((info: SkipSpansInfo) => boolean) | null;
   sourceContext: false | SourceContextOptions;
   http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; requestDetails: boolean; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
   graphql: Required<GraphqlOptions>;

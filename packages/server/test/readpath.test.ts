@@ -283,6 +283,28 @@ test('metric cards: counter sums (window and all time), gauge latest per series 
   assert.deepEqual(cards['mc.orders'].services, ['metric-cards']);
 });
 
+test('gauge kinds: instances and series combine as the gauge says (sum, average, highest); none sums', () => {
+  const w: Q.Window = { from: now - 3600e3, to: now, service: 'gauge-kinds' };
+  const t = now - 10 * 60e3;
+  const send = (instance: string, v: { ratio: number; pool: number; peak: number; plain: number }) => ingest({
+    sdk: { name: 't', version: '0' }, service: { id: 'gauge-kinds', instance, environment: 'production' }, traces: [], metrics: [
+      { ts: t, name: 'gk.hit_ratio', type: 'gauge', kind: 'ratio', labels: {}, value: v.ratio, count: 1 },
+      { ts: t, name: 'gk.pool', type: 'gauge', kind: 'additive', labels: {}, value: v.pool, count: 1 },
+      { ts: t, name: 'gk.rss_peak', type: 'gauge', kind: 'peak', labels: {}, value: v.peak, count: 1 },
+      { ts: t, name: 'gk.plain', type: 'gauge', labels: {}, value: v.plain, count: 1 },
+      { ts: t, name: 'gk.bogus', type: 'gauge', kind: 'nonsense', labels: {}, value: 1, count: 1 },
+    ] } as never);
+  send('a', { ratio: 0.7, pool: 8, peak: 300, plain: 2 });
+  send('b', { ratio: 0.8, pool: 8, peak: 410, plain: 3 });
+  const cards = Object.fromEntries(Q.metricCards(db, w).map((c: Json) => [c.name, c]));
+  assert.deepEqual(['gk.hit_ratio', 'gk.pool', 'gk.rss_peak', 'gk.plain'].map((n) => [cards[n].kind, cards[n].value]),
+    [['ratio', 0.75], ['additive', 16], ['peak', 410], [null, 5]]);
+  assert.equal(cards['gk.bogus'].kind, null, 'an unknown kind is not stored');
+  const series = (n: string) => Q.metricSeries(db, w, n).series[0].points.filter((p: Json) => p.value != null).map((p: Json) => p.value);
+  assert.deepEqual([series('gk.hit_ratio'), series('gk.pool'), series('gk.rss_peak'), series('gk.plain')], [[0.75], [16], [410], [5]], 'the chart combines the instances too');
+  assert.equal(Q.metricsList(db, w).find((m: Json) => m.name === 'gk.hit_ratio')?.kind, 'ratio');
+});
+
 test('an older database gets tenant_id in its window index, under the same name', async () => {
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');
