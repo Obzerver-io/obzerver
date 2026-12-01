@@ -7,8 +7,8 @@ export type IgnoreRule = string | RegExp | { method?: string; path: string | Reg
 export interface CaptureOptions {
   /** Extra request headers to record on failed or slow requests (an allow-list is always recorded). */
   headers?: string[];
-  /** Record the parsed request body (redacted). Off by default. */
-  body?: boolean | { maxBytes?: number };
+  /** Record the parsed request body (redacted): `true` on failed or slow requests, `'always'` on every request. Off by default. */
+  body?: boolean | 'always' | { maxBytes?: number; always?: boolean };
   /** Also capture requests slower than this. Default 2000 */
   slowerThanMs?: number;
 }
@@ -21,6 +21,8 @@ export interface HttpOptions {
    * Without it, `req.user.tenantId`, `tenant_id`, `orgId` or `organizationId` is used when present. */
   getTenantId?: ((req: any) => string | number | null | undefined) | null;
   capture?: false | CaptureOptions;
+  /** On every request, record its route params, query string and the body's shape (keys and types, no values). Default true. */
+  requestDetails?: boolean;
 }
 
 export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron' | 'graphql';
@@ -106,7 +108,7 @@ export interface ResolvedOptions {
   forwardLogs: boolean;
   spanCollapse: false | { threshold: number; keepSlowest: number };
   sourceContext: false | SourceContextOptions;
-  http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
+  http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; requestDetails: boolean; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
   graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
 }

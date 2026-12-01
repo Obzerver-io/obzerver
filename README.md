@@ -189,7 +189,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.18.3`), the minor line (`0.18`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.18.4-alpha01`), the minor line (`0.18`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -207,7 +207,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.18.3`.
+- **Pinning a version:** `OBZERVER_VERSION=0.18.4-alpha01`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -254,7 +254,8 @@ What the image does:
 | `http.ignore` | `['/favicon.ico']` | Strings, regexes, `{ method, path }` or predicates |
 | `http.getUserId` | `req.user.id`/`sub` | Users view |
 | `http.getTenantId` | `req.user.tenantId`/`tenant_id`/`orgId`/`organizationId`/`org_id` | The user's tenant (organization, account, workspace) in the Users view, user pages and incidents. Without one, the email domain is shown as the tenant, marked *email domain*. `obzerver.setTenant(id)` sets it from your code (jobs too) |
-| `http.capture` | headers on failure | `{ headers: [...], body: true \| { maxBytes }, slowerThanMs: 2000 }` |
+| `http.capture` | headers on failure | `{ headers: [...], body: true \| 'always' \| { maxBytes, always }, slowerThanMs: 2000 }`. `body: true` records the body on failed or slow requests, `'always'` on every request (redacted, 4 KB) |
+| `http.requestDetails` | `true` | On every request, record its route params, query string and the body's shape (keys and types, no values), shown under *Request details* |
 | `graphql.captureDocument` | `true` | Send each operation's query text (comments and whitespace removed, cut to 4 KB, redacted). Variables are never sent |
 | `graphql.resolverSpans` | `true` | A span for every resolver the schema defines (default property resolvers get none) |
 | `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `graphql`, `console` |
@@ -565,7 +566,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.18.3`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.18.4-alpha01`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

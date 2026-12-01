@@ -126,6 +126,10 @@ export default function Execution() {
         </Card>
       )}
 
+      {e.kind === 'http' && !e.graphql && (
+        <RequestCard e={e} />
+      )}
+
       {err && (
         <Card title={<span className="flex items-center gap-2"><TriangleAlert size={14} style={{ color: '#ff7070' }} /><span className="text-[#ff9b9b]">{err.class}</span></span>}
           sub={err.handled ? 'handled' : 'unhandled'} right={<Link className="btn h-7" to={link(`/errors/${err.fingerprint}`)}>Error group</Link>}>
@@ -199,4 +203,63 @@ export function prettyGraphql(doc: string): string {
     } else out += c;
   }
   return out.replace(/[ \t]+\n/g, '\n').trim();
+}
+
+/** A small key/value table for params and the query string. */
+function Pairs({ title, rows }: { title: string; rows: Array<[string, string]> }) {
+  return (
+    <div>
+      <div className="text-mute text-[11px] uppercase tracking-wider mb-1">{title}</div>
+      <div className="rounded-lg border border-line overflow-hidden">
+        {rows.map(([k, v], i) => (
+          <div key={`${k}${i}`} className="flex gap-3 px-3 py-1.5 border-b border-[#1d1d26] last:border-0 text-[12px]">
+            <span className="mono text-ink2 w-36 shrink-0 truncate" title={k}>{k}</span>
+            <span className="mono text-ink break-all">{v || <span className="text-mute">(empty)</span>}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const TYPE_COLORS: Record<string, string> = { string: '#7ee0a3', number: '#f0b45a', boolean: '#b89cff', null: '#82829a', undefined: '#82829a' };
+
+/** The body's shape with its types coloured: `{ id: number, tags: [string] }`. */
+function ShapeCode({ shape }: { shape: string }) {
+  const parts = shape.split(/(\b(?:string|number|boolean|null|undefined)\b)/g);
+  return (
+    <div className="code text-[11.5px] !whitespace-pre">
+      {parts.map((p, i) => TYPE_COLORS[p] ? <span key={i} style={{ color: TYPE_COLORS[p] }}>{p}</span> : <span key={i}>{p}</span>)}
+    </div>
+  );
+}
+
+/** What an HTTP request carried: method and path, route params, query string, the body's shape and, when recorded, the body. */
+function RequestCard({ e }: { e: any }) {
+  const r = e.request || {};
+  const params: Array<[string, string]> = Object.entries(r.params || {}).map(([k, v]) => [k, String(v)]);
+  const query: Array<[string, string]> = r.query ? [...new URLSearchParams(r.query).entries()] : [];
+  const write = e.method && !['GET', 'HEAD', 'OPTIONS'].includes(e.method);
+  const hasBody = !!(r.bodyShape || r.body);
+  return (
+    <Card title="Request details" sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
+      <div className={`grid grid-cols-1 ${hasBody ? '@4xl:grid-cols-2' : ''} gap-4`}>
+        <div className="flex flex-col gap-3 min-w-0">
+          <KV items={[['Method', e.method || '—'], ['Path', <span className="mono">{e.path || '—'}</span>], ['Route', <span className="mono">{e.route || '—'}</span>], ['Status', String(e.status ?? '—')]]} />
+          {params.length > 0 && <Pairs title="Route params" rows={params} />}
+          {query.length > 0 && <Pairs title="Query" rows={query} />}
+          {!params.length && !query.length && !hasBody && <div className="text-mute text-[12px]">No params, query string or body.</div>}
+        </div>
+        {hasBody && (
+          <div className="flex flex-col gap-3 min-w-0">
+            {r.bodyShape && <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Body shape <span className="normal-case tracking-normal">· keys and types, no values</span></div><ShapeCode shape={r.bodyShape} /></div>}
+            {r.body
+              ? <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Body</div><div className="code text-[11.5px] !whitespace-pre-wrap">{prettyJson(r.body)}</div></div>
+              : write && <div className="text-mute text-[11.5px]">The body itself isn't recorded. To record it (redacted) on every request, set <span className="mono text-ink2">http.capture.body: 'always'</span>.</div>}
+            <div className="text-mute text-[11px] flex items-center gap-1"><Bot size={11} />Redacted inside your process before sending.</div>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
 }

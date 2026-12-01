@@ -123,6 +123,33 @@ function errorEvent(e: SeedError, trace: Pick<WireTrace, 'ts' | 'traceId' | 'kin
   };
 }
 
+/**
+ * What a demo request carried: route params, a query string, and for writes the body's shape and (as with
+ * `capture.body: 'always'`) the body. Picked from the trace id, so the demo's random sequence is unchanged.
+ */
+function demoRequest(route: string, path: string, traceId: string): import('@obzerver/node/protocol').RequestInfo | undefined {
+  const h = parseInt(traceId.slice(0, 6), 16) || 0;
+  const pick = <T,>(xs: T[]) => xs[h % xs.length];
+  const out: import('@obzerver/node/protocol').RequestInfo = {};
+  if (route.includes(':id')) out.params = { id: path.split('/').pop()! };
+  if (route === '/products') out.query = `page=${1 + (h % 4)}&sort=${pick(['price', 'newest', 'popular'])}&category=${pick(['shoes', 'home', 'garden', 'kids', 'office'])}`;
+  if (route === '/search') out.query = `q=${pick(['desk+lamp', 'running+shoes', 'coffee+mug', 'backpack'])}&limit=20`;
+  if (route === '/orders') out.query = `status=${pick(['open', 'shipped', 'all'])}&page=1`;
+  if (route === '/cart/items') {
+    out.bodyShape = '{\n  productId: number,\n  quantity: number,\n  options: {\n    size: string,\n    color: string\n  }\n}';
+    out.body = JSON.stringify({ productId: 1000 + (h % 9000), quantity: 1 + (h % 3), options: { size: pick(['S', 'M', 'L']), color: pick(['black', 'navy', 'sand']) } });
+  }
+  if (route === '/checkout') {
+    out.bodyShape = '{\n  cartId: string,\n  couponCode: string | null,\n  paymentMethod: string,\n  shipping: {\n    name: string,\n    city: string,\n    country: string\n  },\n  items: [{\n    productId: number,\n    quantity: number\n  }]\n}';
+    out.body = JSON.stringify({ cartId: `cart_${traceId.slice(0, 8)}`, couponCode: h % 3 ? null : 'BLACKFRIDAY', paymentMethod: 'pm_[REDACTED]', shipping: { name: '[REDACTED]', city: pick(['Berlin', 'Austin', 'Lisbon', 'Tel Aviv']), country: pick(['DE', 'US', 'PT', 'IL']) }, items: [{ productId: 1000 + (h % 9000), quantity: 1 }, { productId: 2000 + (h % 7000), quantity: 2 }] });
+  }
+  if (route === '/auth/login') {
+    out.bodyShape = '{\n  email: string,\n  password: string,\n  remember: boolean\n}';
+    out.body = JSON.stringify({ email: `user${h % 160}@example.com`, password: '[REDACTED]', remember: !!(h % 2) });
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 function baseTrace(t: TraceBuilder, fields: Partial<WireTrace> & Pick<WireTrace, 'traceId' | 'kind' | 'name' | 'ts' | 'duration'>): WireTrace {
   return {
     spanId: t.root.id, parentSpanId: null, method: null, route: null, path: null, status: null, userId: null, failed: false,
@@ -289,6 +316,8 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
       traceId, kind: 'http', name: op, method, route, path: route.replace(':id', String(1000 + Math.floor(rnd() * 9000))),
       status, ts: Math.round(ts), duration: total, userId, failed,
     });
+    const reqInfo = demoRequest(route, tr.path!, traceId);
+    if (reqInfo) tr.request = reqInfo;
     if (err) {
       Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });
       batch.errors.push(errorEvent(err, tr, op, userId, version, handled));

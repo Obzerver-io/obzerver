@@ -11,6 +11,23 @@ export interface IngestCounts { traces: number; spans: number; errors: number; l
 export type Ingest = (payload: IngestPayload) => IngestCounts;
 
 /** Validates and stores one SDK batch in a single transaction. */
+
+/** What a request carried (params, query, body shape, body), within limits: a misbehaving client can't fill the database. */
+function requestInfo(r: unknown): Record<string, unknown> | undefined {
+  if (!r || typeof r !== 'object') return undefined;
+  const x = r as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (x.params && typeof x.params === 'object') {
+    const p: Record<string, string> = {};
+    for (const [k, v] of Object.entries(x.params as Record<string, unknown>).slice(0, 20)) p[String(k).slice(0, 100)] = String(v).slice(0, 200);
+    if (Object.keys(p).length) out.params = p;
+  }
+  if (typeof x.query === 'string' && x.query) out.query = x.query.slice(0, 2000);
+  if (typeof x.bodyShape === 'string' && x.bodyShape) out.bodyShape = x.bodyShape.slice(0, 2100);
+  if (typeof x.body === 'string' && x.body) out.body = x.body.slice(0, 8192);
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewErrorGroup?: (g: NewErrorGroup) => void; onSecret?: (e: SecretGroupEvent) => void } = {}): Ingest {
   const st = {
     upsertService: db.prepare(`INSERT INTO services(id, first_seen, last_seen, environment, sdk, node, frameworks, instances)
@@ -99,7 +116,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         if (ts > v.last) v.last = ts;
         if (t.kind !== 'job') { v.http++; if (ts < v.httpFirst) v.httpFirst = ts; if (ts > v.httpLast) v.httpLast = ts; }
         if (t.spans) v.sampled++;
-        const data = { tags: t.tags, capture: t.capture, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql) };
+        const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql) };
         const { lastId: row } = st.trace.run(
           str(t.traceId, 64), str(t.spanId, 32), str(t.parentSpanId, 32), service, version, instance,
           t.kind === 'job' ? 'job' : 'http', str(t.name, 300) || 'unknown', str(t.method, 12), str(t.route, 300), str(t.path, 500),

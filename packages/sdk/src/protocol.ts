@@ -52,6 +52,18 @@ export interface CaptureData {
   body?: string;
 }
 
+/** What an HTTP request carried, recorded on every request (`http.requestDetails`). Redacted in the process. */
+export interface RequestInfo {
+  /** Route parameters: `{ id: '42' }` for `/products/:id`. */
+  params?: Record<string, string>;
+  /** The query string, without the `?`. */
+  query?: string;
+  /** The body's keys and value types, without values: `{ code: string, items: [{ id: number }] }`. */
+  bodyShape?: string;
+  /** The full body, only with `http.capture.body: 'always'`. */
+  body?: string;
+}
+
 export interface WireTrace {
   traceId: string;
   spanId: string;
@@ -73,6 +85,7 @@ export interface WireTrace {
   errorMessage: string | null;
   tags?: Record<string, unknown>;
   capture?: CaptureData;
+  request?: RequestInfo;
   queue: string | null;
   queueWait: number | null;
   attempt: number | null;

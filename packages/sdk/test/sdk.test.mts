@@ -75,6 +75,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     res.json({ o, inv });
   });
   app.options('/orders/:id', function orderPreflight(_req, res) { res.set('access-control-allow-origin', '*').sendStatus(204); });
+  app.post('/carts/:cartId/items', function addItem(req, res) { res.status(201).json({ ok: true, n: (req.body.items || []).length }); });
   app.get('/missing', (_req, _res, next) => { next(Object.assign(new Error('nope'), { status: 404 })); });
   app.use(function onError(err: Error & { status?: number }, _req: import('express').Request, res: import('express').Response, _next: import('express').NextFunction) {
     res.status(err.status || 500).json({ error: err.message });
@@ -88,6 +89,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/42`, { headers: { 'x-user': 'u1@acme.io', 'x-org': 'org_acme' } })).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/0`, { headers: { 'x-user': 'u2@acme.io', 'x-org': 'org_acme', authorization: 'Bearer secret-token-123' } })).status, 500);
   assert.equal((await fetch(`http://127.0.0.1:${eport}/missing`)).status, 404);
+  assert.equal((await fetch(`http://127.0.0.1:${eport}/carts/c-9/items?expand=true&token=sk_live_abcdefghijklmnop1234`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: [{ id: 1, qty: 2 }, { id: 2, qty: 1, note: null }], password: 'hunter2', gift: false }) })).status, 201);
   assert.equal((await fetch(`http://127.0.0.1:${fport}/explode`)).status, 500);
   await fetch(`http://127.0.0.1:${pport}/items/12345/detail`);
 
@@ -167,6 +169,16 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(byName('GET /missing')[0].tenantId, null, 'no tenant without one');
   });
 
+  await t.test('request details: route params, query and the body shape on every request; the body only when asked', () => {
+    const r = byName('POST /carts/:cartId/items')[0].request!;
+    assert.deepEqual(r.params, { cartId: 'c-9' });
+    assert.match(r.query!, /^expand=true&token=/);
+    assert.ok(!r.query!.includes('sk_live_abcdefghijklmnop1234'), 'the query is redacted');
+    assert.equal(r.bodyShape, '{\n  items: [{\n    id: number,\n    qty: number\n  } | {\n    id: number,\n    qty: number,\n    note: null\n  }],\n  password: string,\n  gift: boolean\n}');
+    assert.equal(r.body, undefined, "capture.body: true records the body only on failed or slow requests");
+    assert.equal(byName('GET /missing')[0].request, undefined, 'nothing to record');
+  });
+
   await t.test('fastify thrown error captured', () => {
     assert.equal(byName('GET /explode')[0].status, 500);
     assert.ok(received.errors.some((e) => e.message === 'fastify kaboom' && !e.handled));
@@ -195,7 +207,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(b.key, 'test-key');
     assert.equal(b.body.service.id, 'test-svc');
     assert.equal(b.body.service.version, '9.9.9');
-    assert.equal(b.body.sdk!.version, '0.18.3');
+    assert.equal(b.body.sdk!.version, '0.18.4-alpha01');
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('express@5')));
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('fastify@5')));
   });

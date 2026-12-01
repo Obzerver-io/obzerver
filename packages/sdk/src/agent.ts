@@ -29,6 +29,33 @@ export const SDK_VERSION: string = (JSON.parse(fs.readFileSync(path.join(__dirna
 /** Files whose exported classes are instrumented automatically (NestJS-style names). */
 export const DEFAULT_AUTO_INSTRUMENT = ['**/*.service.{ts,mts,cts,js,mjs,cjs}', '**/*.repository.{ts,mts,cts,js,mjs,cjs}'] as const;
 
+/**
+ * A value's shape without its values: `{ code: string, items: [{ id: number }] }`. Arrays show their elements' shapes
+ * (merged, up to three kinds); objects up to 30 keys; nesting up to 5 levels; at most 2000 characters.
+ */
+export function shapeOf(v: unknown, depth = 0, indent = ''): string {
+  if (v === null) return 'null';
+  if (Buffer.isBuffer(v)) return `binary (${v.length} bytes)`;
+  if (Array.isArray(v)) {
+    if (!v.length) return '[]';
+    if (depth >= 5) return '[…]';
+    const kinds = [...new Set(v.slice(0, 5).map((x) => shapeOf(x, depth + 1, indent)))];
+    return `[${kinds.slice(0, 3).join(' | ')}${kinds.length > 3 ? ' | …' : ''}]`;
+  }
+  if (typeof v === 'object') {
+    const keys = Object.keys(v as object);
+    if (!keys.length) return '{}';
+    if (depth >= 5) return '{…}';
+    const inner = `${indent}  `;
+    const lines = keys.slice(0, 30).map((k) => `${inner}${/^[A-Za-z_$][\w$]*$/.test(k) ? k : JSON.stringify(k)}: ${shapeOf((v as Record<string, unknown>)[k], depth + 1, inner)}`);
+    if (keys.length > 30) lines.push(`${inner}… ${keys.length - 30} more`);
+    const out = `{\n${lines.join(',\n')}\n${indent}}`;
+    return depth === 0 && out.length > 2000 ? `${out.slice(0, 2000)}…` : out;
+  }
+  if (typeof v === 'string') return depth === 0 ? `string (${v.length} characters)` : 'string';
+  return typeof v;
+}
+
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
 const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql'] as const;
 /** Packages that ship separate ESM builds: ESM imports are routed to the patched CommonJS copy. */
@@ -98,6 +125,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       ignore: options.http?.ignore ?? ['/favicon.ico'],
       getUserId: options.http?.getUserId ?? null,
       getTenantId: options.http?.getTenantId ?? null,
+      requestDetails: options.http?.requestDetails ?? true,
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
@@ -116,6 +144,7 @@ interface EmitFields {
   failed?: boolean;
   failMessage?: string | null;
   capture?: CaptureData;
+  request?: import('./protocol').RequestInfo;
   errorEvents: WireError[];
   slow: boolean;
   queue?: string | null;
@@ -347,7 +376,7 @@ export class Agent implements AgentHooks {
       const aborted = !res.writableFinished;
       const status = aborted ? 499 : res.statusCode;
       const httpRoute = trace.route || (status === 404 ? null : normalizePath(trace.path));
-      const fwReq = (trace.frameworkRequest || req) as { user?: Record<string, unknown>; body?: unknown };
+      const fwReq = (trace.frameworkRequest || req) as { user?: Record<string, unknown>; body?: unknown; params?: Record<string, unknown> };
       // GraphQL: named after the operation (QUERY GetOrders), not the endpoint (POST /graphql).
       let gql = trace.graphql;
       if (!gql && this.options.instrument.graphql && /graphql/i.test(trace.path) && (trace.method === 'POST' || trace.method === 'GET')) {
@@ -398,7 +427,32 @@ export class Agent implements AgentHooks {
           }
         }
       }
+      // What the request carried, on every request: params, query and the body's shape (GraphQL has its document instead).
+      let request: import('./protocol').RequestInfo | undefined;
+      if (this.options.http.requestDetails) {
+        request = {};
+        const params = fwReq.params;
+        if (params && typeof params === 'object') {
+          const out: Record<string, string> = {};
+          for (const [k, v] of Object.entries(params).slice(0, 20)) if (v != null && v !== '') out[k] = this.redactor.string(String(v)).slice(0, 200);
+          if (Object.keys(out).length) request.params = out;
+        }
+        const q = String(req.url || '').split('?')[1];
+        if (q) request.query = this.redactor.string(q).slice(0, 2000);
+        const body = fwReq.body ?? (req as { body?: unknown }).body;
+        if (!gql && body !== undefined && body !== null && !(typeof body === 'object' && !Buffer.isBuffer(body) && !Array.isArray(body) && !Object.keys(body).length)) {
+          request.bodyShape = shapeOf(body);
+          const always = cap && (cap.body === 'always' || (typeof cap.body === 'object' && cap.body?.always));
+          if (always) {
+            const max = (typeof cap.body === 'object' && cap.body?.maxBytes) || 4096;
+            const s = typeof body === 'string' ? this.redactor.string(body) : Buffer.isBuffer(body) ? `(${body.length} bytes)` : JSON.stringify(this.redactor.value(body));
+            request.body = s.length > max ? `${s.slice(0, max)}…` : s;
+          }
+        }
+        if (!Object.keys(request).length) request = undefined;
+      }
       this.emitTrace(trace, {
+        request,
         graphql: gql ? { ...gql, document: gql.document ? this.redactor.string(gql.document) : undefined } : undefined,
         failMessage: gqlFailed ? `${gql!.errors} GraphQL error${gql!.errors === 1 ? '' : 's'} in the response` : null,
         method, route: route || '(unmatched)', path: this.redactor.string(trace.path), status,
@@ -513,6 +567,7 @@ export class Agent implements AgentHooks {
       errorMessage: firstErr ? firstErr.message.slice(0, 300) : (f.failMessage || null),
       tags: Object.keys(trace.tags).length ? this.redactor.value(trace.tags) : undefined,
       capture: f.capture,
+      ...(f.request ? { request: f.request } : {}),
       queue: f.queue || null,
       queueWait: f.queueWait ?? null,
       attempt: f.attempt ?? null,

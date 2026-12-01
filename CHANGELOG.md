@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.18.4-alpha01
+
+### Added
+- **Request details** on a request's page, like the GraphQL operation card has for GraphQL: method, path, route and status, the **route params** (`id = 1969` for `/products/:id`), the **query string** as a table, and the **body's shape**, its keys and value types without the values, coloured by type:
+  ```
+  { cartId: string, couponCode: string | null, items: [{ productId: number, quantity: number }] }
+  ```
+  Recorded on every HTTP request by the SDK (`http.requestDetails`, on by default), redacted in the process; objects up to 30 keys and 5 levels, arrays as their elements' shapes, at most 2,000 characters.
+- **The full body on every request**, opt-in: `http.capture.body: 'always'` (or `{ always: true, maxBytes }`), redacted and cut at 4 KB. `body: true` still records it on failed or slow requests only. Without it, a write's page says how to turn it on.
+- The demo's requests carry params, query strings and, for `POST /checkout`, `/cart/items` and `/auth/login`, a body.
+
 ## v0.18.3
 
 ### Added
