@@ -64,7 +64,6 @@ function start(): Worker | null {
   try {
     const mb = Number(process.env.OBZERVER_WAL_LIMIT_MB ?? 1024);
     worker = new Worker(WORKER, { eval: true, workerData: { limitBytes: Number.isFinite(mb) && mb > 0 ? mb * 1024 * 1024 : 0 } });
-    worker.unref();
     worker.on('message', (m: { failed?: string; full?: string; resume?: string; truncated?: boolean }) => {
       if (m.failed) targets.get(m.failed)?.restore();
       const full = m.full ? targets.get(m.full) : undefined;
@@ -85,6 +84,8 @@ function start(): Worker | null {
     };
     worker.on('error', down);
     worker.on('exit', down);
+    // After the listeners: adding a 'message' listener holds the process open again.
+    worker.unref();
   } catch {
     broken = true;
     worker = null;

@@ -32,7 +32,7 @@ function checkoutRequest(failed: boolean) {
     const t = Date.now() - 2000;
     const root = tracer.startSpan('POST /orders/{order_id}', { kind: SpanKind.SERVER, startTime: t, attributes: { 'http.request.method': 'POST', 'http.route': '/orders/{order_id}', 'url.path': '/orders/42', 'enduser.id': 'u-7' } });
     const ctx = trace.setSpan(context.active(), root);
-    const q = tracer.startSpan('SELECT orders', { kind: SpanKind.CLIENT, startTime: t + 2, attributes: { 'db.system': 'postgresql', 'db.statement': 'SELECT * FROM orders WHERE id = %s' } }, ctx);
+    const q = tracer.startSpan('SELECT orders', { kind: SpanKind.CLIENT, startTime: t + 2, attributes: { 'db.system': 'postgresql', 'db.statement': 'SELECT * FROM orders WHERE id = %s', 'tenant.id': 'org_7' } }, ctx);
     q.end(t + 12);
     tracer.startSpan('POST /orders/{order_id} http send', { kind: SpanKind.INTERNAL, startTime: t + 56, attributes: { 'asgi.event.type': 'http.response.start' } }, ctx).end(t + 56.1);
     const h = tracer.startSpan('POST', { kind: SpanKind.CLIENT, startTime: t + 15, attributes: { 'http.request.method': 'POST', 'url.full': 'https://api.stripe.com/v1/charges', 'http.response.status_code': 200 } }, ctx);
@@ -73,11 +73,13 @@ test('a request becomes one execution with its query, outbound call and error', 
   assert.equal(t.status, 500);
   assert.equal(t.failed, true);
   assert.equal(t.userId, 'u-7');
+  assert.equal(t.tenantId, 'org_7', 'tenant.id from the span that had it');
   assert.equal(t.errorClass, 'KeyError');
   assert.deepEqual(t.spans!.map((s) => [s.kind, s.name, s.parentId === null]), [['request', 'POST /orders/{order_id}', true], ['db', 'SELECT * FROM orders WHERE id = %s', false], ['http', 'POST api.stripe.com', false]]);
   assert.ok(Math.abs(t.spans![0].self - (60 - 10 - 40)) < 1e-9, 'own time: minus the query and the call (the left-out plumbing span counts as its own)');
   const [e] = p.errors!;
   assert.deepEqual([e.class, e.handled, e.frames[0].fn, e.frames[0].rel, e.frames[0].inApp], ['KeyError', false, 'charge', 'app/billing.py', true], 'innermost Python frame first');
+  assert.deepEqual([e.userId, e.tenantId], ['u-7', 'org_7']);
 });
 
 test('spans that arrive before or just after their request are kept with it; strays are dropped', () => {

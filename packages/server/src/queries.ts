@@ -941,18 +941,47 @@ export function outbound(db: Db, w: Window) {
 
 // ------------------------------------------------------------------ users
 
+/** The email domain of a user id, the tenant's fallback when the app sets none. */
+const domainOf = (u: string | null): string | null => (u && u.includes('@') ? u.slice(u.lastIndexOf('@') + 1).toLowerCase() : null);
+
+/**
+ * Users in the window, busiest first. Each has its tenant: the one the app set (`getTenantId`, `setTenant`,
+ * the OTLP `tenant.id` attribute), or else the email domain, marked `guessed`. With `groupBy: 'tenant'`,
+ * the same numbers per tenant ('customer' is the name before 0.18).
+ */
 export function users(db: Db, w: Window, { groupBy }: { groupBy?: string } = {}): Row[] {
   const s = scope(w);
-  const list = db.all<{ user_id: string; calls: number; failed: number; avg: number; last: number; first: number; ops: number }>(
-    `SELECT user_id, COUNT(*) calls, SUM(failed) failed, AVG(duration) avg, MAX(ts) last, MIN(ts) first, COUNT(DISTINCT name) ops
+  if (groupBy === 'tenant' || groupBy === 'customer') {
+    // Requests with a tenant count for it, with or without a user; the rest go to the user's email domain.
+    const rows = db.all<{ tenant: string | null; guessed: number; users: number; calls: number; failed: number; last: number }>(
+      `SELECT COALESCE(tenant_id, CASE WHEN instr(user_id, '@') > 0 THEN lower(substr(user_id, instr(user_id, '@') + 1)) END) tenant,
+        tenant_id IS NULL guessed, COUNT(DISTINCT user_id) users, COUNT(*) calls, SUM(failed) failed, MAX(ts) last
+      FROM traces INDEXED BY traces_window WHERE kind IN ('http', 'job') AND (user_id IS NOT NULL OR tenant_id IS NOT NULL) AND ${s.sql}
+      GROUP BY 1, 2 ORDER BY calls DESC LIMIT 500`, ...s.args);
+    return rows.map((r) => ({ tenant: r.tenant ?? '(no tenant)', guessed: !!r.guessed, users: r.users, calls: r.calls, failed: r.failed, lastSeen: r.last, failureRate: round((r.failed / r.calls) * 100) }));
+  }
+  return db.all<{ user_id: string; calls: number; failed: number; avg: number; last: number; first: number; ops: number; tenant: string | null; tenants: number }>(
+    `SELECT user_id, COUNT(*) calls, SUM(failed) failed, AVG(duration) avg, MAX(ts) last, MIN(ts) first, COUNT(DISTINCT name) ops,
+      MAX(tenant_id) tenant, COUNT(DISTINCT tenant_id) tenants
     FROM traces WHERE user_id IS NOT NULL AND ${s.sql} GROUP BY user_id ORDER BY calls DESC LIMIT 500`, ...s.args)
-    .map((r) => ({ userId: r.user_id, calls: r.calls, failed: r.failed, failureRate: round((r.failed / r.calls) * 100), avg: round(r.avg), lastSeen: r.last, firstSeen: r.first, operations: r.ops }));
-  if (groupBy !== 'customer') return list;
-  return [...group(list, (u) => (u.userId.includes('@') ? u.userId.split('@')[1] : '(no domain)')).entries()].map(([customer, us]) => {
-    const calls = sum(us.map((u) => u.calls));
-    const failed = sum(us.map((u) => u.failed));
-    return { customer, users: us.length, calls, failed, lastSeen: maxOf(us.map((u) => u.lastSeen)), failureRate: round((failed / calls) * 100) };
-  }).sort((a, b) => b.calls - a.calls);
+    .map((r) => ({
+      userId: r.user_id, calls: r.calls, failed: r.failed, failureRate: round((r.failed / r.calls) * 100), avg: round(r.avg), lastSeen: r.last, firstSeen: r.first, operations: r.ops,
+      tenant: r.tenant ?? domainOf(r.user_id), tenantGuessed: !r.tenant && !!domainOf(r.user_id), tenants: r.tenants,
+    }));
+}
+
+/** A user's tenants in the window, busiest first; the email domain (guessed) when the app set none. */
+function tenantsOf(db: Db, w: Window, id: string): { tenants: string[]; tenantGuessed: boolean } {
+  const s = scope(w);
+  const set = db.all<{ t: string }>(`SELECT tenant_id t FROM traces WHERE user_id = ? AND tenant_id IS NOT NULL AND ${s.sql} GROUP BY tenant_id ORDER BY COUNT(*) DESC`, id, ...s.args).map((r) => r.t);
+  if (set.length) return { tenants: set, tenantGuessed: false };
+  const d = domainOf(id);
+  return { tenants: d ? [d] : [], tenantGuessed: !!d };
+}
+
+/** The tenants behind a set of errors: the ones the app set, else the users' email domains. */
+export function tenantsOfErrors(rows: Array<{ user_id: string | null; tenant_id: string | null }>): string[] {
+  return [...new Set(rows.map((r) => r.tenant_id ?? domainOf(r.user_id)).filter((t): t is string => !!t))];
 }
 
 /** A gap longer than this between two actions starts a new session. */
@@ -1003,7 +1032,7 @@ export function user(db: Db, w: Window, id: string) {
     paths.set(k, (paths.get(k) || 0) + 1);
   }
   return {
-    userId: id, lastSeen: last, sessionCount: all.length,
+    userId: id, lastSeen: last, sessionCount: all.length, ...tenantsOf(db, w, id),
     actionCount: sum(all.map((x) => x.actions)), failedCount: sum(all.map((x) => x.failed)),
     sessions: withActions(db, w, id, all.slice(-REPLAY_SESSIONS).reverse()),
     operations: ops.map((o) => ({ ...o, avg: round(o.avg) })), errors,

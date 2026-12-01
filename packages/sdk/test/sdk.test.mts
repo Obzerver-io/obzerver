@@ -66,7 +66,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   // ---- Express (caller)
   const app = express();
   app.use(express.json());
-  app.use(function setUser(req, _res, next) { (req as unknown as { user: { id?: string } }).user = { id: req.get('x-user') }; next(); });
+  app.use(function setUser(req, _res, next) { (req as unknown as { user: { id?: string; orgId?: string } }).user = { id: req.get('x-user'), orgId: req.get('x-org') }; next(); });
   const guard: import('express').RequestHandler = function guard(_req, _res, next) { next(); };
   app.get('/orders/:id', guard, async function getOrder(req, res) {
     console.log('loading order with Bearer abc.def.ghi');
@@ -85,8 +85,8 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   const plain = http.createServer((_req, res) => res.end('ok'));
   const pport = await listen(plain);
 
-  assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/42`, { headers: { 'x-user': 'u1@acme.io' } })).status, 200);
-  assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/0`, { headers: { 'x-user': 'u2@acme.io', authorization: 'Bearer secret-token-123' } })).status, 500);
+  assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/42`, { headers: { 'x-user': 'u1@acme.io', 'x-org': 'org_acme' } })).status, 200);
+  assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/0`, { headers: { 'x-user': 'u2@acme.io', 'x-org': 'org_acme', authorization: 'Bearer secret-token-123' } })).status, 500);
   assert.equal((await fetch(`http://127.0.0.1:${eport}/missing`)).status, 404);
   assert.equal((await fetch(`http://127.0.0.1:${fport}/explode`)).status, 500);
   await fetch(`http://127.0.0.1:${pport}/items/12345/detail`);
@@ -125,6 +125,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     const ok = okTrace();
     assert.ok(ok, 'GET /orders/:id trace');
     assert.equal(ok.userId, 'u1@acme.io');
+    assert.equal(ok.tenantId, 'org_acme', 'tenant from req.user.orgId');
     const spans = ok.spans!;
     const kinds = Object.fromEntries(spans.map((s) => [s.name, s.kind]));
     assert.equal(kinds.guard, 'middleware');
@@ -153,6 +154,8 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(fail.capture!.reason, 'failed');
     assert.equal(fail.capture!.headers!.authorization, '[REDACTED]');
     const err = received.errors.find((e) => e.message === 'boom in service')!;
+    assert.equal(err.userId, 'u2@acme.io', 'the error carries the request user');
+    assert.equal(err.tenantId, 'org_acme', 'and its tenant');
     assert.equal(err.handled, false);
     const frame = err.frames.find((f) => f.inApp);
     assert.ok(frame?.context?.lines.some((l) => l.includes('boom in service')), 'source lines attached');
@@ -161,6 +164,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   await t.test('4xx via next(err) is a handled error', () => {
     assert.equal(received.errors.find((x) => x.message === 'nope')!.handled, true);
     assert.equal(byName('GET /missing')[0].failed, false);
+    assert.equal(byName('GET /missing')[0].tenantId, null, 'no tenant without one');
   });
 
   await t.test('fastify thrown error captured', () => {
@@ -191,7 +195,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(b.key, 'test-key');
     assert.equal(b.body.service.id, 'test-svc');
     assert.equal(b.body.service.version, '9.9.9');
-    assert.equal(b.body.sdk!.version, '0.17.5');
+    assert.equal(b.body.sdk!.version, '0.18.0');
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('express@5')));
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('fastify@5')));
   });

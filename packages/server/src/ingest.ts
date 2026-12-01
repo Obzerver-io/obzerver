@@ -19,12 +19,12 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         node = excluded.node, frameworks = CASE WHEN excluded.frameworks = '[]' THEN services.frameworks ELSE excluded.frameworks END,
         instances = excluded.instances`),
     trace: db.prepare(`INSERT INTO traces(trace_id, span_id, parent_span_id, service, version, instance, kind, name, method, route, path,
-      status, duration, ts, user_id, failed, error_class, fingerprint, error_message, queue, queue_wait, attempt, sampled, data, env)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      status, duration, ts, user_id, failed, error_class, fingerprint, error_message, queue, queue_wait, attempt, sampled, data, env, tenant_id)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     span: db.prepare(`INSERT INTO spans(trace_row, trace_id, span_id, parent_id, service, name, kind, ts, start, duration, self, count, error,
       system, host, statement, operation, version, env) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     error: db.prepare(`INSERT INTO errors(ts, service, version, instance, trace_id, fingerprint, class, message, stack, frames, handled,
-      http_status, operation, kind, user_id, code, env) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      http_status, operation, kind, user_id, code, env, tenant_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     groupInsert: db.prepare(`INSERT INTO error_groups(fingerprint, class, message, service, operation, first_seen, last_seen, count, first_version, handled)
       VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`),
     groupUpdate: db.prepare(`UPDATE error_groups SET last_seen = MAX(last_seen, ?), count = count + 1, message = ?,
@@ -104,7 +104,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
           str(t.traceId, 64), str(t.spanId, 32), str(t.parentSpanId, 32), service, version, instance,
           t.kind === 'job' ? 'job' : 'http', str(t.name, 300) || 'unknown', str(t.method, 12), str(t.route, 300), str(t.path, 500),
           num(t.status), num(t.duration), ts, str(t.userId, 200), t.failed ? 1 : 0, str(t.errorClass, 200), str(t.fingerprint, 32),
-          str(t.errorMessage, 300), str(t.queue, 100), num(t.queueWait), num(t.attempt), t.spans ? 1 : 0, JSON.stringify(data), env,
+          str(t.errorMessage, 300), str(t.queue, 100), num(t.queueWait), num(t.attempt), t.spans ? 1 : 0, JSON.stringify(data), env, str(t.tenantId, 200),
         );
         counts.traces++;
         for (const s of list(t.spans)) {
@@ -155,7 +155,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
           found({ ts, source: 'error', rule, logger: null, level: 'error', operation: str(e.operation, 300), traceId: str(e.traceId, 64), sample: msg.text || stack.text || '', count: 1, detectedBy: 'server' });
         }
         st.error.run(ts, service, version, instance, str(e.traceId, 64), str(e.fingerprint, 32), str(e.class, 200), msg.text,
-          stack.text, json(e.frames), handled, num(e.httpStatus ?? e.status), str(e.operation, 300), str(e.kind, 20), str(e.userId, 200), str(e.code, 100), env);
+          stack.text, json(e.frames), handled, num(e.httpStatus ?? e.status), str(e.operation, 300), str(e.kind, 20), str(e.userId, 200), str(e.code, 100), env, str(e.tenantId, 200));
         counts.errors++;
         const g = db.get<{ status: string; resolved_at: number | null }>('SELECT status, resolved_at FROM error_groups WHERE fingerprint = ?', e.fingerprint);
         if (!g) {

@@ -2,6 +2,28 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.18.0
+
+### Added
+- **Tenants.** Users belong to the tenant your app says (organization, account, workspace), not only to an email domain:
+  - SDK: the `http.getTenantId(req)` option and `obzerver.setTenant(id)` (for jobs too). With neither, `req.user.tenantId`, `tenant_id`, `orgId`, `organizationId` or `org_id` is used when present, like `req.user.id` for the user.
+  - OpenTelemetry: the `tenant.id` attribute, on the request's span or any span of the request.
+  - Stored with each request and error (`tenant_id`); the wire format has `tenantId` on traces and errors.
+- **Users:** "By customer (email domain)" is now **By tenant**. A tenant's numbers count its requests, with or without a user, and its users. Requests without a tenant are still grouped by the user's email domain, marked *email domain*. Clicking a tenant lists its users.
+- The user list has a **Tenant** column (with "+N" when a user acted for more than one), and the filter matches tenants too.
+- The user page's subtitle names the user's tenants (or the email domain, marked), each linking to its users.
+- Incidents list the **tenants** affected (`tenants` in `GET /api/issues/:id`, before `customers`).
+- The demo's users belong to tenants (Acme, Globex…); every tenth user has none, to show the email-domain fallback.
+
+### Changed
+- `GET /api/users?groupBy=tenant` returns `{ tenant, guessed, users, calls, failed, failureRate, lastSeen }`; `groupBy=customer` still works and returns the same.
+- **Upgrading:** the index the dashboard reads windows from gains `tenant_id`, so the first start after the upgrade rebuilds it once (about a minute per 10 million requests).
+
+### Fixed
+- Errors carry the request's user when it comes from `http.getUserId` or `req.user` (before, only from `setUser()`).
+- Switching the Users list between users and tenants no longer shows the other list's rows for a moment.
+- A process that opened a database file could not exit by itself (the background checkpoint thread kept it alive).
+
 ## v0.17.5
 
 ### Added

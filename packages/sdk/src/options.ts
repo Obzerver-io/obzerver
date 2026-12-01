@@ -17,6 +17,9 @@ export interface HttpOptions {
   ignore?: IgnoreRule[];
   /** Return an opaque user id for the Users view. Receives the Express req or Fastify request. */
   getUserId?: ((req: any) => string | number | null | undefined) | null;
+  /** Return the tenant (organization, account, workspace) the request belongs to. Receives the Express req or Fastify request.
+   * Without it, `req.user.tenantId`, `tenant_id`, `orgId` or `organizationId` is used when present. */
+  getTenantId?: ((req: any) => string | number | null | undefined) | null;
   capture?: false | CaptureOptions;
 }
 
@@ -103,7 +106,7 @@ export interface ResolvedOptions {
   forwardLogs: boolean;
   spanCollapse: false | { threshold: number; keepSlowest: number };
   sourceContext: false | SourceContextOptions;
-  http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
+  http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
   graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
 }

@@ -177,7 +177,7 @@ CREATE TABLE IF NOT EXISTS issues (
 `;
 
 /** The columns of the covering index the dashboard reads windows from. */
-export const WINDOW_COLUMNS = 'kind, ts, duration, failed, status, service, name, method, env, queue_wait, user_id, sampled';
+export const WINDOW_COLUMNS = 'kind, ts, duration, failed, status, service, name, method, env, queue_wait, user_id, sampled, tenant_id';
 
 /** A span's place in a version's profile: a query (by statement), an outbound host, or a method. */
 export const profileKey = (kind: string, name: string, statement: string | null, host: string | null): string =>
@@ -269,7 +269,7 @@ export class Db {
     // Telemetry rows carry the environment they came from (0.11.1), so every view can filter by it.
     const ENV: Array<[string, string]> = [['env', 'TEXT']];
     const add: Record<string, Array<[string, string]>> = {
-      traces: ENV, spans: ENV, errors: ENV, logs: ENV, metrics: ENV,
+      traces: [...ENV, ['tenant_id', 'TEXT']], spans: ENV, errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: ENV,
       runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'],
       ],
@@ -284,8 +284,13 @@ export class Db {
     }
     this.raw.exec('CREATE INDEX IF NOT EXISTS issues_ext ON issues(ext_provider, ext_id)');
     this.raw.exec('CREATE INDEX IF NOT EXISTS traces_env_ts ON traces(env, ts)');
+    // 0.18: tenants set by the app (getTenantId, setTenant, the OTLP tenant.id attribute).
+    this.raw.exec('CREATE INDEX IF NOT EXISTS traces_tenant ON traces(tenant_id, ts) WHERE tenant_id IS NOT NULL');
     // 0.16: every column the dashboard's numbers need, so a window is read from this index alone (no table
     // rows, whose JSON detail makes them large). It starts with (kind, ts), so it replaces traces_kind_ts.
+    // 0.18 added tenant_id to it: an older index is rebuilt once, under the same name.
+    const win = this.raw.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'traces_window'").get() as { sql: string } | undefined;
+    if (win && !win.sql.includes('tenant_id')) this.raw.exec('DROP INDEX traces_window');
     this.raw.exec(`CREATE INDEX IF NOT EXISTS traces_window ON traces(${WINDOW_COLUMNS})`);
     this.raw.exec('DROP INDEX IF EXISTS traces_kind_ts');
     // 0.16: per app version, totals kept at ingest (and taken back out by retention), so the release list and

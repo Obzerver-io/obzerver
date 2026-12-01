@@ -52,7 +52,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Jobs** | **Automatic** for BullMQ workers, `node-cron` and `cron` (no code changes): every run is a job with its own trace, failures, queue wait and attempt number. Anything else: wrap it once with `obzerver.job()`. |
 | **Services** | Own time and total time per service class method, route handler and middleware, plus share of total own time. Classes exported from `*.service.ts` / `*.repository.ts` files are picked up **automatically** (`autoInstrument`); any other class takes one `instrument(MyClass)`. |
 | **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. |
-| **Users** | Per-user failure rate, activity replay grouped into sessions, common paths, roll-up by customer (email domain). |
+| **Users** | Per-user failure rate, last seen, activity replay grouped into sessions (all of a user's sessions on their own page), common paths, roll-up by tenant: the one your app sets, or the email domain when it sets none. |
 | **Profiler** | Per app (all instances or one): **Memory** (heap used, heap total, RSS, with GC pauses underneath), **Memory utilization** (against the tighter of the V8 heap limit and the container's memory limit), **CPU utilization** (against the container's CPU quota or the cores), **CPU time** split into user and system, and **event loop** delay and utilization. Release deploys are marked on every chart. Each card shows the change since the previous period. Click a point to rank the operations running at that moment by deviation from their baseline, or shift+click to pin it and compare. |
 | **Custom metrics** | Counters, gauges and summaries with labels. |
 | **Releases** | Each `serviceVersion` compared with the previous one. Verdict is **Regression / Changed / Clean / Not enough data**, with evidence (new error groups, routes that went quiet, latency, **memory leaks**: heap growing MB/hour since the release, memory, CPU and event-loop shifts) and **what changed in the code** (queries/methods/hosts that are new, gone, more frequent or slower). |
@@ -95,7 +95,10 @@ import type { Request } from 'express';
 init({
   serviceId: 'shop-api',                     // or OBZERVER_SERVICE
   // serviceVersion is inferred: OBZERVER_VERSION, CI commit, .git, …
-  http: { getUserId: (req: Request & { user?: { id: string } }) => req.user?.id },
+  http: {
+    getUserId: (req: Request & { user?: { id: string } }) => req.user?.id,
+    getTenantId: (req: Request & { user?: { orgId: string } }) => req.user?.orgId, // optional
+  },
 });
 ```
 
@@ -157,6 +160,7 @@ This works self-hosted and on Vercel.
 - **Requests and jobs:** each request (SERVER span) is a request execution, named by its route (`http.route`). Each message handled (CONSUMER span) is a job run.
 - **Inside a request:** spans with `db.*` are queries, CLIENT spans with `http.*` or `url.*` are outbound calls, and the rest are methods.
 - **Errors:** `exception` events become errors, grouped by class and in-app frames. Python, .NET, Java and Node stack traces are read.
+- **Users and tenants:** `enduser.id` (or `user.id`) on the request's span is its user. `tenant.id` is its tenant, on that span or any span of the request (for example the one active in your auth middleware).
 - **App details:** the resource gives the app's name, version, environment and instance, and the instrumentation in use gives its framework (FastAPI, Next.js, ASP.NET Core…).
 
 **Grouping a request's spans:** exporters send spans as they end, several exports at a time, so a request's spans can arrive just before or just after the request's own span. A request is written 2 s after its span arrives, together with every span of its trace that has arrived by then. Spans that never find their request are dropped after a minute. `/healthz` counts them under `otlp` and names the last few.
@@ -185,12 +189,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.17.5`), the minor line (`0.17`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.18.0`), the minor line (`0.18`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.17
+  ghcr.io/kfiross/obzerver:0.18
 ```
 
 Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
@@ -203,7 +207,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.17.5`.
+- **Pinning a version:** `OBZERVER_VERSION=0.18.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -249,13 +253,14 @@ What the image does:
 | `redaction` | on | Built-in key and pattern redaction (passwords in `key=value`, `key: value` and JSON form, connection-string passwords, auth headers, cookies, bearer/JWT, AWS, GitHub, Stripe, Slack and Google keys, PEM private keys, card numbers with a Luhn check) plus your own `keys` and `patterns`. Secrets found in logs and error messages are also reported (rule and place, never the value): see *Secrets in logs* |
 | `http.ignore` | `['/favicon.ico']` | Strings, regexes, `{ method, path }` or predicates |
 | `http.getUserId` | `req.user.id`/`sub` | Users view |
+| `http.getTenantId` | `req.user.tenantId`/`tenant_id`/`orgId`/`organizationId`/`org_id` | The user's tenant (organization, account, workspace) in the Users view, user pages and incidents. Without one, the email domain is shown as the tenant, marked *email domain*. `obzerver.setTenant(id)` sets it from your code (jobs too) |
 | `http.capture` | headers on failure | `{ headers: [...], body: true \| { maxBytes }, slowerThanMs: 2000 }` |
 | `graphql.captureDocument` | `true` | Send each operation's query text (comments and whitespace removed, cut to 4 KB, redacted). Variables are never sent |
 | `graphql.resolverSpans` | `true` | A span for every resolver the schema defines (default property resolvers get none) |
 | `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `graphql`, `console` |
 | `enabled` | `true` | `false` makes the SDK a no-op |
 
-API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
+API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `setTenant(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
 
 How it works: the SDK gives every incoming request on any `http`/`https` server its own `AsyncLocalStorage` context, so plain `http.createServer` apps are traced too. Express is instrumented through its public `Router`/`Route` prototypes, preserving handler arity so error handlers still work. Fastify is instrumented via `onRoute`/`onRequest`/`onError` hooks. Database drivers and job libraries (BullMQ `Worker`, `node-cron`, `cron`'s `CronJob`) are patched at the prototype level; ESM `import`s of them are routed to the patched copy with `module.registerHooks`, so `import { Worker } from 'bullmq'` is covered too. Telemetry the SDK can't send because of a crash is spooled to disk and sent on next start.
 
@@ -560,7 +565,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.17.5`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.18.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

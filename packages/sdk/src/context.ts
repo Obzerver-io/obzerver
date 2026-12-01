@@ -63,6 +63,7 @@ export class Trace {
   readonly openSpans: Array<(err?: unknown) => void> = [];
   logs = 0;
   userId: string | null = null;
+  tenantId: string | null = null;
   readonly sampled: boolean;
   finished = false;
   /** Created by an auto-instrumentation (BullMQ, cron) rather than a manual job() wrapper. */

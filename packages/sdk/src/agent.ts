@@ -97,6 +97,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
     http: {
       ignore: options.http?.ignore ?? ['/favicon.ico'],
       getUserId: options.http?.getUserId ?? null,
+      getTenantId: options.http?.getTenantId ?? null,
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
@@ -110,6 +111,7 @@ interface EmitFields {
   path?: string | null;
   status: number | null;
   userId?: string | null;
+  tenantId?: string | null;
   unhandled?: boolean;
   failed?: boolean;
   failMessage?: string | null;
@@ -364,6 +366,13 @@ export class Agent implements AgentHooks {
         if (!userId && this.options.http.getUserId) userId = (this.options.http.getUserId(fwReq) ?? null) as string | null;
         if (!userId && fwReq.user) userId = (fwReq.user.id ?? fwReq.user.sub ?? fwReq.user.userId ?? null) as string | null;
       } catch { /* user hook failed */ }
+      let tenantId = trace.tenantId;
+      try {
+        if (!tenantId && this.options.http.getTenantId) tenantId = (this.options.http.getTenantId(fwReq) ?? null) as string | null;
+        const u = fwReq.user;
+        if (!tenantId && u && typeof u === 'object') tenantId = (u.tenantId ?? u.tenant_id ?? u.orgId ?? u.organizationId ?? u.org_id ?? null) as string | null;
+      } catch { /* tenant hook failed */ }
+      if (tenantId != null) trace.tenantId = String(tenantId);
       const unhandled = status >= 500 || gqlFailed;
       const duration = trace.root.duration;
       const errorEvents = trace.errors.map((e) => {
@@ -393,7 +402,7 @@ export class Agent implements AgentHooks {
         graphql: gql ? { ...gql, document: gql.document ? this.redactor.string(gql.document) : undefined } : undefined,
         failMessage: gqlFailed ? `${gql!.errors} GraphQL error${gql!.errors === 1 ? '' : 's'} in the response` : null,
         method, route: route || '(unmatched)', path: this.redactor.string(trace.path), status,
-        userId: userId != null ? String(userId) : null, unhandled, capture, errorEvents,
+        userId: userId != null ? String(userId) : null, tenantId: tenantId != null ? String(tenantId) : null, unhandled, capture, errorEvents,
         slow: !!cap && duration >= cap.slowerThanMs,
       });
     } catch (e) { this.debug('finishHttp failed', e); }
@@ -411,6 +420,7 @@ export class Agent implements AgentHooks {
       operation: route || trace?.name || null,
       kind: trace ? trace.kind : 'process',
       userId: trace?.userId ? String(trace.userId) : null,
+      tenantId: trace?.tenantId ? String(trace.tenantId) : null,
     };
   }
 
@@ -482,7 +492,7 @@ export class Agent implements AgentHooks {
     const failed = !!(f.unhandled || f.failed);
     const keepSpans = trace.sampled || failed || f.errorEvents.length > 0 || f.slow;
     const firstErr = f.errorEvents.find((e) => !e.handled) || f.errorEvents[0];
-    for (const ev of f.errorEvents) this.transport.push('errors', { ...ev, ts: Math.round(trace.start) });
+    for (const ev of f.errorEvents) this.transport.push('errors', { ...ev, userId: ev.userId || f.userId || null, tenantId: ev.tenantId || f.tenantId || null, ts: Math.round(trace.start) });
     this.transport.push('traces', {
       traceId: trace.traceId,
       spanId: trace.root.id,
@@ -496,6 +506,7 @@ export class Agent implements AgentHooks {
       ts: Math.round(trace.start),
       duration: +trace.root.duration.toFixed(3),
       userId: f.userId || (trace.userId ? String(trace.userId) : null),
+      tenantId: f.tenantId || (trace.tenantId ? String(trace.tenantId) : null),
       failed,
       errorClass: firstErr ? firstErr.class : null,
       fingerprint: firstErr ? firstErr.fingerprint : null,

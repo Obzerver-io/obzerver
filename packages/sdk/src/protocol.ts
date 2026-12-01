@@ -65,6 +65,8 @@ export interface WireTrace {
   ts: number;
   duration: number;
   userId: string | null;
+  /** The tenant (organization, account) the user acted for. Without it the dashboard groups users by email domain. */
+  tenantId?: string | null;
   failed: boolean;
   errorClass: string | null;
   fingerprint: string | null;
@@ -95,6 +97,7 @@ export interface WireError {
   operation?: string | null;
   kind?: string;
   userId?: string | null;
+  tenantId?: string | null;
   version?: string | null;
 }
 

@@ -636,11 +636,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (issue.sourceType === 'error' && issue.sourceRef) {
       const g = db.get('SELECT * FROM error_groups WHERE fingerprint = ?', issue.sourceRef);
       if (g) {
-        const users = db.all<{ user_id: string }>('SELECT DISTINCT user_id FROM errors WHERE fingerprint = ? AND user_id IS NOT NULL LIMIT 200', issue.sourceRef).map((x) => x.user_id);
+        const who = db.all<{ user_id: string | null; tenant_id: string | null }>('SELECT DISTINCT user_id, tenant_id FROM errors WHERE fingerprint = ? AND (user_id IS NOT NULL OR tenant_id IS NOT NULL) LIMIT 500', issue.sourceRef);
+        const users = [...new Set(who.map((x) => x.user_id).filter((u): u is string => !!u))].slice(0, 200);
         incident = {
           error: `${g.class}: ${g.message}`, operation: g.operation as string | null, start: g.first_seen as number, end: g.status === 'resolved' ? (g.resolved_at as number) : null,
           lastSeen: g.last_seen as number, introducedIn: g.first_version as string | null, occurrences: g.count as number, users,
-          customers: [...new Set(users.filter((u) => u.includes('@')).map((u) => u.split('@')[1]))],
+          tenants: Q.tenantsOfErrors(who),
         };
       }
     }

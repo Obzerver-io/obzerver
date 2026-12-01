@@ -18,7 +18,7 @@ export default function UserDetail() {
   return (
     <div className="flex flex-col gap-4">
       <Link to={link('/users')} className="text-mute hover:text-ink text-[12px] -mb-2">← Users</Link>
-      <PageHeader title={id} sub={id.includes('@') ? `customer ${id.split('@')[1]}` : undefined} right={<LastSeen ts={data.lastSeen} />} />
+      <PageHeader title={id} sub={data.tenants.length ? <span className="inline-flex items-center gap-1.5">tenant {data.tenants.map((t: string, i: number) => <span key={t}>{i > 0 && ', '}<Link to={link(`/users?tenant=${encodeURIComponent(t)}`)} className="text-ink2 hover:text-ink">{t}</Link></span>)}{data.tenantGuessed && <span className="text-[10.5px] text-mute border border-line rounded px-1 py-[0.5px]">email domain</span>}</span> : undefined} right={<LastSeen ts={data.lastSeen} />} />
       <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-3">
         <Stat label="Actions in window" value={num(data.actionCount)} />
         <Stat label="Failed" value={num(data.failedCount)} color={data.failedCount ? '#ff8a8a' : undefined} />

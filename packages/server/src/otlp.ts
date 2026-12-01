@@ -398,6 +398,8 @@ function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used
 
   const failed = job ? entry.status === 2 : (status != null ? status >= 500 : entry.status === 2);
   const userId = str(first(a, 'enduser.id', 'user.id'));
+  // The tenant can be set on whichever span was active when the app knew it (often a middleware's).
+  const tenantId = str(first(a, 'tenant.id', 'enduser.tenant')) ?? (() => { for (const x of all) { const v = str(first(x.attrs, 'tenant.id', 'enduser.tenant')); if (v) return v; } return null; })();
   const errors: WireError[] = [];
   for (const s of all) {
     for (const e of s.events) {
@@ -408,14 +410,14 @@ function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used
       const frames = framesOf(stack);
       errors.push({
         ts: e.time || s.end, class: cls.split('.').pop() || cls, message, stack, frames, fingerprint: fingerprintOf(cls, message, frames),
-        status, handled: !failed, code: null, httpStatus: status, traceId: entry.traceId, operation: name, kind: job ? 'job' : 'http', userId, version,
+        status, handled: !failed, code: null, httpStatus: status, traceId: entry.traceId, operation: name, kind: job ? 'job' : 'http', userId, tenantId, version,
       });
     }
   }
   const main = failed ? errors[errors.length - 1] : undefined;
   const trace: WireTrace = {
     traceId: entry.traceId, spanId: entry.spanId, parentSpanId: entry.parentId, kind: job ? 'job' : 'http', name,
-    method, route: route ?? urlPath, path: urlPath, status, ts: entry.start, duration: us(Math.max(0, entry.end - entry.start)), userId, failed,
+    method, route: route ?? urlPath, path: urlPath, status, ts: entry.start, duration: us(Math.max(0, entry.end - entry.start)), userId, tenantId, failed,
     errorClass: main?.class ?? (failed && entry.statusMessage ? 'Error' : null), fingerprint: main?.fingerprint ?? null, errorMessage: main?.message ?? (failed ? entry.statusMessage || null : null),
     queue: job ? str(first(a, 'messaging.destination.name')) : null, queueWait: null, attempt: null, sampled: true, spans,
     tags: { otel: entry.scope || true },

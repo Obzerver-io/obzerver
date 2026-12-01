@@ -33,6 +33,8 @@ export interface Obzerver {
   instrument<T>(target: T, name?: string): T;
   tag(key: string | Record<string, unknown>, value?: unknown): void;
   setUser(id: string | number | null): void;
+  /** The tenant (organization, account, workspace) of the current request or job. */
+  setTenant(id: string | number | null): void;
   captureError(error: unknown, extra?: { handled?: boolean; operation?: string }): void;
   log(level: 'debug' | 'info' | 'warn' | 'error', message: string, attrs?: Record<string, unknown>): void;
   currentTraceId(): string | null;
@@ -97,6 +99,7 @@ const obzerver: Obzerver = {
     else s.trace.tags[key] = value;
   },
   setUser(id) { const t = ctx.currentTrace(); if (t) t.userId = id == null ? null : String(id); },
+  setTenant(id) { const t = ctx.currentTrace(); if (t) t.tenantId = id == null ? null : String(id); },
   captureError(err, extra) { agent?.captureError(err, extra); },
   log(level, message, attrs) { agent?.recordLog(level, message, 'app', attrs); },
   currentTraceId() { return agent ? agent.currentTraceId() : null; },
@@ -126,5 +129,5 @@ const obzerver: Obzerver = {
 // CommonJS consumers get the API object itself (`require('@obzerver/node').init()`),
 // ESM consumers can use the default export or named functions.
 export default obzerver;
-export const { init, span, startSpan, wrap, instrument, tag, setUser, captureError, log, currentTraceId, job, cron, bullmq, metrics, fastify, pino, flush } = obzerver;
+export const { init, span, startSpan, wrap, instrument, tag, setUser, setTenant, captureError, log, currentTraceId, job, cron, bullmq, metrics, fastify, pino, flush } = obzerver;
 export { Agent };

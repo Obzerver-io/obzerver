@@ -18,6 +18,14 @@ const chance = (p: number): boolean => rnd() < p;
 
 const DOMAINS = ['acme.io', 'globex.com', 'initech.dev', 'umbrella.co', 'hooli.xyz', 'stark.industries', 'wayne.enterprises'];
 const USERS = Array.from({ length: 160 }, (_, i) => `user${i + 1}@${DOMAINS[i % DOMAINS.length]}`);
+// The tenant the app reports for each user (its organization); every tenth user has none, so the dashboard
+// falls back to the email domain for them.
+const TENANT_NAMES: Record<string, string> = { 'acme.io': 'Acme', 'globex.com': 'Globex', 'initech.dev': 'Initech', 'umbrella.co': 'Umbrella', 'hooli.xyz': 'Hooli', 'stark.industries': 'Stark Industries', 'wayne.enterprises': 'Wayne Enterprises' };
+const tenantOf = (user: string | null | undefined): string | null => {
+  if (!user) return null;
+  const n = Number(user.slice(4, user.indexOf('@')));
+  return n % 10 === 0 ? null : TENANT_NAMES[user.slice(user.indexOf('@') + 1)] ?? null;
+};
 
 interface AddOptions { at?: number; advance?: boolean; error?: string; count?: number }
 
@@ -111,7 +119,7 @@ const ERR: Record<'coupon' | 'declined' | 'notFound' | 'timeout' | 'pdf' | 'smtp
 function errorEvent(e: SeedError, trace: Pick<WireTrace, 'ts' | 'traceId' | 'kind'>, op: string, userId: string | null, version: string, handled: boolean): WireError {
   return {
     ts: trace.ts, class: e.class, message: e.message, stack: `${e.class}: ${e.message}\n${e.frames.map((f) => `    at ${f.fn} (${f.file}:${f.line}:${f.col})`).join('\n')}`,
-    frames: e.frames, fingerprint: e.fingerprint, status: e.status, handled, code: null, httpStatus: e.status, traceId: trace.traceId, operation: op, kind: trace.kind, userId, version,
+    frames: e.frames, fingerprint: e.fingerprint, status: e.status, handled, code: null, httpStatus: e.status, traceId: trace.traceId, operation: op, kind: trace.kind, userId, tenantId: tenantOf(userId), version,
   };
 }
 
@@ -119,6 +127,7 @@ function baseTrace(t: TraceBuilder, fields: Partial<WireTrace> & Pick<WireTrace,
   return {
     spanId: t.root.id, parentSpanId: null, method: null, route: null, path: null, status: null, userId: null, failed: false,
     errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: true, spans: t.spans, ...fields,
+    tenantId: fields.tenantId ?? tenantOf(fields.userId),
   };
 }
 

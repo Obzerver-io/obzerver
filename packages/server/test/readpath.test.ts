@@ -214,6 +214,43 @@ test('user sessions: split after 30 minutes, numbered from the oldest, latest 4 
   assert.equal(Q.user(db, { from: t0 - 3600e3, to: t0 - 1, service: null }, 'sess@x.io').lastSeen, at[9]);
 });
 
+test('tenants: set by the app, else the email domain; per user and grouped', () => {
+  const w: Q.Window = { from: now - 3600e3, to: now, service: 'tenants' };
+  const at = now - 30 * 60e3;
+  const tr = (userId: string | null, tenantId: string | null, failed = false) => one({ name: 'GET /t', method: 'GET', route: '/t', ts: at, userId, tenantId, failed, status: failed ? 500 : 200 });
+  ingest({ sdk: { name: 't', version: '0' }, service: { id: 'tenants', instance: 't', environment: 'production' }, traces: [
+    tr('ann@gmail.com', 'org_a'), tr('ann@gmail.com', 'org_a', true), tr('bob@corp.io', 'org_a'), // one tenant, two domains
+    tr('cy@corp.io', null), tr('cy@corp.io', null), // no tenant: its domain
+    tr('dee@corp.io', 'org_b'), tr(null, 'org_b'), // a tenant's request without a user counts for it
+    tr('svc-42', null), // neither
+  ] } as never);
+  const groups = Q.users(db, w, { groupBy: 'tenant' }).map((r: Json) => [r.tenant, r.guessed, r.users, r.calls, r.failed]);
+  assert.deepEqual(groups, [['org_a', false, 2, 3, 1], ['corp.io', true, 1, 2, 0], ['org_b', false, 1, 2, 0], ['(no tenant)', true, 1, 1, 0]]);
+  assert.deepEqual(Q.users(db, w, { groupBy: 'customer' }), Q.users(db, w, { groupBy: 'tenant' }), "'customer' still works");
+  const byUser = Object.fromEntries(Q.users(db, w).map((r: Json) => [r.userId, [r.tenant, r.tenantGuessed]]));
+  assert.deepEqual(byUser, { 'ann@gmail.com': ['org_a', false], 'bob@corp.io': ['org_a', false], 'cy@corp.io': ['corp.io', true], 'dee@corp.io': ['org_b', false], 'svc-42': [null, false] });
+  assert.deepEqual([Q.user(db, w, 'ann@gmail.com').tenants, Q.user(db, w, 'ann@gmail.com').tenantGuessed], [['org_a'], false]);
+  assert.deepEqual([Q.user(db, w, 'cy@corp.io').tenants, Q.user(db, w, 'cy@corp.io').tenantGuessed], [['corp.io'], true]);
+  assert.deepEqual(Q.tenantsOfErrors([{ user_id: 'a@x.io', tenant_id: 'org_a' }, { user_id: 'b@x.io', tenant_id: null }, { user_id: 'c', tenant_id: null }, { user_id: 'd@y.io', tenant_id: 'org_a' }]), ['org_a', 'x.io']);
+});
+
+test('an older database gets tenant_id in its window index, under the same name', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'obz-idx-'));
+  const file = join(dir, 'old.db');
+  const old = new Db(file);
+  old.raw.exec('DROP INDEX traces_window');
+  old.raw.exec('CREATE INDEX traces_window ON traces(kind, ts, duration, failed, status, service, name, method, env, queue_wait, user_id, sampled)');
+  old.close();
+  const db2 = new Db(file);
+  const sql = (db2.raw.prepare("SELECT sql FROM sqlite_master WHERE name = 'traces_window'").get() as { sql: string }).sql;
+  assert.match(sql, /tenant_id/);
+  db2.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('release numbers per version are the same', () => {
   for (const r of Q.releases(db, { from: now - 6 * 3600e3, to: now, service: null }) as Json[]) {
     const rows = db.all<{ duration: number; status: number | null; ts: number }>("SELECT duration, status, ts FROM traces WHERE service = ? AND version IS ? AND kind = 'http'", r.service, r.version);
