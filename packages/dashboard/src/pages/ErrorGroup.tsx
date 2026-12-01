@@ -86,7 +86,7 @@ export default function ErrorGroup() {
           { key: 'u', label: 'User', render: (o: any) => o.user_id || '—' },
           { key: 's', label: 'Status', render: (o: any) => o.http_status ?? '—' },
           { key: 'm', label: 'Message', render: (o: any) => <span className="text-mute truncate inline-block max-w-[380px] align-middle">{o.message}</span> },
-          { key: 'x', label: '', render: (o: any) => o.execution_id ? <span className="link">trace →</span> : null },
+          { key: 'x', label: '', render: (o: any) => o.execution_id ? <span className="link whitespace-nowrap">See trace →</span> : null },
         ]} />
       </Card>
     </div>

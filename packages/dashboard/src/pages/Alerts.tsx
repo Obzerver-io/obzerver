@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { Bell, Plus, Pencil, Trash2, Send, Play } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Bell, Plus, Trash2, Send, Play, ChevronDown, X } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { time, num } from '../lib/format';
@@ -31,6 +31,7 @@ const SCOPED = new Set(['error_rate', 'p95_latency', 'avg_latency', 'throughput'
 export default function Alerts() {
   const win = useWin();
   const link = useLinkQS();
+  const nav = useNavigate();
   const [sp] = useSearchParams();
   const rules = useApi<{ types: Record<string, any>; rules: Rule[] }>('/api/alerts', [win.tick]);
   const events = useApi<any[]>(`/api/alerts/events${sp.get('rule') ? `?rule=${sp.get('rule')}` : ''}`, [win.tick]);
@@ -52,19 +53,19 @@ export default function Alerts() {
         <DataTable rows={rules.data.rules} rowKey={(r) => r.id!}
           cols={[
             { key: 's', label: 'State', render: (r) => !r.enabled ? <StateTag kind="neutral">disabled</StateTag> : r.state === 'firing' ? <StateTag kind="crit">firing</StateTag> : <StateTag kind="good">ok</StateTag> },
-            { key: 'n', label: 'Rule', render: (r) => <div><div className="font-medium">{r.name}</div><div className="text-mute text-[11.5px]">{types[r.type]?.family} · {types[r.type]?.label}{r.params.mode === 'anomaly' ? ' · anomaly' : r.params.threshold != null && r.type !== 'silence' ? ` ${r.params.op || '>'} ${r.params.threshold}${unit(r.type)}` : ''}{r.params.windowMin ? ` over ${r.params.windowMin}m` : ''}{r.params.service ? ` · ${r.params.service}` : ''}{r.params.route ? ` ${r.params.route}` : ''}</div></div> },
+            { key: 'n', label: 'Rule', render: (r) => <div className="group cursor-pointer" role="button" tabIndex={0} title={r.type === 'slo_burn' ? 'Managed by its SLO' : 'Edit rule'}
+                onClick={() => (r.type === 'slo_burn' ? nav(link(`/slos?id=${r.params.sloId}`)) : setEdit(r))}
+                onKeyDown={(e) => { if (e.key === 'Enter') (r.type === 'slo_burn' ? nav(link(`/slos?id=${r.params.sloId}`)) : setEdit(r)); }}>
+                <div className="font-medium group-hover:underline underline-offset-4 decoration-[#6a6a80]">{r.name}</div><div className="text-mute text-[11.5px] group-hover:underline underline-offset-4 decoration-[#4a4a5c]">{types[r.type]?.family} · {types[r.type]?.label}{r.params.mode === 'anomaly' ? ' · anomaly' : r.params.threshold != null && r.type !== 'silence' ? ` ${r.params.op || '>'} ${r.params.threshold}${unit(r.type)}` : ''}{r.params.windowMin ? ` over ${r.params.windowMin}m` : ''}{r.params.service ? ` · ${r.params.service}` : ''}{r.params.route ? ` ${r.params.route}` : ''}</div></div> },
             { key: 'v', label: 'Current', num: true, render: (r) => r.type === 'new_error_group' || r.type === 'secret_leak' ? <span className="text-mute">event</span> : r.last_value != null ? `${num(Math.round(r.last_value * 100) / 100)}${unit(r.type) ? ` ${unit(r.type)}` : ''}` : '—' },
             { key: 'c', label: 'Channels', render: (r) => <div className="flex gap-1">{r.channels.map((c: any, i: number) => <span key={i} className="pill">{c.type}</span>)}{r.create_issue && <span className="pill">issue</span>}</div> },
             { key: 'ch', label: 'Last change', num: true, render: (r) => <span className="text-mute"><Ago ts={r.last_change} /></span> },
             { key: 'a', label: '', render: (r) => (
               <div className="flex justify-end gap-1">
                 <button className="btn btn-ghost h-7 px-2" title="Send test notification" onClick={async () => { const res = await api<any>(`/api/alerts/${r.id}/test`, { method: 'POST' }); alertResult(res.deliveries); }}><Send size={13} /></button>
-                {r.type === 'slo_burn' ? (
-                  <Link className="btn btn-ghost h-7 px-2 text-[11.5px]" to={link(`/slos?id=${r.params.sloId}`)} title="Managed by its SLO">Edit SLO</Link>
-                ) : (<>
-                  <button className="btn btn-ghost h-7 px-2" title="Edit" onClick={() => setEdit(r)}><Pencil size={13} /></button>
+                {r.type !== 'slo_burn' && (
                   <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (confirmDelete(r.name)) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); reload(); } }}><Trash2 size={13} /></button>
-                </>)}
+                )}
               </div>
             ) },
           ]} />
@@ -86,6 +87,41 @@ export default function Alerts() {
   );
 }
 
+const EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+
+/** Addresses as chips: typed text becomes a chip on Enter, comma, space or blur; Backspace on an empty input removes the last one. */
+export function EmailChips({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
+  const list = value.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+  const [text, setText] = useState('');
+  const commit = (raw: string) => {
+    const add = raw.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean).filter((x) => !list.includes(x));
+    if (add.length) onChange([...list, ...add].join(', '));
+    setText('');
+  };
+  const remove = (x: string) => onChange(list.filter((y) => y !== x).join(', '));
+  return (
+    <div className="input !h-auto min-h-[34px] flex flex-wrap items-center gap-1.5 py-1 cursor-text" onClick={(e) => (e.currentTarget.querySelector('input') as HTMLInputElement)?.focus()}>
+      {list.map((x) => {
+        const ok = EMAIL.test(x);
+        return (
+          <span key={x} className={`inline-flex items-center gap-1 rounded-md border pl-2 pr-1 py-[1px] text-[12px] ${ok ? 'border-line2 bg-[#1f1f2a] text-ink' : 'border-[#ff8a8a66] bg-[#ff8a8a14] text-[#ff9b9b]'}`} title={ok ? x : 'Not an email address'}>
+            {x}
+            <button type="button" className="rounded hover:bg-[#ffffff14] p-0.5 text-mute hover:text-ink" aria-label={`Remove ${x}`} onClick={(e) => { e.stopPropagation(); remove(x); }}><X size={11} /></button>
+          </span>
+        );
+      })}
+      <input className="flex-1 min-w-[140px] bg-transparent outline-none text-[13px] py-0.5" value={text} placeholder={list.length ? '' : placeholder}
+        onChange={(e) => { const v = e.target.value; if (/[,;\s]$/.test(v)) commit(v); else setText(v); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') { e.preventDefault(); commit(text); }
+          else if (e.key === 'Backspace' && !text && list.length) remove(list[list.length - 1]);
+        }}
+        onPaste={(e) => { const t = e.clipboardData.getData('text'); if (/[,;\s]/.test(t)) { e.preventDefault(); commit(text + t); } }}
+        onBlur={() => commit(text)} />
+    </div>
+  );
+}
+
 /** Recipients field that warns when SMTP is not configured yet. */
 export function EmailField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
   const { data } = useApi<{ email: { configured: boolean } }>('/api/settings');
@@ -93,8 +129,8 @@ export function EmailField({ value, onChange }: { value: string; onChange: (v: s
   return (
     <Field label="Email to" hint={data && !data.email.configured
       ? <span>Email is not configured yet. <Link className="link" to={link('/integrations/email')}>Set up SMTP in Integrations</Link> first.</span>
-      : 'Comma-separated addresses'}>
-      <input className="input" placeholder="oncall@company.com, ops@company.com" value={value} onChange={(e) => onChange(e.target.value)} />
+      : 'Press Enter or comma after each address'}>
+      <EmailChips value={value} onChange={onChange} placeholder="oncall@company.com" />
     </Field>
   );
 }
@@ -105,14 +141,41 @@ function alertResult(d: any[]) {
 }
 function confirmDelete(name: string) { return window.confirm(`Delete rule "${name}"?`); }
 
+type Step = 'definition' | 'condition' | 'notify' | 'silence';
+
+/** One step of the rule editor: a numbered dot on the timeline, its title, a summary on the right, and its fields when open. */
+function StepItem({ n, title, summary, open, last, onOpen, children }: { n: number; title: string; summary: React.ReactNode; open: boolean; last?: boolean; onOpen: () => void; children: React.ReactNode }) {
+  return (
+    <div className="relative pl-10">
+      {!last && <span className="absolute left-[13px] top-8 bottom-0 w-px bg-line" aria-hidden />}
+      <span className={`absolute left-0 top-2.5 w-[27px] h-[27px] rounded-full grid place-items-center text-[12px] font-semibold border transition-colors ${open ? 'bg-brand border-brand text-white' : 'bg-[#16161e] border-line2 text-ink2'}`}>{n}</span>
+      <div className={`rounded-lg transition-colors ${open ? 'bg-[#1a1a24] border border-[#2a2a37]' : 'border border-transparent'}`}>
+      <button type="button" aria-expanded={open} onClick={onOpen}
+        className={`w-full flex items-center gap-3 text-left rounded-lg px-3 py-2.5 transition-colors ${open ? '' : 'hover:bg-[#17171f] cursor-pointer'}`}>
+        <span className="text-[13.5px] font-semibold text-ink shrink-0">{title}</span>
+        <span className="flex-1 min-w-0 text-right text-[12px] text-mute truncate">{summary}</span>
+        <ChevronDown size={15} className={`shrink-0 text-mute transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && <div className="px-3 pt-1 pb-4 grid grid-cols-2 gap-3">{children}</div>}
+      </div>
+      <div className="h-2" />
+    </div>
+  );
+}
+
+const hourLabel = (h: number) => `${String(h).padStart(2, '0')}:00`;
+
 function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Record<string, any>; onClose: () => void; onSaved: () => void }) {
   const win = useWin();
   const [r, setR] = useState<Rule>(JSON.parse(JSON.stringify(rule)));
   const [err, setErr] = useState('');
+  const [step, setStep] = useState<Step>('definition');
   const setP = (k: string, v: any) => setR({ ...r, params: { ...r.params, [k]: v } });
   const webhook = r.channels.find((c) => c.type === 'webhook')?.url || '';
   const slack = r.channels.find((c) => c.type === 'slack')?.url || '';
   const emailTo = r.channels.find((c) => c.type === 'email')?.to || '';
+  const emails = emailTo.split(/[,;\s]+/).filter(Boolean).filter((x) => EMAIL.test(x));
+  const badEmails = emailTo.split(/[,;\s]+/).filter(Boolean).filter((x) => !EMAIL.test(x));
   const setEmail = (to: string) => {
     const rest = r.channels.filter((c) => c.type !== 'email');
     setR({ ...r, channels: to.trim() ? [...rest, { type: 'email', to }] : rest });
@@ -122,7 +185,22 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
     setR({ ...r, channels: url ? [...rest, { type, url }] : rest });
   };
   const mute = r.params.mute || {};
+  const t = types[r.type] || {};
+  const unit = t.unit || '';
+  const params = PARAMS[r.type] || [];
+  // Summaries for the step headers.
+  const defSummary = [t.label, r.params.service, r.params.route].filter(Boolean).join(' · ');
+  const condSummary = !params.length ? 'Fires on every occurrence'
+    : r.params.mode === 'anomaly' ? `Unusual vs. its baseline${r.params.windowMin ? ` over ${r.params.windowMin}m` : ''}`
+    : [r.params.threshold != null && r.type !== 'silence' && r.type !== 'job_silence' ? `${r.params.op || '>'} ${r.params.threshold}${unit}` : null,
+       r.type === 'silence' || r.type === 'job_silence' ? `No data for ${r.params.windowMin ?? '—'}m` : r.params.windowMin ? `over ${r.params.windowMin}m` : null,
+       r.params.minRequests ? `at least ${r.params.minRequests} ${r.type.startsWith('job') ? 'runs' : 'requests'}` : null,
+       r.params.pattern ? `"${r.params.pattern}"` : null, r.params.metric || null].filter(Boolean).join(' · ');
+  const notifySummary = ['In-app', slack && 'Slack', webhook && 'Webhook', emails.length && `${emails.length} email${emails.length === 1 ? '' : 's'}`, r.create_issue && 'opens an issue'].filter(Boolean).join(' · ');
+  const silenceSummary = mute.from != null && mute.to != null ? `Muted daily ${hourLabel(mute.from)}–${hourLabel(mute.to)} UTC` : 'Always notifies';
+  const families = Object.entries(types).filter(([k]) => k !== 'slo_burn').reduce((m, [k, v]: any) => { (m[v.family] ||= []).push([k, v]); return m; }, {} as Record<string, [string, any][]>);
   const save = async () => {
+    if (badEmails.length) { setStep('notify'); setErr(`Fix or remove ${badEmails.length === 1 ? 'this address' : 'these addresses'}: ${badEmails.join(', ')}`); return; }
     try {
       const body = { ...r, channels: r.channels.some((c) => c.type === 'inapp') ? r.channels : [{ type: 'inapp' }, ...r.channels] };
       if (r.id) await api(`/api/alerts/${r.id}`, { method: 'PUT', json: body }); else await api('/api/alerts', { method: 'POST', json: body });
@@ -131,52 +209,62 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
   };
   return (
     <Modal open onClose={onClose} title={r.id ? 'Edit alert rule' : 'New alert rule'} wide>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Name"><input className="input" value={r.name} placeholder={types[r.type]?.label} onChange={(e) => setR({ ...r, name: e.target.value })} /></Field>
-        <Field label="Type">
-          <select className="select" value={r.type} onChange={(e) => setR({ ...r, type: e.target.value, params: { windowMin: 10 } })}>
-            {Object.entries(types).filter(([k]) => k !== 'slo_burn').map(([k, t]: any) => <option key={k} value={k}>{t.family} — {t.label}</option>)}
-          </select>
-        </Field>
-        {SCOPED.has(r.type) && (<>
-          <Field label="Application (optional)">
-            <select className="select" value={r.params.service || ''} onChange={(e) => setP('service', e.target.value || undefined)}>
-              <option value="">All applications</option>{win.meta?.services.map((s) => <option key={s.id}>{s.id}</option>)}
+      <div className="flex flex-col">
+        <StepItem n={1} title="Definition" summary={defSummary} open={step === 'definition'} onOpen={() => setStep('definition')}>
+          <Field label="Name"><input className="input" value={r.name} placeholder={t.label} onChange={(e) => setR({ ...r, name: e.target.value })} /></Field>
+          <Field label="What to watch">
+            <select className="select" value={r.type} onChange={(e) => setR({ ...r, type: e.target.value, params: { windowMin: 10 } })}>
+              {Object.entries(families).map(([fam, list]) => <optgroup key={fam} label={fam}>{list.map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</optgroup>)}
             </select>
           </Field>
-          <Field label="Route / job (optional)" hint='e.g. "POST /checkout"'><input className="input" value={r.params.route || ''} onChange={(e) => setP('route', e.target.value || undefined)} /></Field>
-        </>)}
-        {(PARAMS[r.type] || []).map((p) => (
-          <Field key={p.key} label={p.label} hint={p.hint}>
-            {p.type === 'select' ? (
-              <select className="select" value={r.params[p.key] ?? p.options![0]} onChange={(e) => setP(p.key, e.target.value)}>{p.options!.map((o) => <option key={o}>{o}</option>)}</select>
-            ) : p.type === 'levels' ? (
-              <div className="flex gap-2 h-[30px] items-center">{['error', 'warn', 'info', 'debug'].map((lv) => (
-                <label key={lv} className="flex items-center gap-1"><input type="checkbox" checked={(r.params.levels || []).includes(lv)} onChange={(e) => setP('levels', e.target.checked ? [...(r.params.levels || []), lv] : (r.params.levels || []).filter((x: string) => x !== lv))} />{lv}</label>
-              ))}</div>
-            ) : (
-              <input className="input" type={p.type === 'number' ? 'number' : 'text'} value={r.params[p.key] ?? ''} onChange={(e) => setP(p.key, p.type === 'number' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)} />
-            )}
-          </Field>
-        ))}
-      </div>
-      <div className="mt-4 pt-4 border-t border-line grid grid-cols-2 gap-3">
-        <div className="col-span-2 text-[12px] font-semibold">Notify</div>
-        <Field label="Slack incoming webhook URL"><input className="input" placeholder="https://hooks.slack.com/services/…" value={slack} onChange={(e) => setChannel('slack', e.target.value)} /></Field>
-        <Field label="Generic webhook URL" hint="POSTs JSON { rule, state, value, message, link }"><input className="input" placeholder="https://…" value={webhook} onChange={(e) => setChannel('webhook', e.target.value)} /></Field>
-        <div className="col-span-2"><EmailField value={emailTo} onChange={(v) => setEmail(v)} /></div>
-        <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={r.create_issue} onChange={(e) => setR({ ...r, create_issue: e.target.checked })} />Open an issue when it fires</label>
-        <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={r.enabled} onChange={(e) => setR({ ...r, enabled: e.target.checked })} />Enabled</label>
-        <div className="col-span-2 flex items-center gap-2 text-[12.5px] flex-wrap">
-          <span className="text-ink2">Mute daily (UTC) from</span>
-          <input className="input w-16" type="number" min={0} max={23} value={mute.from ?? ''} onChange={(e) => setP('mute', { ...mute, from: e.target.value === '' ? undefined : Number(e.target.value) })} />
-          <span className="text-ink2">to</span>
-          <input className="input w-16" type="number" min={0} max={24} value={mute.to ?? ''} onChange={(e) => setP('mute', { ...mute, to: e.target.value === '' ? undefined : Number(e.target.value) })} />
-          <span className="text-mute">hours (leave empty for no mute)</span>
-        </div>
+          {SCOPED.has(r.type) && (<>
+            <Field label="Application" hint="Leave on All to watch every application">
+              <select className="select" value={r.params.service || ''} onChange={(e) => setP('service', e.target.value || undefined)}>
+                <option value="">All applications</option>{win.meta?.services.map((s) => <option key={s.id}>{s.id}</option>)}
+              </select>
+            </Field>
+            <Field label="Route or job" hint='Optional, e.g. "POST /checkout"'><input className="input" value={r.params.route || ''} placeholder="All routes" onChange={(e) => setP('route', e.target.value || undefined)} /></Field>
+          </>)}
+        </StepItem>
+        <StepItem n={2} title="Condition" summary={condSummary} open={step === 'condition'} onOpen={() => setStep('condition')}>
+          {!params.length && <div className="col-span-2 text-[12.5px] text-ink2">This rule has nothing to set: it fires each time it happens.</div>}
+          {params.map((p) => (
+            <Field key={p.key} label={p.label} hint={p.hint}>
+              {p.type === 'select' ? (
+                <select className="select" value={r.params[p.key] ?? p.options![0]} onChange={(e) => setP(p.key, e.target.value)}>{p.options!.map((o) => <option key={o}>{o}</option>)}</select>
+              ) : p.type === 'levels' ? (
+                <div className="flex gap-3 h-[34px] items-center">{['error', 'warn', 'info', 'debug'].map((lv) => (
+                  <label key={lv} className="flex items-center gap-1.5 text-[12.5px]"><input type="checkbox" checked={(r.params.levels || []).includes(lv)} onChange={(e) => setP('levels', e.target.checked ? [...(r.params.levels || []), lv] : (r.params.levels || []).filter((x: string) => x !== lv))} />{lv}</label>
+                ))}</div>
+              ) : (
+                <input className="input" type={p.type === 'number' ? 'number' : 'text'} value={r.params[p.key] ?? ''} onChange={(e) => setP(p.key, p.type === 'number' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)} />
+              )}
+            </Field>
+          ))}
+        </StepItem>
+        <StepItem n={3} title="Notify" summary={notifySummary} open={step === 'notify'} onOpen={() => setStep('notify')}>
+          <div className="col-span-2 text-[12px] text-mute -mb-1">Always shown in-app. Add any of these:</div>
+          <Field label="Slack incoming webhook URL"><input className="input" placeholder="https://hooks.slack.com/services/…" value={slack} onChange={(e) => setChannel('slack', e.target.value)} /></Field>
+          <Field label="Webhook URL" hint="POSTs JSON { rule, state, value, message, link }"><input className="input" placeholder="https://…" value={webhook} onChange={(e) => setChannel('webhook', e.target.value)} /></Field>
+          <div className="col-span-2"><EmailField value={emailTo} onChange={(v) => setEmail(v)} /></div>
+          <label className="col-span-2 flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={r.create_issue} onChange={(e) => setR({ ...r, create_issue: e.target.checked })} />Open an issue when it fires</label>
+        </StepItem>
+        <StepItem n={4} title="Silence window" summary={silenceSummary} open={step === 'silence'} last onOpen={() => setStep('silence')}>
+          <div className="col-span-2 flex items-center gap-2 text-[12.5px] flex-wrap">
+            <span className="text-ink2">Don't notify daily from</span>
+            <input className="input w-20" type="number" min={0} max={23} placeholder="22" value={mute.from ?? ''} onChange={(e) => setP('mute', { ...mute, from: e.target.value === '' ? undefined : Number(e.target.value) })} />
+            <span className="text-ink2">to</span>
+            <input className="input w-20" type="number" min={0} max={24} placeholder="7" value={mute.to ?? ''} onChange={(e) => setP('mute', { ...mute, to: e.target.value === '' ? undefined : Number(e.target.value) })} />
+            <span className="text-mute">o'clock, UTC</span>
+          </div>
+          <div className="col-span-2 text-mute text-[11.5px]">The rule still evaluates and shows in-app; only the notifications wait. Leave empty to always notify.</div>
+        </StepItem>
       </div>
       {err && <div className="text-[#ff8a8a] mt-3">{err}</div>}
-      <div className="flex justify-end gap-2 mt-4"><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={save}>Save rule</button></div>
+      <div className="flex items-center justify-between gap-2 mt-4 pt-4 border-t border-line">
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={r.enabled} onChange={(e) => setR({ ...r, enabled: e.target.checked })} />Enabled</label>
+        <div className="flex gap-2"><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={save}>Save rule</button></div>
+      </div>
     </Modal>
   );
 }

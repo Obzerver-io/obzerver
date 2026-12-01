@@ -9,7 +9,7 @@ import { createServer } from '../dist/server.js';
 type Json = Record<string, any>;
 
 const payload = (service: string, environment?: string) => ({
-  sdk: { name: '@obzerver/node', version: '0.18.4' },
+  sdk: { name: '@obzerver/node', version: '0.18.5' },
   service: { id: service, version: '1.0.0', instance: 'h:1', environment },
   traces: [{
     traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http', name: 'GET /', method: 'GET', route: '/', path: '/',

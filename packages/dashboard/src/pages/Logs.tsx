@@ -3,8 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ScrollText, Search, Radio } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { time, ms, num } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, Empty } from '../components/ui';
+import { time, ms, num, exactTime } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, Empty, HoverTip } from '../components/ui';
 import { TimeChart, ChartCard, STATUS } from '../components/charts';
 
 const LEVEL_COLOR: Record<string, string> = { error: STATUS.crit, fatal: STATUS.crit, warn: STATUS.warn, info: '#5aa2f0', debug: '#82829a', trace: '#82829a' };
@@ -13,12 +13,12 @@ export function LogLine({ l, offset, showService }: { l: any; offset?: number; s
   const link = useLinkQS();
   return (
     <div className="flex gap-3 px-3.5 py-[5px] border-b border-[#1b1b23] hover:bg-[#16161e] text-[12px] items-start" style={l.level === 'error' || l.level === 'fatal' ? { background: 'rgba(208,59,59,.05)' } : undefined}>
-      <span className="mono text-mute shrink-0 text-[11.5px] tabular-nums">{offset != null ? `+${ms(Math.max(0, offset))}` : time(l.ts)}</span>
+      <HoverTip tip={exactTime(l.ts)} underline="hover" className="mono text-mute shrink-0 text-[11.5px] tabular-nums">{offset != null ? `+${ms(Math.max(0, offset))}` : time(l.ts)}</HoverTip>
       <span className="mono shrink-0 w-[42px] text-[11px] font-semibold uppercase" style={{ color: LEVEL_COLOR[l.level] || '#aaa' }}>{l.level}</span>
       {showService && <span className="text-ink2 shrink-0 w-[92px] truncate">{l.service}</span>}
       {l.logger && <span className="text-mute shrink-0 max-w-[120px] truncate">[{l.logger}]</span>}
       <span className="mono text-[12px] flex-1 min-w-0 whitespace-pre-wrap break-words text-[#d8d8e2]">{l.message}{l.attrs && <span className="text-mute"> {JSON.stringify(l.attrs)}</span>}</span>
-      {l.executionId && offset == null && <Link to={link(`/executions/${l.executionId}`)} className="link shrink-0 text-[11.5px]">trace →</Link>}
+      {l.executionId && offset == null && <Link to={link(`/executions/${l.executionId}`)} className="link shrink-0 text-[11.5px]">See trace →</Link>}
     </div>
   );
 }
@@ -57,7 +57,7 @@ export default function Logs() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<ScrollText size={18} className="text-brand" />} title="Logs" sub="Every line is tied to the request or job that wrote it." />
-      {data && <ChartCard title="Volume by level" series={series}><TimeChart data={data.series} series={series} height={120} fmt={(v) => num(v)} /></ChartCard>}
+      {data && <div className="-mt-4"><ChartCard title="Volume by level" series={series}><TimeChart data={data.series} series={series} height={180} fmt={(v) => num(v)} /></ChartCard></div>}
       <Card pad={false} title={
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); const n = new URLSearchParams(sp); if (q) n.set('q', q); else n.delete('q'); setSp(n, { replace: true }); }}>
           <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><input className="input pl-8 w-[320px] h-7" placeholder="Search messages… (Enter)" value={q} onChange={(e) => setQ(e.target.value)} /></div>

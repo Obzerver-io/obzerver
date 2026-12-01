@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.18.5
+
+### Changed
+- **Logs:** a line's time is underlined on hover and shows the full date and time in a tooltip, like every "time ago" (on a request's page too, where it shows "+1.00ms").
+- **Logs:** "Volume by level" is taller (180px, from 120px) and sits closer to the page title.
+- "trace →" reads **"See trace →"**, in Logs and in an error's occurrences.
+- **Alerts:** a rule's name and description are the link to edit it (underlined on hover); the pencil button is gone. An SLO's rule opens its SLO.
+- **The alert rule editor is a timeline of four steps:** Definition (name, what to watch, application, route), Condition, Notify and Silence window. Each opens like an accordion (opening one closes the others; the open one is a tinted card, title and fields together) and shows a summary on its right: "Unusual vs. its baseline over 15m", "In-app · 2 emails · opens an issue", "Muted daily 22:00–07:00 UTC". "What to watch" is grouped by family; Enabled sits next to Save.
+- **Email recipients are chips**, with an × to remove one. An address becomes a chip on Enter, comma, space or blur, and Backspace removes the last one. An invalid address shows in red, and the rule won't save until it's fixed. The SLO editor uses the same field.
+- Dialogs are announced as dialogs to screen readers (`role="dialog"`).
+
 ## v0.18.4
 
 What a request carried, on its page. This release is v0.18.4-alpha01 and v0.18.4-alpha02 together (details below).

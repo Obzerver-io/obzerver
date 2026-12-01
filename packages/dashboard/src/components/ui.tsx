@@ -290,7 +290,7 @@ export function Modal({ open, onClose, title, children, wide }: { open: boolean;
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[8vh] px-4" style={{ background: 'rgba(5,5,8,.7)' }} onMouseDown={onClose}>
-      <div className={`card w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} shadow-2xl`} onMouseDown={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined} className={`card w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} shadow-2xl`} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-4 py-3 border-b border-line"><div className="font-semibold">{title}</div><button className="btn btn-ghost h-7 px-2" onClick={onClose}>✕</button></div>
         <div className="p-4 max-h-[75vh] overflow-auto">{children}</div>
       </div>
