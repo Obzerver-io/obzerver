@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.18.4
+
+What a request carried, on its page. This release is v0.18.4-alpha01 and v0.18.4-alpha02 together (details below).
+
+### Highlights
+- **Request details** on every HTTP request's page, like the GraphQL operation card: the route params (`id = 1969` for `/products/:id`), the query string as a table, and the body, with a copy button. The card is titled "Request details" with the method and path beside the title, and lists Services in trace, Spans, Route and Status.
+- **The body's shape on every request**, recorded by the SDK (`http.requestDetails`, on by default): its keys and value types without values, so you see what a client sent without storing customer data. It's shown when the body itself isn't recorded.
+- **The full body on every request, opt-in:** `http.capture.body: 'always'` (redacted, 4 KB). `body: true` still records it on failed or slow requests only.
+- **Layout:** the three cards at the top sit side by side at the same height; with a body, Request details takes two columns and the other two cards stack beside it.
+- Everything is redacted inside your process before it's sent, and the server limits what it stores.
+
 ## v0.18.4-alpha02
 
 ### Changed
