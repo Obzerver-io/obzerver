@@ -162,9 +162,7 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
 }) {
   const [sort, setSort] = useState(initialSort);
   const [dir, setDir] = useState<'asc' | 'desc'>(initialDir);
-  const [size, setSizeState] = useState<number>(() => {
-    try { const v = Number(localStorage.getItem('obz.pageSize')); return PAGE_SIZES.includes(v) ? v : 20; } catch { return 20; }
-  });
+  const [size, saveSize] = usePageSize();
   const [page, setPage] = useState(0);
   const [seen, setSeen] = useState(resetKey);
   if (seen !== resetKey) { setSeen(resetKey); setPage(0); }
@@ -180,7 +178,7 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
   // The height of a row, measured, so the space kept for missing rows matches real ones.
   const [rowH, setRowH] = useState(41);
   const measure = (el: HTMLTableRowElement | null) => { if (el) { const h = el.getBoundingClientRect().height; if (h > 0 && Math.abs(h - rowH) > 0.5) setRowH(h); } };
-  const setSize = (n: number) => { setSizeState(n); setPage(0); try { localStorage.setItem('obz.pageSize', String(n)); } catch { /* private mode */ } };
+  const setSize = (n: number) => { saveSize(n); setPage(0); };
   const sorted = useMemo(() => {
     const c = cols.find((x) => x.key === sort);
     if (!c || !c.sort) return rows;
@@ -234,25 +232,39 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
         </tbody>
       </table>
     </div>
-    {paged && (
-      <div className="flex items-center justify-between gap-3 px-3 pt-3 pb-1 text-[12px] text-mute">
-        <div className="flex items-center gap-2">
-          <span>Rows per page</span>
-          <div className="seg" role="group" aria-label="Rows per page">
-            {PAGE_SIZES.map((n) => <button key={n} type="button" className={n === size ? 'on' : ''} aria-pressed={n === size} onClick={() => setSize(n)}>{n}</button>)}
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="tabular-nums">{sorted.length ? `${num(at * size + 1)}–${num(Math.min(sorted.length, (at + 1) * size))} of ${num(sorted.length)}` : `0 ${noun}`}</span>
-          <button type="button" className="btn h-7" disabled={at === 0} onClick={() => setPage(at - 1)}>Prev</button>
-          <button type="button" className="btn h-7" disabled={at >= pages - 1} onClick={() => setPage(at + 1)}>Next</button>
-        </div>
-      </div>
-    )}
+    {paged && <Pager total={sorted.length} page={at} size={size} onPage={setPage} onSize={setSize} noun={noun} />}
     </>
   );
 }
-const PAGE_SIZES = [10, 20, 50];
+export const PAGE_SIZES = [10, 20, 50];
+
+/** The page size chosen in this browser (shared by every paged list). */
+export function usePageSize(): [number, (n: number) => void] {
+  const [size, set] = useState<number>(() => {
+    try { const v = Number(localStorage.getItem('obz.pageSize')); return PAGE_SIZES.includes(v) ? v : 20; } catch { return 20; }
+  });
+  return [size, (n: number) => { set(n); try { localStorage.setItem('obz.pageSize', String(n)); } catch { /* private mode */ } }];
+}
+
+/** Rows per page, "1–20 of 160", Prev / Next. */
+export function Pager({ total, page, size, onPage, onSize, noun = 'rows' }: { total: number; page: number; size: number; onPage: (p: number) => void; onSize: (n: number) => void; noun?: string }) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  return (
+    <div className="flex items-center justify-between gap-3 px-3 pt-3 pb-1 text-[12px] text-mute">
+      <div className="flex items-center gap-2">
+        <span>Rows per page</span>
+        <div className="seg" role="group" aria-label="Rows per page">
+          {PAGE_SIZES.map((n) => <button key={n} type="button" className={n === size ? 'on' : ''} aria-pressed={n === size} onClick={() => onSize(n)}>{n}</button>)}
+        </div>
+      </div>
+      <div className="flex items-center gap-3">
+        <span className="tabular-nums">{total ? `${num(page * size + 1)}–${num(Math.min(total, (page + 1) * size))} of ${num(total)}` : `0 ${noun}`}</span>
+        <button type="button" className="btn h-7" disabled={page === 0} onClick={() => onPage(page - 1)}>Prev</button>
+        <button type="button" className="btn h-7" disabled={page >= pages - 1} onClick={() => onPage(page + 1)}>Next</button>
+      </div>
+    </div>
+  );
+}
 const num = (n: number) => n.toLocaleString('en-US');
 
 /** Horizontal share bar, used inline in tables. */

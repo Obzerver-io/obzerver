@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.17.5
+
+### Added
+- **Sessions page** for a user (`/users/:id/sessions`, "All sessions (N) →" in the Activity replay header): every session in the window, newest first, in pages of 10 / 20 / 50. On large screens the page is 80% wide. Each session is a row like the replay's session headers; a click opens its actions under it, like an accordion (opening one closes the others; `?session=N` links to an open one).
+- `GET /api/users/:id/sessions[?session=N]`.
+
+### Changed
+- **User page:**
+  - **Last seen** at the top right: how long ago and the exact time, with a green dot while the user is active (under 5 minutes). It is the user's last action anywhere, not only in the window.
+  - **Activity replay shows the latest 4 sessions**; the rest are on the sessions page.
+  - Session headers are white and read "Session #4 · 4/6 11:24 (48m)": the session's number (counted from the oldest in the window), its start (day/month) and its length, with the number of actions on the right and a red badge with the failures at the end.
+  - Sessions and the numbers above them (actions, failed, sessions) count every action in the window; before, only the newest 300.
+
 ## v0.17.4
 
 ### Changed

@@ -191,6 +191,29 @@ test('an execution is ranked against its route with the same numbers', () => {
   assert.deepEqual(got, { samples: d.length, avg: avg(d), p50: round(percentile(d, 50)), p95: round(percentile(d, 95)), slowerThanPct: round((d.filter((x) => x < ex.duration).length / d.length) * 100, 0) });
 });
 
+test('user sessions: split after 30 minutes, numbered from the oldest, latest 4 replayed', () => {
+  const t0 = now - 6 * 3600e3;
+  // Seven sessions: gaps of exactly 30 minutes stay in a session, longer gaps start a new one.
+  const at = [0, 10, 40, 75, 76, 120, 200, 260, 291, 330].map((m) => t0 + m * 60e3);
+  ingest({ sdk: { name: 't', version: '0' }, service: { id: 'edge', instance: 'e', environment: 'production' }, traces:
+    at.map((ts, i) => one({ name: 'GET /s', method: 'GET', route: '/s', ts, userId: 'sess@x.io', failed: i === 3, status: i === 3 ? 500 : 200 })) } as never);
+  const w: Q.Window = { from: now - 7 * 3600e3, to: now, service: null };
+  const u = Q.user(db, w, 'sess@x.io');
+  assert.equal(u.sessionCount, 7);
+  assert.equal(u.actionCount, 10);
+  assert.equal(u.failedCount, 1);
+  assert.equal(u.lastSeen, at[at.length - 1]);
+  assert.deepEqual(u.sessions.map((s: Json) => [s.n, s.actions, s.items.length]), [[7, 1, 1], [6, 1, 1], [5, 1, 1], [4, 1, 1]]);
+  const all = Q.userSessions(db, w, 'sess@x.io');
+  assert.deepEqual(all.sessions.map((s: Json) => [s.n, s.start, s.end, s.actions, s.failed]), [
+    [7, at[9], at[9], 1, 0], [6, at[8], at[8], 1, 0], [5, at[7], at[7], 1, 0], [4, at[6], at[6], 1, 0], [3, at[5], at[5], 1, 0], [2, at[3], at[4], 2, 1], [1, at[0], at[2], 3, 0]]);
+  assert.equal(all.session, null);
+  const two = Q.userSessions(db, w, 'sess@x.io', 2).session!;
+  assert.deepEqual(two.items.map((a: Json) => a.ts), [at[4], at[3]]);
+  // Last seen is not limited to the window.
+  assert.equal(Q.user(db, { from: t0 - 3600e3, to: t0 - 1, service: null }, 'sess@x.io').lastSeen, at[9]);
+});
+
 test('release numbers per version are the same', () => {
   for (const r of Q.releases(db, { from: now - 6 * 3600e3, to: now, service: null }) as Json[]) {
     const rows = db.all<{ duration: number; status: number | null; ts: number }>("SELECT duration, status, ts FROM traces WHERE service = ? AND version IS ? AND kind = 'http'", r.service, r.version);

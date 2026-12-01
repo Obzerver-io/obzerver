@@ -955,24 +955,67 @@ export function users(db: Db, w: Window, { groupBy }: { groupBy?: string } = {})
   }).sort((a, b) => b.calls - a.calls);
 }
 
+/** A gap longer than this between two actions starts a new session. */
+export const SESSION_GAP = 30 * 60e3;
+/** Sessions the user page replays; the rest are on the sessions page. */
+export const REPLAY_SESSIONS = 4;
+
+export interface UserSession { n: number; start: number; end: number; actions: number; failed: number }
+
+/** Every session of a user in the window, oldest first, numbered from 1. */
+function sessionsOf(db: Db, w: Window, id: string): UserSession[] {
+  const s = scope(w);
+  const rows = db.all<{ ts: number; failed: number }>(`SELECT ts, failed FROM traces WHERE user_id = ? AND ${s.sql} ORDER BY ts`, id, ...s.args);
+  const out: UserSession[] = [];
+  for (const r of rows) {
+    const cur = out[out.length - 1];
+    if (cur && r.ts - cur.end <= SESSION_GAP) { cur.end = r.ts; cur.actions++; cur.failed += r.failed ? 1 : 0; }
+    else out.push({ n: out.length + 1, start: r.ts, end: r.ts, actions: 1, failed: r.failed ? 1 : 0 });
+  }
+  return out;
+}
+
+type Action = { id: number; ts: number; name: string; kind: string; status: number | null; duration: number; failed: number; error_message: string | null; trace_id: string };
+
+function actionsBetween(db: Db, w: Window, id: string, from: number, to: number, limit = 1000): Action[] {
+  const s = scope({ ...w, from: Math.max(w.from, from), to: Math.min(w.to, to) });
+  return db.all<Action>(`SELECT id, ts, name, kind, status, duration, failed, error_message, trace_id FROM traces WHERE user_id = ? AND ${s.sql} ORDER BY ts DESC LIMIT ${limit}`, id, ...s.args);
+}
+
+/** Newest session first, each with its actions newest first. */
+function withActions(db: Db, w: Window, id: string, list: UserSession[]) {
+  return list.map((x) => ({ ...x, items: actionsBetween(db, w, id, x.start, x.end) }));
+}
+
 export function user(db: Db, w: Window, id: string) {
   const s = scope(w);
-  const actions = db.all<{ id: number; ts: number; name: string; kind: string; status: number | null; duration: number; failed: number; error_message: string | null; trace_id: string }>(
-    `SELECT id, ts, name, kind, status, duration, failed, error_message, trace_id FROM traces WHERE user_id = ? AND ${s.sql} ORDER BY ts DESC LIMIT 300`, id, ...s.args);
+  const all = sessionsOf(db, w, id);
   const ops = db.all<{ name: string; calls: number; failed: number; avg: number }>(`SELECT name, COUNT(*) calls, SUM(failed) failed, AVG(duration) avg FROM traces WHERE user_id = ? AND ${s.sql} GROUP BY name ORDER BY calls DESC`, id, ...s.args);
   const errors = db.all(`SELECT fingerprint, class, MAX(message) message, COUNT(*) n FROM errors WHERE user_id = ? AND ${s.sql} GROUP BY fingerprint ORDER BY n DESC`, id, ...s.args);
-  // Paths: consecutive action transitions within 30 minutes.
-  const chron = [...actions].reverse();
+  // Last seen anywhere, not only in this window.
+  const last = db.get<{ ts: number | null }>(`SELECT MAX(ts) ts FROM traces WHERE user_id = ?${scopeBase(w).sql}`, id, ...scopeBase(w).args)!.ts;
+  // Paths: consecutive action transitions within a session, over the newest 300 actions.
+  const chron = actionsBetween(db, w, id, w.from, w.to, 300).reverse();
   const paths = new Map<string, number>();
   for (let i = 1; i < chron.length; i++) {
-    if (chron[i].ts - chron[i - 1].ts > 30 * 60e3) continue;
+    if (chron[i].ts - chron[i - 1].ts > SESSION_GAP) continue;
     const k = `${chron[i - 1].name} → ${chron[i].name}`;
     paths.set(k, (paths.get(k) || 0) + 1);
   }
   return {
-    userId: id, actions, operations: ops.map((o) => ({ ...o, avg: round(o.avg) })), errors,
+    userId: id, lastSeen: last, sessionCount: all.length,
+    actionCount: sum(all.map((x) => x.actions)), failedCount: sum(all.map((x) => x.failed)),
+    sessions: withActions(db, w, id, all.slice(-REPLAY_SESSIONS).reverse()),
+    operations: ops.map((o) => ({ ...o, avg: round(o.avg) })), errors,
     paths: [...paths.entries()].map(([path, n]) => ({ path, n })).sort((a, b) => b.n - a.n).slice(0, 15),
   };
+}
+
+/** All of a user's sessions in the window, newest first; with `n`, also the actions of session `n`. */
+export function userSessions(db: Db, w: Window, id: string, n?: number) {
+  const all = sessionsOf(db, w, id);
+  const pick = n ? all.find((x) => x.n === n) : undefined;
+  return { userId: id, sessions: [...all].reverse(), session: pick ? withActions(db, w, id, [pick])[0] : null };
 }
 
 // ------------------------------------------------------------------ runtime & metrics

@@ -1,8 +1,9 @@
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ms, num, time } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, OpName, StatusBadge, Stat } from '../components/ui';
+import { num } from '../lib/format';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, OpName, Stat } from '../components/ui';
+import { SessionBlock, LastSeen, type Session } from '../components/sessions';
 
 export default function UserDetail() {
   const { id = '' } = useParams();
@@ -12,40 +13,24 @@ export default function UserDetail() {
   const { data, error } = useApi<any>(`/api/users/${encodeURIComponent(id)}${win.q()}`, [win.tick]);
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
-  const failed = data.actions.filter((a: any) => a.failed).length;
-  // Group consecutive actions into sessions (gap > 30 min).
-  const sessions: any[][] = [];
-  for (const a of data.actions) {
-    const cur = sessions[sessions.length - 1];
-    if (cur && cur[cur.length - 1].ts - a.ts < 30 * 60e3) cur.push(a); else sessions.push([a]);
-  }
+  const sessions: Session[] = data.sessions;
+  const more = data.sessionCount > sessions.length;
   return (
     <div className="flex flex-col gap-4">
       <Link to={link('/users')} className="text-mute hover:text-ink text-[12px] -mb-2">← Users</Link>
-      <PageHeader title={id} sub={id.includes('@') ? `customer ${id.split('@')[1]}` : undefined} />
+      <PageHeader title={id} sub={id.includes('@') ? `customer ${id.split('@')[1]}` : undefined} right={<LastSeen ts={data.lastSeen} />} />
       <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-3">
-        <Stat label="Actions in window" value={num(data.actions.length)} />
-        <Stat label="Failed" value={num(failed)} color={failed ? '#ff8a8a' : undefined} />
-        <Stat label="Sessions" value={num(sessions.length)} />
+        <Stat label="Actions in window" value={num(data.actionCount)} />
+        <Stat label="Failed" value={num(data.failedCount)} color={data.failedCount ? '#ff8a8a' : undefined} />
+        <Stat label="Sessions" value={num(data.sessionCount)} />
         <Stat label="Distinct errors" value={num(data.errors.length)} />
       </div>
       <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
-        <Card title="Activity replay" sub="newest first, grouped into sessions" pad={false} className="@5xl:col-span-2">
+        <Card title="Activity replay" sub={more ? `latest ${sessions.length} of ${num(data.sessionCount)} sessions, newest first` : 'newest first'} pad={false} className="@5xl:col-span-2"
+          right={data.sessionCount > 0 && <Link to={link(`/users/${encodeURIComponent(id)}/sessions`)} className="text-[12px] text-ink2 hover:text-ink border border-line hover:border-line2 rounded-md px-2.5 py-1 whitespace-nowrap">All sessions ({num(data.sessionCount)}) →</Link>}>
           {sessions.length === 0 ? <Empty title="No activity in this window" /> : (
             <div className="max-h-[560px] overflow-auto">
-              {sessions.map((s, i) => (
-                <div key={i}>
-                  <div className="px-3.5 py-1.5 text-[11px] uppercase tracking-wider text-mute bg-[#111118] border-b border-line sticky top-0">Session · {time(s[s.length - 1].ts, true)} → {time(s[0].ts)} · {s.length} actions</div>
-                  {s.map((a: any) => (
-                    <div key={a.id} className="flex items-center gap-3 px-3.5 py-1.5 border-b border-[#1b1b23] hover:bg-[#16161e] cursor-pointer" onClick={() => nav(link(`/executions/${a.id}`))}>
-                      <span className="mono text-mute text-[11.5px] w-16">{time(a.ts)}</span>
-                      <span className="flex-1 min-w-0"><OpName name={a.name} />{a.error_message && <span className="text-[#ff9b9b] text-[12px] ml-2 truncate">{a.error_message}</span>}</span>
-                      <StatusBadge status={a.status} />
-                      <span className="w-16 text-right tabular-nums">{ms(a.duration)}</span>
-                    </div>
-                  ))}
-                </div>
-              ))}
+              {sessions.map((s) => <SessionBlock key={s.n} s={s} />)}
             </div>
           )}
         </Card>
