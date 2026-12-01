@@ -61,7 +61,8 @@ export function Stat({ label, value, sub, deltaText, deltaDir, deltaTitle, badWh
 }) {
   const bad = deltaDir && deltaDir !== 'flat' && badWhen !== 'none' && deltaDir === badWhen;
   return (
-    <div className={`card px-3.5 py-3 flex flex-col gap-1 min-w-0 ${onClick ? 'cursor-pointer hover:border-line2' : ''}`} onClick={onClick}>
+    <div className={`card px-3.5 py-3 flex flex-col gap-1 min-w-0 transition-colors ${onClick ? 'card-click' : ''}`} onClick={onClick}
+      role={onClick ? 'button' : undefined} tabIndex={onClick ? 0 : undefined} onKeyDown={onClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } : undefined}>
       <div className="text-mute text-[11.5px] font-medium flex items-center justify-between gap-2">
         <span className="truncate">{label}</span>
         {deltaText && (
@@ -74,7 +75,7 @@ export function Stat({ label, value, sub, deltaText, deltaDir, deltaTitle, badWh
         <div className="text-[22px] font-semibold tracking-tight tabular-nums leading-none" style={color ? { color } : undefined}>{value}</div>
         {spark && spark.length > 1 && <Spark data={spark} color={color} />}
       </div>
-      {sub && <div className="text-mute text-[11.5px] truncate">{sub}</div>}
+      {sub && <div className="text-mute text-[11px] truncate">{sub}</div>}
     </div>
   );
 }

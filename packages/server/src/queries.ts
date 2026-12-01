@@ -979,9 +979,96 @@ function tenantsOf(db: Db, w: Window, id: string): { tenants: string[]; tenantGu
   return { tenants: d ? [d] : [], tenantGuessed: !!d };
 }
 
-/** The tenants behind a set of errors: the ones the app set, else the users' email domains. */
-export function tenantsOfErrors(rows: Array<{ user_id: string | null; tenant_id: string | null }>): string[] {
-  return [...new Set(rows.map((r) => r.tenant_id ?? domainOf(r.user_id)).filter((t): t is string => !!t))];
+/** The tenants behind a set of errors: the ones the app set, else the users' email domains (`guessed`). */
+export function tenantsOfErrors(rows: Array<{ user_id: string | null; tenant_id: string | null }>): Array<{ name: string; guessed: boolean }> {
+  const out = new Map<string, { name: string; guessed: boolean }>();
+  for (const r of rows) {
+    const name = r.tenant_id ?? domainOf(r.user_id);
+    if (!name) continue;
+    const guessed = r.tenant_id == null;
+    out.set(`${guessed ? 1 : 0}|${name}`, { name, guessed });
+  }
+  return [...out.values()];
+}
+
+/** Which requests are a tenant's: the ones the app tagged with it, or (`guessed`) untagged ones whose user has that email domain. */
+function tenantWhere(id: string, guessed: boolean): { sql: string; args: string[] } {
+  return guessed
+    ? { sql: "tenant_id IS NULL AND user_id LIKE ? ESCAPE '\\'", args: [`%@${id.replace(/[\\%_]/g, (c) => `\\${c}`)}`] }
+    : { sql: 'tenant_id = ?', args: [id] };
+}
+
+const p95Of = (d: Float64Array): number | null => { const x = Float64Array.from(d).sort(); return percentile(x as unknown as number[], 95); };
+
+/**
+ * One tenant over the window: KPIs (with the previous window of the same length and all tenants for comparison),
+ * requests and failures over time, its operations, users and errors, and open incidents from those errors.
+ */
+export function tenant(db: Db, w: Window, id: string, guessed = false) {
+  const t = tenantWhere(id, guessed);
+  const kinds = "kind IN ('http', 'job')";
+  const s = scope(w);
+  const len = w.to - w.from;
+  const prevScope = scope({ ...w, from: w.from - len, to: w.from });
+  const c = readColumns(db, `${kinds} AND ${t.sql} AND ${s.sql}`, [...t.args, ...s.args], { ops: true });
+  const prev = readColumns(db, `${kinds} AND ${t.sql} AND ${prevScope.sql}`, [...t.args, ...prevScope.args]);
+  const all = readColumns(db, `${kinds} AND (user_id IS NOT NULL OR tenant_id IS NOT NULL) AND ${s.sql}`, s.args);
+  const failedOf = (x: Columns) => { let f = 0; for (let i = 0; i < x.n; i++) f += x.failed[i]; return f; };
+  const rate = (f: number, n: number) => (n ? round((f / n) * 100) : null);
+  const failed = failedOf(c), prevFailed = failedOf(prev), allFailed = failedOf(all);
+
+  // Requests and failures per bucket.
+  const b = buckets(w);
+  const points = Array.from({ length: b.n }, (_, i) => ({ t: b.start + i * b.size, count: 0, failed: 0 }));
+  for (let i = 0; i < c.n; i++) { const k = b.index(c.ts[i]); if (k >= 0) { points[k].count++; points[k].failed += c.failed[i]; } }
+
+  // Operations: calls, failures, p95.
+  const byOp = new Map<number, number[]>();
+  const opFailed = new Map<number, number>();
+  for (let i = 0; i < c.n; i++) {
+    const o = c.op![i];
+    let arr = byOp.get(o); if (!arr) byOp.set(o, (arr = []));
+    arr.push(c.d[i]);
+    if (c.failed[i]) opFailed.set(o, (opFailed.get(o) || 0) + 1);
+  }
+  const kindOf = new Map(db.all<{ service: string; name: string; kind: string }>(
+    `SELECT DISTINCT service, name, kind FROM traces INDEXED BY traces_window WHERE ${kinds} AND ${t.sql} AND ${s.sql}`, ...t.args, ...s.args)
+    .map((r) => [`${r.service}\u0000${r.name}`, r.kind]));
+  const operations = [...byOp.entries()].map(([o, d]) => {
+    const f = opFailed.get(o) || 0;
+    return { service: c.ops[o].service, name: c.ops[o].name, kind: kindOf.get(`${c.ops[o].service}\u0000${c.ops[o].name}`) ?? 'http', calls: d.length, failed: f, failureRate: rate(f, d.length), p95: round(p95Of(Float64Array.from(d))) };
+  }).sort((a, b2) => b2.calls - a.calls);
+
+  const users = db.all<{ user_id: string; calls: number; failed: number; last: number }>(
+    `SELECT user_id, COUNT(*) calls, SUM(failed) failed, MAX(ts) last FROM traces INDEXED BY traces_window
+     WHERE ${kinds} AND user_id IS NOT NULL AND ${t.sql} AND ${s.sql} GROUP BY user_id ORDER BY calls DESC LIMIT 500`, ...t.args, ...s.args)
+    .map((r) => ({ userId: r.user_id, calls: r.calls, failed: r.failed, failureRate: rate(r.failed, r.calls), lastSeen: r.last }));
+  const prevUsers = db.get<{ n: number }>(`SELECT COUNT(DISTINCT user_id) n FROM traces INDEXED BY traces_window WHERE ${kinds} AND user_id IS NOT NULL AND ${t.sql} AND ${prevScope.sql}`, ...t.args, ...prevScope.args)!.n;
+
+  const errors = db.all<{ fingerprint: string; class: string; message: string; n: number; users: number; last: number }>(
+    `SELECT fingerprint, class, MAX(message) message, COUNT(*) n, COUNT(DISTINCT user_id) users, MAX(ts) last FROM errors
+     WHERE ${t.sql} AND ${s.sql} GROUP BY fingerprint ORDER BY n DESC LIMIT 100`, ...t.args, ...s.args);
+  const fps = errors.map((e) => e.fingerprint);
+  const incidents = fps.length ? db.all<{ id: number; title: string; status: string; severity: string; updated: number }>(
+    `SELECT id, title, status, severity, updated FROM issues WHERE source_type = 'error' AND status NOT IN ('resolved', 'closed')
+     AND source_ref IN (${fps.map(() => '?').join(',')}) ORDER BY updated DESC`, ...fps) : [];
+
+  // Last seen at any time (not only in the window), within the chosen app and environment.
+  const base = scopeBase(w);
+  const last = db.get<{ ts: number | null }>(`SELECT MAX(ts) ts FROM traces WHERE ${t.sql}${base.sql}`, ...t.args, ...base.args)!.ts;
+
+  return {
+    tenant: id, guessed, lastSeen: last,
+    kpis: {
+      requests: c.n, prevRequests: prev.n,
+      failed, failureRate: rate(failed, c.n), prevFailureRate: rate(prevFailed, prev.n), allFailureRate: rate(allFailed, all.n), allFailed,
+      p95: round(p95Of(c.d)), prevP95: round(p95Of(prev.d)), allP95: round(p95Of(all.d)),
+      users: users.length, prevUsers,
+      errors: errors.length, incidents: incidents.length,
+    },
+    series: { bucketMs: b.size, points },
+    operations, users, errors, incidents,
+  };
 }
 
 /** A gap longer than this between two actions starts a new session. */

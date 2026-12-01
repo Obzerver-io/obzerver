@@ -25,6 +25,7 @@ import Queries from './pages/Queries';
 import UsersPage from './pages/Users';
 import UserDetail from './pages/UserDetail';
 import UserSessions from './pages/UserSessions';
+import Tenant from './pages/Tenant';
 import Profiler from './pages/Profiler';
 import Metrics from './pages/Metrics';
 import Releases from './pages/Releases';
@@ -125,6 +126,7 @@ function App() {
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:id" element={<UserDetail />} />
             <Route path="users/:id/sessions" element={<UserSessions />} />
+            <Route path="tenants/:id" element={<Tenant />} />
             <Route path="profiler" element={<Profiler />} />
             <Route path="metrics" element={<ByMode simple={<SimpleMetrics />} advanced={<Metrics />} />} />
             <Route path="releases" element={<ByMode simple={<SimpleReleases />} advanced={<Releases />} />} />

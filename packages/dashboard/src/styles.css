@@ -98,3 +98,8 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 .tone-neutral { --tone: #9aa3c7; --tone-bg: rgba(120, 130, 170, .08); --tone-line: rgba(120, 130, 170, .3); }
 @keyframes ring { 0% { box-shadow: 0 0 0 0 var(--tone-line); } 70% { box-shadow: 0 0 0 14px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 .health-orb { animation: ring 2.4s ease-out infinite; }
+
+/* A KPI card that opens something: pointer and a brighter card on hover. */
+.card.card-click { cursor: pointer; }
+.card.card-click:hover { background: #1f1f2a; border-color: var(--color-line2); }
+.card.card-click:focus-visible { outline: 1px solid var(--color-brand); }

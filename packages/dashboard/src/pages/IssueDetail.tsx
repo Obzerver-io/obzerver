@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ShieldCheck, RefreshCw, Unlink } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { time } from '../lib/format';
+import { time, tenantLink } from '../lib/format';
 import { Card, Spinner, ErrorBox, StateTag, KV, CopyButton, Field, Ago } from '../components/ui';
 import { ISSUE_STATUS, SEVERITY } from './Issues';
 import { TicketBadge, useTrackers, PROVIDER_LABEL, type Provider } from '../lib/trackers';
@@ -36,7 +36,7 @@ export default function IssueDetail() {
   const summary = [
     `Issue #${data.id}: ${data.title}`,
     `Status: ${data.status} · Severity: ${data.severity}${data.owner ? ` · Owner: ${data.owner}` : ''}`,
-    inc ? `Error: ${inc.error}\nOperation: ${inc.operation}\nStarted: ${new Date(inc.start).toISOString()}${inc.end ? `\nEnded: ${new Date(inc.end).toISOString()}` : ''}\nIntroduced in: ${inc.introducedIn || 'unknown'}${data.fixVersion ? `\nFixed in: ${data.fixVersion}` : ''}\nOccurrences: ${inc.occurrences}\nAffected users: ${inc.users.length}${inc.tenants.length ? `\nTenants: ${inc.tenants.join(', ')}` : ''}` : '',
+    inc ? `Error: ${inc.error}\nOperation: ${inc.operation}\nStarted: ${new Date(inc.start).toISOString()}${inc.end ? `\nEnded: ${new Date(inc.end).toISOString()}` : ''}\nIntroduced in: ${inc.introducedIn || 'unknown'}${data.fixVersion ? `\nFixed in: ${data.fixVersion}` : ''}\nOccurrences: ${inc.occurrences}\nAffected users: ${inc.users.length}${inc.tenants.length ? `\nTenants: ${inc.tenants.map((t: any) => t.name).join(', ')}` : ''}` : '',
     'Timeline:', ...data.timeline.map((t: any) => `- ${new Date(t.ts).toISOString()} ${t.text}`),
   ].filter(Boolean).join('\n');
   const sourceLink = data.sourceType === 'error' ? `/errors/${data.sourceRef}` : data.sourceType === 'execution' ? `/executions/${data.sourceRef}` : data.sourceType === 'alert' ? '/alerts' : null;
@@ -63,7 +63,7 @@ export default function IssueDetail() {
                 ['Error', <span className="text-[#ff9b9b]">{inc.error}</span>], ['Operation', <span className="mono">{inc.operation}</span>],
                 ['Started', time(inc.start, true)], ['Ended', inc.end ? time(inc.end, true) : 'ongoing'], ['Last seen', <Ago ts={inc.lastSeen} />],
                 ['Introduced in', <span className="mono">{inc.introducedIn || '—'}</span>], ['Fixed in', <span className="mono">{data.fixVersion || '—'}</span>],
-                ['Occurrences', inc.occurrences], ['Users affected', inc.users.length], ['Tenants', inc.tenants.join(', ') || '—'],
+                ['Occurrences', inc.occurrences], ['Users affected', inc.users.length], ['Tenants', inc.tenants.length ? <span>{inc.tenants.map((t: any, i: number) => <span key={`${t.guessed}|${t.name}`}>{i > 0 && ', '}<Link to={link(tenantLink(t.name, t.guessed))} className="underline decoration-dotted underline-offset-4 hover:text-ink">{t.name}</Link></span>)}</span> : '—'],
               ]} />
             </Card>
           )}

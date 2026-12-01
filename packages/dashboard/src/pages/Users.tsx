@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Users as UsersIcon, Search } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { ms, num, pct, enc } from '../lib/format';
+import { ms, num, pct, enc, tenantLink } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, Ago } from '../components/ui';
 
 /** A code name in running text. */
@@ -34,8 +34,8 @@ export default function Users() {
   const mine = data ? data.filter((r) => (group === 'user') === (r.userId !== undefined)) : null;
   const ready = !!mine && (mine.length > 0 || !data!.length);
   const rows = (mine || []).filter((r) => !q || (group === 'user' ? [r.userId, r.tenant] : [r.tenant]).some((x) => x && String(x).toLowerCase().includes(needle)));
-  // A tenant's row opens its users: the user list, filtered to it.
-  const openTenant = (t: string) => { setGroup('user'); setQ(t); };
+  // A tenant's row opens its page; "(no tenant)" has none.
+  const openTenant = (r: any) => { if (r.tenant !== '(no tenant)') nav(link(tenantLink(r.tenant, r.guessed))); };
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<UsersIcon size={18} className="text-brand" />} title="Users"
@@ -58,7 +58,7 @@ export default function Users() {
                 : <Empty title="No identified users">Set http.getUserId in the SDK options, or populate req.user.</Empty>}
               cols={[
                 { key: 'u', label: 'User', sort: (r: any) => r.userId, render: (r: any) => <span className="font-medium">{r.userId}</span> },
-                { key: 't', label: 'Tenant', sort: (r: any) => r.tenant || '', render: (r: any) => <TenantName name={r.tenant} guessed={r.tenantGuessed} more={r.tenants > 1 ? r.tenants - 1 : 0} /> },
+                { key: 't', label: 'Tenant', sort: (r: any) => r.tenant || '', render: (r: any) => r.tenant ? <Link to={link(tenantLink(r.tenant, r.tenantGuessed))} onClick={(e) => e.stopPropagation()} className="hover:underline decoration-dotted underline-offset-4"><TenantName name={r.tenant} guessed={r.tenantGuessed} more={r.tenants > 1 ? r.tenants - 1 : 0} /></Link> : <TenantName name={null} /> },
                 { key: 'c', label: 'Calls', num: true, sort: (r: any) => r.calls, render: (r: any) => num(r.calls) },
                 { key: 'o', label: 'Operations', num: true, sort: (r: any) => r.operations, render: (r: any) => num(r.operations) },
                 { key: 'f', label: 'Failure rate', num: true, sort: (r: any) => r.failureRate, render: (r: any) => <span style={{ color: r.failureRate > 2 ? '#ff8a8a' : r.failureRate > 0 ? 'var(--color-ink2)' : 'var(--color-mute)' }}>{pct(r.failureRate)} <span className="text-mute text-[11px]">({r.failed})</span></span> },
@@ -66,7 +66,7 @@ export default function Users() {
                 { key: 'l', label: 'Last seen', num: true, sort: (r: any) => r.lastSeen, render: (r: any) => <span className="text-ink2"><Ago ts={r.lastSeen} /></span> },
               ]} />
           ) : (
-            <DataTable key="tenants" rows={rows} initialSort="n" rowKey={(r: any) => `${r.tenant}|${r.guessed}`} onRow={(r: any) => openTenant(r.tenant)}
+            <DataTable key="tenants" rows={rows} initialSort="n" rowKey={(r: any) => `${r.tenant}|${r.guessed}`} onRow={openTenant}
               paged noun="tenants" resetKey={`${q}|${group}|${win.service}|${win.env}`}
               empty={mine!.length > 0
                 ? <Empty title="No tenants match the filter">Change or clear the filter above to see more.</Empty>

@@ -593,6 +593,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/outbound', async (req) => await read('queries', 'outbound', w(req.query)));
   app.get<WQ>('/api/users', async (req) => await read('queries', 'users', w(req.query), { groupBy: req.query.groupBy }));
   app.get<WQ & IdParam>('/api/users/:id', async (req) => await read('queries', 'user', w(req.query), req.params.id));
+  app.get<WQ & IdParam>('/api/tenants/:id', async (req) => await read('queries', 'tenant', w(req.query), req.params.id, req.query.guessed === '1'));
   app.get<WQ & IdParam>('/api/users/:id/sessions', async (req) => await read('queries', 'userSessions', w(req.query), req.params.id, Number(req.query.session) || undefined));
   app.get<WQ>('/api/runtime', async (req) => await read('queries', 'runtime', w(req.query)));
   app.get<WQ>('/api/runtime/view', async (req, reply) => req.query.service ? await read('queries', 'runtimeView', w(req.query), { service: req.query.service, instance: req.query.instance || null }) : reply.code(400).send({ error: 'service required' }));

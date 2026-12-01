@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.18.2
+
+### Added
+- **Tenant page** (`/tenants/:id`; `?guessed=1` for a tenant from the email domain), opened from a tenant in Users → By tenant, the Tenant column of the user list, a user's page and an incident's tenants:
+  - **KPIs:** requests, failure rate, p95 latency, active users and errors (with open incidents), each against the previous period of the same length. Failure rate and p95 also against all tenants ("1.3× all tenants (0.62%)"), in color when worse.
+  - **Requests over time** with failures, and **last seen** (at any time, not only in the window).
+  - Its **operations** (calls, failure rate, p95), **users** and **errors**, paged; open **incidents** from those errors.
+- `GET /api/tenants/:id[?guessed=1]`.
+
+### Changed
+- In Users → By tenant, a tenant's row opens its page (before, it filtered the user list). "(no tenant)" has no page.
+- An incident's `tenants` are `{ name, guessed }` (before, names only).
+- **Clickable KPI cards** (a tenant's Active users, which opens the Users list filtered to the tenant; Unhandled errors and Jobs on Overview) get a brighter background on hover, besides the pointer, and open with Enter or Space. The line under a KPI's number is a little smaller (11px).
+- Tenant page, failure rate: the tenant's failed count sits next to the rate (none at 0%), and the line under it gives all tenants' rate and failures: "3.6× all tenants (1.79%, 6 failures)", or at 0% "all tenants: 1.78% (6 failures)", never in red. Below average reads "48% below all tenants (90.2ms)".
+
+### Fixed
+- **Tests ran old server code after a newer zip was unpacked over a built folder.** The server built with `tsc -b`, which treats its output as up to date when the sources are older than it, and unpacked files keep the zip's older dates, so `dist` stayed at the old version and the 0.18 tenant tests failed against it. `npm run build` (and `typecheck`) now always compile the server from scratch (`--force`, a few seconds).
+
 ## v0.18.1
 
 ### Changed

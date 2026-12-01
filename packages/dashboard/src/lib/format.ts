@@ -72,3 +72,6 @@ export function statusColor(s: number | null | undefined): string {
 }
 
 export const enc = encodeURIComponent;
+
+/** The link to a tenant's page; a tenant guessed from the email domain says so. */
+export const tenantLink = (name: string, guessed?: boolean): string => `/tenants/${enc(name)}${guessed ? '?guessed=1' : ''}`;
