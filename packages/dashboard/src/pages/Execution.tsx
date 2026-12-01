@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert } from 'lucide-react';
 import { api, useApi } from '../lib/api';
@@ -26,6 +26,7 @@ export default function Execution() {
   const logs = data.logs.map((l: any) => ({ ...l, offset: l.ts - t0 + (Number.isFinite(rootOffset) ? rootOffset : 0) }));
   const host = data.host;
   const pressure = host && host.baseline && ((host.cpu > host.baseline.cpu * 1.5 && host.cpu > 40) || (host.elP99 > host.baseline.elP99 * 2 && host.elP99 > 50));
+  const wide = e.kind === 'http' && !e.graphql && !!(e.request?.body || e.request?.bodyShape);
 
   const createIssue = async () => {
     setCreating(true);
@@ -72,7 +73,61 @@ export default function Execution() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-3">
+      {/* A request with a body: Request details takes two columns, the other two cards stack beside it.
+          Otherwise the three cards sit side by side at the same height. */}
+      {wide ? (
+        <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-3 items-start">
+          <div className="flex flex-col gap-3 min-w-0">
+          <Card title={e.graphql ? "Compared with this operation" : "Compared with this route"}>
+            {b.samples ? (
+              <div className="flex flex-col gap-2">
+                <div className="text-[15px]">
+                  {b.slowerThanPct >= 50
+                    ? <>Slower than <b style={{ color: b.slowerThanPct >= 95 ? '#ffb38a' : undefined }}>{b.slowerThanPct}%</b> of calls</>
+                    : <>Faster than <b>{100 - b.slowerThanPct}%</b> of calls</>}
+                </div>
+                <KV items={[[e.graphql ? 'Operation average' : 'Route average', ms(b.avg)], [e.graphql ? 'Operation p95' : 'Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`],
+                  ...(data.usual?.p95 ? [['Usual at this hour', <span key="u">p95 {ms(data.usual.p95.expected)} <span className="text-mute">(normal up to {ms(data.usual.p95.high)})</span>{data.usual.vsUsualP95 >= 2 && <b style={{ color: '#ffb38a' }}> · {data.usual.vsUsualP95}× usual</b>}</span>] as [string, any]] : [])]} />
+                {data.usual && <div className="text-mute text-[11.5px]">Usual = {data.usual.description}.</div>}
+              </div>
+            ) : <span className="text-mute">Not enough history.</span>}
+          </Card>
+          <Card title="Host at the time" right={pressure ? <StateTag kind="serious">under pressure</StateTag> : host ? <StateTag kind="good">normal</StateTag> : null}>
+            {host ? (
+              <KV items={[
+                ['Instance', <span className="mono text-[11.5px]">{e.instance}</span>],
+                ['CPU', <>{host.cpu?.toFixed(0)}% <span className="text-mute">(hour avg {host.baseline?.cpu?.toFixed(0)}%)</span></>],
+                ['Event loop p99', <>{ms(host.elP99)} <span className="text-mute">(avg {ms(host.baseline?.elP99)})</span></>],
+                ['Memory', bytes(host.rss)],
+              ]} />
+            ) : <span className="text-mute">No runtime sample near this execution.</span>}
+          </Card>
+          </div>
+          <div className="@3xl:col-span-2 min-w-0">
+          {e.kind === 'http' && !e.graphql ? (
+            // An HTTP request: what it carried, in the same card as its trace; method and path are in the subtitle.
+            <Card title="Request details" sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
+              <RequestData e={e} rows={[
+                ['Services in trace', data.waterfall.services.join(', ')],
+                ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+                ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
+              ]} />
+            </Card>
+          ) : (
+            <Card title="Request">
+              <KV items={[
+                ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : e.graphql ? `GraphQL ${e.graphql.type} over HTTP` : 'HTTP'],
+                ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
+                ['Services in trace', data.waterfall.services.join(', ')],
+                ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+                ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
+              ]} />
+            </Card>
+          )}
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-3">
         <Card title={e.graphql ? "Compared with this operation" : "Compared with this route"}>
           {b.samples ? (
             <div className="flex flex-col gap-2">
@@ -97,16 +152,28 @@ export default function Execution() {
             ]} />
           ) : <span className="text-mute">No runtime sample near this execution.</span>}
         </Card>
-        <Card title="Request">
-          <KV items={[
-            ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : e.graphql ? `GraphQL ${e.graphql.type} over HTTP` : 'HTTP'],
-            ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
-            ['Services in trace', data.waterfall.services.join(', ')],
-            ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
-            ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
-          ]} />
-        </Card>
-      </div>
+        {e.kind === 'http' && !e.graphql ? (
+          // An HTTP request: what it carried, in the same card as its trace; method and path are in the subtitle.
+          <Card title="Request details" sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
+            <RequestData e={e} rows={[
+              ['Services in trace', data.waterfall.services.join(', ')],
+              ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+              ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
+            ]} />
+          </Card>
+        ) : (
+          <Card title="Request">
+            <KV items={[
+              ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : e.graphql ? `GraphQL ${e.graphql.type} over HTTP` : 'HTTP'],
+              ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
+              ['Services in trace', data.waterfall.services.join(', ')],
+              ['Spans', e.sampled ? String(data.waterfall.spans.length) : 'not sampled'],
+              ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
+            ]} />
+          </Card>
+        )}
+        </div>
+      )}
 
       {e.graphql && (
         <Card title="GraphQL operation" sub={e.graphql.operation ? `${e.graphql.type} ${e.graphql.operation}` : `anonymous ${e.graphql.type}`}
@@ -124,10 +191,6 @@ export default function Execution() {
             {e.graphql.document && <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Query</div><div className="code text-[11.5px] !whitespace-pre-wrap">{prettyGraphql(e.graphql.document)}</div></div>}
           </div>
         </Card>
-      )}
-
-      {e.kind === 'http' && !e.graphql && (
-        <RequestCard e={e} />
       )}
 
       {err && (
@@ -234,32 +297,36 @@ function ShapeCode({ shape }: { shape: string }) {
   );
 }
 
-/** What an HTTP request carried: method and path, route params, query string, the body's shape and, when recorded, the body. */
-function RequestCard({ e }: { e: any }) {
+/**
+ * What an HTTP request carried, after the trace rows: route and status, the route params and query, then the body
+ * (with a copy button). The body's shape (keys and types) is shown only when the body itself wasn't recorded.
+ */
+function RequestData({ e, rows }: { e: any; rows: [string, ReactNode][] }) {
   const r = e.request || {};
   const params: Array<[string, string]> = Object.entries(r.params || {}).map(([k, v]) => [k, String(v)]);
   const query: Array<[string, string]> = r.query ? [...new URLSearchParams(r.query).entries()] : [];
-  const write = e.method && !['GET', 'HEAD', 'OPTIONS'].includes(e.method);
-  const hasBody = !!(r.bodyShape || r.body);
+  const body = r.body ? prettyJson(r.body) : null;
   return (
-    <Card title="Request details" sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
-      <div className={`grid grid-cols-1 ${hasBody ? '@4xl:grid-cols-2' : ''} gap-4`}>
-        <div className="flex flex-col gap-3 min-w-0">
-          <KV items={[['Method', e.method || '—'], ['Path', <span className="mono">{e.path || '—'}</span>], ['Route', <span className="mono">{e.route || '—'}</span>], ['Status', String(e.status ?? '—')]]} />
-          {params.length > 0 && <Pairs title="Route params" rows={params} />}
-          {query.length > 0 && <Pairs title="Query" rows={query} />}
-          {!params.length && !query.length && !hasBody && <div className="text-mute text-[12px]">No params, query string or body.</div>}
-        </div>
-        {hasBody && (
-          <div className="flex flex-col gap-3 min-w-0">
-            {r.bodyShape && <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Body shape <span className="normal-case tracking-normal">· keys and types, no values</span></div><ShapeCode shape={r.bodyShape} /></div>}
-            {r.body
-              ? <div><div className="text-mute text-[11px] uppercase tracking-wider mb-1">Body</div><div className="code text-[11.5px] !whitespace-pre-wrap">{prettyJson(r.body)}</div></div>
-              : write && <div className="text-mute text-[11.5px]">The body itself isn't recorded. To record it (redacted) on every request, set <span className="mono text-ink2">http.capture.body: 'always'</span>.</div>}
-            <div className="text-mute text-[11px] flex items-center gap-1"><Bot size={11} />Redacted inside your process before sending.</div>
+    <div className="flex flex-col gap-3">
+      <KV items={[...rows, ['Route', <span className="mono">{e.route || '—'}</span>], ['Status', String(e.status ?? '—')]]} />
+      {params.length > 0 && <Pairs title="Route params" rows={params} />}
+      {query.length > 0 && <Pairs title="Query" rows={query} />}
+      {body
+        ? <div>
+            <div className="flex items-center justify-between mb-1">
+              <div className="text-mute text-[11px] uppercase tracking-wider">Body</div>
+              <CopyButton text={body} label="" className="btn btn-ghost h-6 px-1.5 text-[11.5px]" />
+            </div>
+            <div className="code text-[11.5px] !whitespace-pre-wrap">{body}</div>
           </div>
-        )}
-      </div>
-    </Card>
+        : r.bodyShape
+          ? <div>
+              <div className="text-mute text-[11px] uppercase tracking-wider mb-1">Body shape <span className="normal-case tracking-normal">· keys and types; the body itself isn't recorded</span></div>
+              <ShapeCode shape={r.bodyShape} />
+              <div className="text-mute text-[11.5px] mt-1.5">To record the body (redacted) on every request, set <span className="mono text-ink2">http.capture.body: 'always'</span>.</div>
+            </div>
+          : null}
+      {(r.body || r.bodyShape || query.length > 0) && <div className="text-mute text-[11px] flex items-center gap-1"><Bot size={11} />Redacted inside your process before sending.</div>}
+    </div>
   );
 }

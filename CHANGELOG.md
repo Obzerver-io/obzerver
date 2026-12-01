@@ -2,6 +2,13 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.18.4-alpha02
+
+### Changed
+- **Request details live in the request's card.** For an HTTP request the card is titled "Request details" with the method and path beside the title, and lists Services in trace, Spans, Route and Status, then the route params, query and body. Kind, Method and Path are no longer rows: the kind is obvious and the method and path are in the subtitle. Jobs and GraphQL keep the "Request" card as it was.
+- When the body is recorded, only the body is shown, with a **copy button**. The body's shape (keys and types) appears only when the body itself isn't recorded, with how to turn recording on.
+- **The top of a request's page:** three cards side by side at the same height. When the request has a body, Request details takes two columns and the other two cards stack beside it (Compared with this route on top, Host at the time under it).
+
 ## v0.18.4-alpha01
 
 ### Added

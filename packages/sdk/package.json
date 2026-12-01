@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.18.4-alpha01",
+  "version": "0.18.4-alpha02",
   "description": "Zero-config observability SDK for Express and Fastify",
   "repository": {
     "type": "git",
