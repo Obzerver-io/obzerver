@@ -2,6 +2,26 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.18.3
+
+### Added
+- **Custom metrics: KPIs and List tabs.** KPIs (the default) shows a card per metric:
+  - its type badge, its value and its applications (and how many series);
+  - counter: the sum in the window, with a bar for its share of the all-time total ("this window · 8.9K all time");
+  - gauge: the latest reading, summed over series ("latest reading · 1m ago");
+  - summary: the average and how many values;
+  - a smooth sparkline in the type's colour, ending in a dot at the newest value.
+
+  Clicking a card opens the **List** tab (the 0.18.2 view) on that metric, scrolled to and briefly highlighted, with its chart and series. The tab and the metric are in the URL (`?view=list&metric=orders_created`), so links and Back work.
+- `GET /api/metric-cards`.
+- The demo reports more metrics (`cache.hit_ratio`, `emails.sent`, `payments.declined`, `invoice.render_ms`).
+
+### Changed
+- **Metric type badges have colours:** counter violet, gauge green, summary amber, in both tabs.
+
+### Fixed
+- The demo's counters were 0 at its traffic level (each minute's share was rounded down); the fraction now carries over to the next minute.
+
 ## v0.18.2
 
 ### Added

@@ -262,6 +262,27 @@ test('tenant page: KPIs against the previous period and all tenants, operations,
   assert.equal(Q.tenant(db, w, 'y_io', true).kpis.requests, 0, 'the domain is matched literally');
 });
 
+test('metric cards: counter sums (window and all time), gauge latest per series summed, summary average', () => {
+  const w: Q.Window = { from: now - 3600e3, to: now, service: 'metric-cards' };
+  const t1 = now - 30 * 60e3, t2 = now - 10 * 60e3, old = now - 5 * 3600e3;
+  ingest({ sdk: { name: 't', version: '0' }, service: { id: 'metric-cards', instance: 'm', environment: 'production' }, traces: [], metrics: [
+    { ts: old, name: 'mc.orders', type: 'counter', labels: {}, value: 100, count: 1 },
+    { ts: t1, name: 'mc.orders', type: 'counter', labels: { ch: 'web' }, value: 3, count: 1 },
+    { ts: t2, name: 'mc.orders', type: 'counter', labels: { ch: 'app' }, value: 4, count: 1 },
+    { ts: t1, name: 'mc.pool', type: 'gauge', labels: { i: 'a' }, value: 5, count: 1 },
+    { ts: t2, name: 'mc.pool', type: 'gauge', labels: { i: 'a' }, value: 7, count: 1 },
+    { ts: t1, name: 'mc.pool', type: 'gauge', labels: { i: 'b' }, value: 2, count: 1 },
+    { ts: t1, name: 'mc.render', type: 'summary', labels: {}, value: 0, count: 2, sum: 30 },
+    { ts: t2, name: 'mc.render', type: 'summary', labels: {}, value: 0, count: 3, sum: 70 },
+  ] } as never);
+  const cards = Object.fromEntries(Q.metricCards(db, w).map((c: Json) => [c.name, c]));
+  assert.deepEqual([cards['mc.orders'].type, cards['mc.orders'].value, cards['mc.orders'].lifetime, cards['mc.orders'].series], ['counter', 7, 107, 2]);
+  assert.deepEqual([cards['mc.pool'].value, cards['mc.pool'].last], [9, t2], 'newest reading of each series, summed');
+  assert.deepEqual([cards['mc.render'].value, cards['mc.render'].observations], [20, 5]);
+  assert.equal(cards['mc.orders'].spark.reduce((n: number, p: Json) => n + (p.value || 0), 0), 7);
+  assert.deepEqual(cards['mc.orders'].services, ['metric-cards']);
+});
+
 test('an older database gets tenant_id in its window index, under the same name', async () => {
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');

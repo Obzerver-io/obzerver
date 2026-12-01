@@ -599,6 +599,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/runtime/view', async (req, reply) => req.query.service ? await read('queries', 'runtimeView', w(req.query), { service: req.query.service, instance: req.query.instance || null }) : reply.code(400).send({ error: 'service required' }));
   app.get<WQ>('/api/runtime/spike', async (req) => await read('queries', 'runtimeSpike', { service: req.query.service || '', instance: req.query.instance, ts: Number(req.query.ts), windowMs: Number(req.query.windowMs) || 60000 }));
   app.get<WQ>('/api/metrics', async (req) => await read('queries', 'metricsList', w(req.query)));
+  // Its own path, so no metric name can shadow it.
+  app.get<WQ>('/api/metric-cards', async (req) => await read('queries', 'metricCards', w(req.query)));
   app.get<WQ & { Params: { name: string } }>('/api/metrics/:name', async (req) => await read('queries', 'metricSeries', w(req.query), req.params.name));
   app.get<WQ>('/api/releases', async (req) => await read('queries', 'releases', w(req.query)));
   app.get<{ Params: { service: string; version: string } }>('/api/releases/:service/:version', async (req, reply) => await read('queries', 'releaseVerdict', req.params.service, req.params.version) ?? notFound(reply));

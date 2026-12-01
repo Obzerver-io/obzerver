@@ -54,7 +54,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. |
 | **Users** | Per-user failure rate, last seen, activity replay grouped into sessions (all of a user's sessions on their own page), common paths, roll-up by tenant: the one your app sets, or the email domain when it sets none. Each tenant has a page: requests, failure rate and p95 against the previous period and all tenants, active users, errors and open incidents, requests over time, and its operations, users and errors. |
 | **Profiler** | Per app (all instances or one): **Memory** (heap used, heap total, RSS, with GC pauses underneath), **Memory utilization** (against the tighter of the V8 heap limit and the container's memory limit), **CPU utilization** (against the container's CPU quota or the cores), **CPU time** split into user and system, and **event loop** delay and utilization. Release deploys are marked on every chart. Each card shows the change since the previous period. Click a point to rank the operations running at that moment by deviation from their baseline, or shift+click to pin it and compare. |
-| **Custom metrics** | Counters, gauges and summaries with labels. |
+| **Custom metrics** | Counters, gauges and summaries with labels. **KPIs** view: a card per metric with its value (counter: in the window and all time; gauge: the latest reading; summary: the average) and a sparkline; a card opens it in the **List** view, with its chart and series. |
 | **Releases** | Each `serviceVersion` compared with the previous one. Verdict is **Regression / Changed / Clean / Not enough data**, with evidence (new error groups, routes that went quiet, latency, **memory leaks**: heap growing MB/hour since the release, memory, CPU and event-loop shifts) and **what changed in the code** (queries/methods/hosts that are new, gone, more frequent or slower). |
 | **Service map** | Applications, queues, databases and external hosts drawn from real traffic. Line weight shows volume; edges turn red above 1% and 5% errors. |
 | **Alerts** | Request error rate, p95/avg latency, throughput, job failure rate and queue wait, telemetry/job silence, log patterns, new error groups, event loop, memory, CPU and custom metrics. Each rule uses a fixed threshold **or anomaly detection**. Notifications go to in-app, Slack, a webhook or **email (SMTP)**, with mute schedules, an option to auto-open issues, and a history with per-channel delivery. Starter rules are created on first run. |
@@ -189,7 +189,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.18.2`), the minor line (`0.18`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.18.3`), the minor line (`0.18`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -207,7 +207,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.18.2`.
+- **Pinning a version:** `OBZERVER_VERSION=0.18.3`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -565,7 +565,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.18.2`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.18.3`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

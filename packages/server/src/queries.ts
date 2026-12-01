@@ -1186,6 +1186,50 @@ export function metricsList(db: Db, w: Window) {
     .map((r) => ({ ...r, labels: parse<Record<string, string>>(r.labels, {}), avg: round(r.avg) }));
 }
 
+/**
+ * One card per metric name, for the KPIs view: its value over the window (counter: the sum, and the sum at any time;
+ * gauge: the latest reading and when; summary: the average and how many values) and a small series to draw.
+ */
+export function metricCards(db: Db, w: Window) {
+  const s = scope(w);
+  const base = scopeBase(w);
+  const rows = db.all<{ ts: number; name: string; type: string; service: string | null; labels: string | null; value: number | null; count: number | null; sum: number | null }>(
+    `SELECT ts, name, type, service, labels, value, count, sum FROM metrics WHERE ${s.sql} ORDER BY ts`, ...s.args);
+  const b = buckets(w, 24);
+  return [...group(rows, (r) => r.name).entries()].map(([name, list]) => {
+    const type = list[list.length - 1].type;
+    const services = [...new Set(list.map((r) => r.service).filter((x): x is string => !!x))].sort(cmp);
+    const series = new Set(list.map((r) => `${r.service}\u0000${r.labels || '{}'}`)).size;
+    // Per bucket: counter sums, summary averages, gauge the last reading of each series, summed (one series: its value).
+    const acc = Array.from({ length: b.n }, () => ({ v: 0, c: 0, n: 0, last: new Map<string, number>() }));
+    for (const r of list) {
+      const i = b.index(r.ts); if (i < 0) continue;
+      const x = acc[i];
+      if (type === 'counter') { x.v += r.value || 0; x.n++; }
+      else if (type === 'summary') { x.v += r.sum || 0; x.c += r.count || 0; x.n++; }
+      else if (r.value != null) { x.last.set(`${r.service}\u0000${r.labels || '{}'}`, r.value); x.n++; }
+    }
+    const spark = acc.map((x, i) => ({
+      t: b.start + i * b.size,
+      value: !x.n ? (type === 'counter' ? 0 : null) : type === 'counter' ? round(x.v) : type === 'summary' ? (x.c ? round(x.v / x.c) : null) : round(sum([...x.last.values()])),
+    }));
+    if (type === 'counter') {
+      const total = sum(list.map((r) => r.value || 0));
+      const lifetime = db.get<{ v: number | null }>(`SELECT SUM(value) v FROM metrics WHERE name = ? AND type = 'counter'${base.sql}`, name, ...base.args)!.v;
+      return { name, type, services, series, value: round(total), lifetime: round(lifetime ?? total), last: list[list.length - 1].ts, spark };
+    }
+    if (type === 'summary') {
+      const total = sum(list.map((r) => r.sum || 0)), n = sum(list.map((r) => r.count || 0));
+      return { name, type, services, series, value: n ? round(total / n) : null, observations: n, last: list[list.length - 1].ts, spark };
+    }
+    // Gauge: the newest reading of each series, summed when there are several (pool sizes per instance add up).
+    const latest = new Map<string, { ts: number; v: number }>();
+    for (const r of list) if (r.value != null) latest.set(`${r.service}\u0000${r.labels || '{}'}`, { ts: r.ts, v: r.value });
+    const vals = [...latest.values()];
+    return { name, type, services, series, value: vals.length ? round(sum(vals.map((x) => x.v))) : null, last: vals.length ? Math.max(...vals.map((x) => x.ts)) : null, spark };
+  }).sort((a, b2) => cmp(a.name, b2.name));
+}
+
 export function metricSeries(db: Db, w: Window, name: string) {
   const s = scope(w);
   const rows = db.all<{ ts: number; type: string; labels: string | null; value: number | null; count: number | null; sum: number | null }>(

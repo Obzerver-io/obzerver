@@ -415,6 +415,9 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
 
   const mb = 1048576;
   // Walk time forward minute by minute.
+  // Counters count whole events: each minute's share carries its fraction over, so the totals are right at any traffic level.
+  const carry = new Map<string, number>();
+  const whole = (key: string, x: number): number => { const t = (carry.get(key) || 0) + x; const v = Math.floor(t); carry.set(key, t - v); return v; };
   for (let m = start; m < now; m += 60000) {
     const n = Math.max(0, Math.round(rpm * traffic(m) * (0.8 + rnd() * 0.4)));
     for (let i = 0; i < n; i++) shopRequest(m + rnd() * 60000);
@@ -457,13 +460,20 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     // custom metrics every minute
     const load = traffic(m);
     const shop = batchFor('shop-api', m >= release ? '1.5.0' : '1.4.0', shopInstances[0]);
-    shop.metrics.push({ ts: m, name: 'orders_created', type: 'counter', labels: { channel: 'web' }, value: Math.round(n * 0.05 * 0.7), count: 1 });
-    shop.metrics.push({ ts: m, name: 'orders_created', type: 'counter', labels: { channel: 'mobile' }, value: Math.round(n * 0.05 * 0.3), count: 1 });
+    shop.metrics.push({ ts: m, name: 'orders_created', type: 'counter', labels: { channel: 'web' }, value: whole('orders.web', n * 0.05 * 0.7), count: 1 });
+    shop.metrics.push({ ts: m, name: 'orders_created', type: 'counter', labels: { channel: 'mobile' }, value: whole('orders.mobile', n * 0.05 * 0.3), count: 1 });
     const cart = 60 + rnd() * 40;
     shop.metrics.push({ ts: m, name: 'cart_value_usd', type: 'summary', labels: {}, value: cart, count: 5, sum: cart * 5 });
     const worker = batchFor('shop-worker', '1.2.3', 'worker-1');
     worker.metrics.push({ ts: m, name: 'queue_depth', type: 'gauge', labels: { queue: 'emails' }, value: Math.round(load * 40 + rnd() * 10), count: 1 });
     worker.metrics.push({ ts: m, name: 'queue_depth', type: 'gauge', labels: { queue: 'invoices' }, value: Math.round(load * 12 + rnd() * 4), count: 1 });
+    // More business numbers for the metrics page; computed from the minute, so the random sequence above is unchanged.
+    const wave = Math.sin((m / 60000) / 37), wave2 = Math.cos((m / 60000) / 53);
+    shop.metrics.push({ ts: m, name: 'cache.hit_ratio', type: 'gauge', labels: {}, value: Math.round((0.72 + wave * 0.08 - load * 0.05) * 100) / 100, count: 1 });
+    shop.metrics.push({ ts: m, name: 'payments.declined', type: 'counter', labels: { reason: 'card' }, value: whole('declined', Math.max(0, n * 0.004 * (1 + wave2 * 0.5))), count: 1 });
+    worker.metrics.push({ ts: m, name: 'emails.sent', type: 'counter', labels: { template: 'receipt' }, value: whole('emails', n * 0.05 * (0.9 + wave * 0.1)), count: 1 });
+    const ms = 180 + load * 140 + wave2 * 30;
+    worker.metrics.push({ ts: m, name: 'invoice.render_ms', type: 'summary', labels: {}, value: ms, count: 3, sum: ms * 3 });
     if ((m - start) % (30 * 60000) === 0) {
       flush();
       onProgress?.((m - start) / (now - start));
