@@ -5,7 +5,7 @@ import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, PageHeader, Stat, Empty, ShareBar, StatusBadge, StateTag } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
-import { CallersCard, SlowestCard } from '../components/calls';
+import { CallersCard, SlowestCard, ErrorsCard, NPlusOneCallout, batchingHint } from '../components/calls';
 
 const METHOD_COLOR: Record<string, string> = { GET: '#60a5fa', POST: '#4ade80', PUT: '#fbbf24', PATCH: '#fbbf24', DELETE: '#f87171' };
 
@@ -45,6 +45,8 @@ export default function OutboundDetail() {
     <div className="flex flex-col gap-4">
       {back}
       <PageHeader icon={<Globe size={18} className="text-brand" />} title={<span className="mono">{data.host}</span>} sub={<span>called from {data.service} · outbound HTTP</span>} />
+
+      <NPlusOneCallout callers={data.callers} what="host is called" hint={batchingHint('http', '')} />
 
       <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
         <Stat label="Calls" value={num(s.calls)} sub={`${num(s.rpm)} per min`} spark={pts.map((p: any) => p.count)} />
@@ -95,6 +97,7 @@ export default function OutboundDetail() {
         </Card>
       </div>
 
+      <ErrorsCard errors={data.errors || []} />
       <CallersCard callers={data.callers} what="call this host" />
       <SlowestCard rows={data.slowest} endpoint />
       <div className="text-mute text-[11.5px] -mt-2">Counted from the spans kept for sampled, slow and failed executions.</div>

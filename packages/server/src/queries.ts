@@ -536,8 +536,36 @@ export const GRAPHQL_METHODS = ['QUERY', 'MUTATION', 'SUBSCRIPTION'] as const;
 export const isGraphqlMethod = (m: string | null | undefined): boolean => !!m && (GRAPHQL_METHODS as readonly string[]).includes(m);
 
 /** Requests over one protocol: HTTP routes, or GraphQL operations. */
-export function operationsBy(db: Db, w: Window, kind: string, protocol?: string): OperationRow[] {
-  const rows = operations(db, w, kind);
+/**
+ * The share of each route's or job's time spent in database calls: the database spans' own time (per-minute totals
+ * kept at ingest) over the duration of the executions whose spans were kept, in the same minutes.
+ */
+export function dbShares(db: Db, w: Window): Map<string, number> {
+  const M = 60000;
+  const lo = Math.floor(w.from / M) * M;
+  const extra: string[] = [];
+  const args: Array<string | number> = [];
+  if (w.service) { extra.push('service = ?'); args.push(w.service); }
+  if (w.env) { extra.push('env = ?'); args.push(w.env); }
+  const more = extra.length ? ` AND ${extra.join(' AND ')}` : '';
+  const dbTime = new Map<string, number>();
+  for (const r of db.all<{ operation: string; service: string; d: number }>(
+    `SELECT operation, service, SUM(self_us) d FROM span_minutes WHERE kind = 'db' AND t >= ? AND t <= ?${more} GROUP BY operation, service`, lo, w.to, ...args)) {
+    dbTime.set(`${r.service}\u0000${r.operation}`, r.d / 1000);
+  }
+  const out = new Map<string, number>();
+  if (!dbTime.size) return out;
+  for (const r of db.all<{ name: string; service: string; t: number }>(
+    `SELECT name, service, SUM(duration) t FROM traces WHERE sampled = 1 AND ts >= ? AND ts <= ?${more} GROUP BY service, name`, lo, w.to, ...args)) {
+    const d = dbTime.get(`${r.service}\u0000${r.name}`) ?? 0;
+    if (r.t > 0) out.set(`${r.service}\u0000${r.name}`, Math.min(100, round((d / r.t) * 100, 1)!));
+  }
+  return out;
+}
+
+export function operationsBy(db: Db, w: Window, kind: string, protocol?: string): Array<OperationRow & { dbShare: number | null }> {
+  const shares = dbShares(db, w);
+  const rows = operations(db, w, kind).map((o) => ({ ...o, dbShare: shares.get(`${o.service}\u0000${o.name}`) ?? null }));
   if (kind !== 'http' || (protocol !== 'graphql' && protocol !== 'http')) return rows;
   const method = (o: OperationRow) => o.method || o.name.split(' ')[0];
   return rows.filter((o) => isGraphqlMethod(method(o)) === (protocol === 'graphql'));
@@ -922,7 +950,7 @@ export function queryId(service: string, system: string | null, statement: strin
 }
 
 /** A db or outbound span with the request or job it ran in. */
-interface CallRow { service: string; name: string; count: number; duration: number; error: number; ts: number; trace_row: number; operation: string | null; tkind: string | null; tdur: number | null; status?: number | null; statement?: string | null; system?: string | null; host?: string | null }
+interface CallRow { service: string; name: string; count: number; duration: number; error: number; ts: number; trace_row: number; operation: string | null; tkind: string | null; tdur: number | null; status?: number | null; statement?: string | null; system?: string | null; host?: string | null; rows?: number | null; error_text?: string | null }
 
 /** Per-call durations (a collapsed span counts as `count` calls at its average), the chart's rows, and totals. */
 function perCall(rows: CallRow[]) {
@@ -992,8 +1020,53 @@ function slowestOf(rows: CallRow[], detail?: (r: CallRow) => string | null, n = 
     .sort((a, b) => b.each - a.each || b.r.ts - a.r.ts).slice(0, n)
     .map(({ r, each }) => ({
       execution: r.trace_row, ts: r.ts, kind: r.tkind || 'http', caller: r.operation || '(unknown)', duration: round(each), count: r.count || 1,
-      failed: !!r.error, status: r.status ?? null, executionDuration: round(r.tdur), detail: detail ? detail(r) : null,
+      failed: !!r.error, status: r.status ?? null, rows: r.rows ?? null, executionDuration: round(r.tdur), detail: detail ? detail(r) : null,
     }));
+}
+
+const ERROR_KINDS: Array<[string, RegExp]> = [
+  ['deadlock', /deadlock/i],
+  ['lock wait', /lock wait|could not obtain lock|lock_timeout|lock timeout/i],
+  ['timeout', /time(?:d)?\s?out|ETIMEDOUT|statement timeout|canceling statement/i],
+  ['unique', /unique|duplicate (?:key|entry)|ER_DUP_ENTRY/i],
+  ['foreign key', /foreign key/i],
+  ['not null', /not-null|null value in column|cannot be null/i],
+  ['connection', /ECONNREFUSED|ECONNRESET|EPIPE|ENOTFOUND|EAI_AGAIN|connection (?:terminated|refused|reset|closed)|too many (?:clients|connections)|socket hang up|getaddrinfo/i],
+  ['syntax', /syntax error|ER_PARSE_ERROR/i],
+  ['permission', /permission denied|access denied|not authorized|NOAUTH|WRONGPASS/i],
+  ['server error', /^HTTP 5\d\d$/],
+];
+/** What kind of failure a message describes: deadlock, timeout, unique violation, connection… */
+export function errorKind(message: string): string {
+  return ERROR_KINDS.find(([, re]) => re.test(message))?.[0] ?? 'other';
+}
+/** A message with its values taken out, so the same failure groups together: ids, quoted values, addresses. */
+export function errorShape(message: string): string {
+  return message
+    .replace(/\(([^()]*)\)=\(([^()]*)\)/g, '($1)=(?)')
+    .replace(/(?<!key )'[^']*'/gi, "'?'")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '?')
+    .replace(/\b0x[0-9a-f]+\b/gi, '?')
+    .replace(/\b\d+(?:\.\d+)?\b/g, '?')
+    .replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+/** Failed calls grouped by message shape: kind, count, when last seen, and the latest execution to open. */
+function callErrorGroups(rows: CallRow[]) {
+  const by = new Map<string, { kind: string; message: string; count: number; last: number; execution: number }>();
+  for (const r of rows) {
+    if (!r.error) continue;
+    const text = r.error_text || (r.status != null ? `HTTP ${r.status}` : 'error');
+    const shape = errorShape(text);
+    const g = by.get(shape);
+    if (!g) by.set(shape, { kind: errorKind(text), message: shape, count: 1, last: r.ts, execution: r.trace_row });
+    else { g.count++; if (r.ts >= g.last) { g.last = r.ts; g.execution = r.trace_row; } }
+  }
+  return [...by.values()].sort((a, b) => b.count - a.count || b.last - a.last).slice(0, 20);
+}
+/** Rows returned or changed per call, over the calls whose driver reported it. */
+function rowStats(rows: CallRow[]) {
+  const n = rows.filter((r) => r.rows != null && (r.count || 1) === 1).map((r) => r.rows as number).sort(asc);
+  return n.length ? { avg: round(avg(n), 1), p95: percentile(n, 95), max: n[n.length - 1], reported: n.length } : null;
 }
 
 /**
@@ -1007,7 +1080,7 @@ export function queryDetail(db: Db, w: Window, id: string) {
   const key = keys.find((k) => queryId(k.service, k.system, k.statement || k.name) === id);
   if (!key) return { found: false as const, id };
   const rows = db.all<CallRow>(
-    `SELECT s.service, s.name, s.count, s.duration, s.error, s.ts, s.trace_row, s.operation, t.kind tkind, t.duration tdur
+    `SELECT s.service, s.name, s.count, s.duration, s.error, s.error_text, s.rows, s.ts, s.trace_row, s.operation, t.kind tkind, t.duration tdur
      FROM spans s LEFT JOIN traces t ON t.id = s.trace_row
      WHERE s.kind = 'db' AND ${s.sql} AND s.service = ? AND COALESCE(s.system, '') = ? AND ${key.statement === null ? 's.statement IS NULL AND s.name = ?' : 's.statement = ?'}`,
     ...s.args, key.service, key.system || '', key.statement ?? key.name);
@@ -1019,6 +1092,8 @@ export function queryDetail(db: Db, w: Window, id: string) {
     series: series(p.timed, w),
     callers: callersOf(rows, key.service, p.calls),
     slowest: slowestOf(rows),
+    rows: rowStats(rows),
+    errors: callErrorGroups(rows),
   };
 }
 
@@ -1069,7 +1144,7 @@ export function outboundDetail(db: Db, w: Window, id: string) {
   if (!key) return { found: false as const, id };
   const host = key.host || key.name;
   const rows = db.all<CallRow>(
-    `SELECT s.service, s.name, s.statement, s.count, s.duration, s.error, s.ts, s.trace_row, s.operation, s.status, t.kind tkind, t.duration tdur
+    `SELECT s.service, s.name, s.statement, s.count, s.duration, s.error, s.error_text, s.ts, s.trace_row, s.operation, s.status, t.kind tkind, t.duration tdur
      FROM spans s LEFT JOIN traces t ON t.id = s.trace_row
      WHERE s.kind = 'http' AND ${s.sql} AND s.service = ? AND ${key.host ? 's.host = ?' : 's.host IS NULL AND s.name = ?'}`,
     ...s.args, key.service, host);
@@ -1090,6 +1165,7 @@ export function outboundDetail(db: Db, w: Window, id: string) {
     endpoints,
     callers: callersOf(rows, key.service, p.calls),
     slowest: slowestOf(rows, endpointOf),
+    errors: callErrorGroups(rows),
   };
 }
 
@@ -1110,15 +1186,16 @@ function breakdownLinks(db: Db, w: Window, operation: string, service?: string):
 
 export function queries(db: Db, w: Window) {
   const s = scope(w);
-  const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number }>(
-    `SELECT service, system, name, statement, count, duration, trace_row FROM spans WHERE kind = 'db' AND ${s.sql}`, ...s.args);
+  const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number; error: number }>(
+    `SELECT service, system, name, statement, count, duration, trace_row, error FROM spans WHERE kind = 'db' AND ${s.sql}`, ...s.args);
   return [...group(rows, (r) => `${r.service}\u0000${r.system}\u0000${r.statement || r.name}`).values()].map((g) => {
     const per = new Map<number, number>();
-    let calls = 0;
+    let calls = 0, errors = 0;
     const d: number[] = [];
     for (const r of g) {
       const c = r.count || 1;
       calls += c;
+      if (r.error) errors++;
       d.push(r.duration / c);
       per.set(r.trace_row, (per.get(r.trace_row) || 0) + c);
     }
@@ -1129,7 +1206,7 @@ export function queries(db: Db, w: Window) {
       id: queryId(first.service, first.system, first.statement || first.name),
       service: first.service, system: first.system, name: first.name, statement: first.statement || first.name, calls, avg: round(avg(d)), p95: round(percentile(d, 95)),
       total: round0(sum(d) * (calls / d.length), 0), traces: perList.length, perRequest: round(avg(perList), 1), maxPerRequest: maxOf(perList),
-      nPlusOne: maxOf(perList) >= 10,
+      nPlusOne: maxOf(perList) >= 10, errors, failureRate: calls ? round((errors / calls) * 100, 2) : 0,
     };
   }).sort((a, b) => b.total - a.total).slice(0, 200);
 }

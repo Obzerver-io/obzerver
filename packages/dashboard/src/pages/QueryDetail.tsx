@@ -3,7 +3,7 @@ import { ChevronLeft, Database } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc } from '../lib/format';
-import { CallersCard, SlowestCard } from '../components/calls';
+import { CallersCard, SlowestCard, ErrorsCard, NPlusOneCallout, batchingHint } from '../components/calls';
 import { Card, Spinner, ErrorBox, PageHeader, Stat, Empty, StateTag, CopyButton } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { Sql } from '../components/Waterfall';
@@ -44,6 +44,8 @@ export default function QueryDetail() {
         title={<span className="inline-flex items-center gap-2.5"><span className="mono">{data.name}</span>{data.nPlusOne && <StateTag kind="serious">N+1 suspect</StateTag>}</span>}
         sub={<span>{data.service} · {system} query</span>} />
 
+      <NPlusOneCallout callers={data.callers} what="query" hint={batchingHint(data.system, data.statement)} />
+
       <Card title="Statement" sub="literal values replaced with ? in your process" right={<CopyButton text={data.statement} className="btn btn-ghost h-6 px-1.5 text-[11.5px]" label="" />}>
         <Sql text={data.statement} />
       </Card>
@@ -51,8 +53,10 @@ export default function QueryDetail() {
       <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
         <Stat label="Calls" value={num(s.calls)} sub={`${num(s.rpm)} per min`} spark={pts.map((p: any) => p.count)} />
         <Stat label="Failures" value={num(s.failures)} sub={`${pct(s.failureRate)} of calls`} color={s.failures > 0 ? '#ff8a8a' : undefined} />
-        <Stat label="Average" value={ms(s.avg)} sub={`${ms(s.total)} in total`} />
-        <Stat label="p50" value={ms(s.p50)} />
+        <Stat label="Average" value={ms(s.avg)} sub={`p50 ${ms(s.p50)} · ${ms(s.total)} in total`} />
+        {data.rows
+          ? <Stat label="Rows per call" value={num(data.rows.avg)} sub={`p95 ${num(data.rows.p95)} · max ${num(data.rows.max)}`} color={data.rows.max >= 10000 ? STATUS.serious : undefined} />
+          : <Stat label="Rows per call" value="—" sub="no row counts recorded" />}
         <Stat label="p95" value={ms(s.p95)} sub={`p99 ${ms(s.p99)} · max ${ms(s.max)}`} />
         <Stat label="Per execution" value={num(s.perExecution)} sub={`max ${num(s.maxPerExecution)} in one`} color={data.nPlusOne ? STATUS.serious : undefined} />
       </div>
@@ -63,6 +67,7 @@ export default function QueryDetail() {
       </div>
 
       <CallersCard callers={data.callers} what="run this query" />
+      <ErrorsCard errors={data.errors || []} />
       <SlowestCard rows={data.slowest || []} />
       <div className="text-mute text-[11.5px] -mt-2">Counted from the spans kept for sampled, slow and failed executions.</div>
     </div>

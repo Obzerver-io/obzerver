@@ -28,6 +28,11 @@ function requestInfo(r: unknown): Record<string, unknown> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+/** Rows a query returned or changed, when the driver reported it. */
+function rowCount(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null;
+}
+
 /** An outbound call's HTTP status, when it is a real one. */
 function httpStatus(v: unknown): number | null {
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
@@ -45,7 +50,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       status, duration, ts, user_id, failed, error_class, fingerprint, error_message, queue, queue_wait, attempt, sampled, data, env, tenant_id)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     span: db.prepare(`INSERT INTO spans(trace_row, trace_id, span_id, parent_id, service, name, kind, ts, start, duration, self, count, error,
-      system, host, statement, operation, version, env, status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      system, host, statement, operation, version, env, status, rows, error_text) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     error: db.prepare(`INSERT INTO errors(ts, service, version, instance, trace_id, fingerprint, class, message, stack, frames, handled,
       http_status, operation, kind, user_id, code, env, tenant_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     groupInsert: db.prepare(`INSERT INTO error_groups(fingerprint, class, message, service, operation, first_seen, last_seen, count, first_version, handled)
@@ -141,7 +146,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
           const self = num(s.self) || 0;
           st.span.run(row, t.traceId, str(s.id, 32), str(s.parentId, 32), service, spanName, spanKind,
             ts, num(s.start), num(s.duration) || 0, self, calls, s.error ? 1 : 0,
-            str(a.system, 30), host, statement, str(t.name, 300), version, env, spanKind === 'http' ? httpStatus(a.status) : null);
+            str(a.system, 30), host, statement, str(t.name, 300), version, env, spanKind === 'http' ? httpStatus(a.status) : null,
+            spanKind === 'db' ? rowCount(a.rows) : null, s.error ? str(s.error, 300) : null);
           const op = str(t.name, 300);
           if (op) {
             const m = Math.floor(ts / MINUTE) * MINUTE;

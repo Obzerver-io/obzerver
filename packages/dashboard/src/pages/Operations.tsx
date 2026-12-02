@@ -133,6 +133,12 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
                 { key: 'avg', label: 'Avg', num: true, sort: (o) => o.avg, render: (o) => ms(o.avg) },
                 { key: 'p95', label: 'p95', num: true, sort: (o) => o.p95, render: (o) => ms(o.p95) },
                 ...(isJob ? [{ key: 'qw', label: 'Wait p95', num: true, sort: (o: any) => o.queueWaitP95 || 0, render: (o: any) => <span style={{ color: o.queueWaitP95 > 1000 ? STATUS.serious : undefined }}>{ms(o.queueWaitP95)}</span> }] : []),
+                { key: 'db', label: 'In database', num: true, sort: (o: any) => o.dbShare ?? -1, render: (o: any) => o.dbShare == null ? <span className="text-mute">—</span> : (
+                  <span className="inline-flex items-center gap-2 justify-end" title="Share of this route's time spent in database calls (from executions whose spans were kept)">
+                    <span className="inline-block min-w-[40px]" style={{ color: o.dbShare >= 50 ? STATUS.serious : undefined }}>{pct(o.dbShare)}</span>
+                    <ShareBar value={o.dbShare} max={100} color={o.dbShare >= 50 ? STATUS.serious : SERIES[3]} w={40} />
+                  </span>
+                ) },
                 { key: 'fail', label: 'Failure', num: true, sort: (o) => o.failureRate, render: (o) => <span style={{ color: o.failureRate >= 5 ? '#ff7070' : o.failureRate > 1 ? '#ffb38a' : o.failureRate > 0 ? 'var(--color-ink2)' : 'var(--color-mute)' }}>{pct(o.failureRate)}</span> },
                 { key: 'time', label: 'Total time', num: true, sort: (o) => o.totalTime, render: (o) => <span className="inline-flex items-center gap-2"><span className="inline-block min-w-[52px]">{ms(o.totalTime)}</span><ShareBar value={o.totalTime} max={maxTime} w={50} /></span> },
                 { key: 'last', label: 'Last', num: true, sort: (o) => o.lastSeen, render: (o) => <span className="text-mute"><Ago ts={o.lastSeen} /></span> },

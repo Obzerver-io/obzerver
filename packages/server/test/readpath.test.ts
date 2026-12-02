@@ -201,13 +201,14 @@ test('a query\'s page: numbers per call (collapsed spans counted by call), its c
   ingest({ sdk: { name: 't', version: '0' }, service: { id: 'qsvc', instance: 'q', environment: 'production' }, traces: [
     run('GET /orders', 'http', 100, [...Array.from({ length: 12 }, (_, k) => db1(`a${k}`, 2)), { ...db1('u', 9), name: 'SELECT users', attrs: { system: 'postgres', statement: 'SELECT * FROM users' } }], 0),
     run('GET /orders', 'http', 100, Array.from({ length: 12 }, (_, k) => db1(`b${k}`, 2)), 1),
-    run('GET /orders', 'http', 100, [db1('cx', 30, { count: 10 }), db1('c1', 4), db1('c2', 4)], 2),
+    run('GET /orders', 'http', 100, [db1('cx', 30, { count: 10 }), db1('c1', 4, { attrs: { system: 'postgres', statement: ORDERS, rows: 5 } }), db1('c2', 4, { attrs: { system: 'postgres', statement: ORDERS, rows: 7 } })], 2),
     run('sync-orders', 'job', 50, [db1('j1', 10)], 3),
-    run('sync-orders', 'job', 50, [db1('j2', 10, { error: 'deadlock detected' })], 4),
+    run('sync-orders', 'job', 50, [db1('j2', 10, { error: 'deadlock detected: Process 21334 waits for ShareLock on transaction 705512' })], 4),
   ] } as never);
   const w: Q.Window = { from: now - 3600e3, to: now, service: 'qsvc' };
   const row = (Q.queries(db, w) as Json[]).find((r) => r.statement === ORDERS)!;
   assert.equal(row.id, Q.queryId('qsvc', 'postgres', ORDERS), 'the list links to the page');
+  assert.deepEqual([row.errors, row.failureRate], [1, 2.63], 'failures on the list');
   assert.notEqual(row.id, Q.queryId('qsvc', 'postgres', 'SELECT * FROM users'));
   const d = Q.queryDetail(db, w, row.id) as Json;
   assert.equal(d.found, true);
@@ -230,6 +231,10 @@ test('a query\'s page: numbers per call (collapsed spans counted by call), its c
   const op = Q.operation(db, w, { kind: 'http', name: 'GET /orders', service: 'qsvc' }) as Json;
   const linked = op.breakdown.find((b: Json) => b.name === 'SELECT orders');
   assert.deepEqual(linked.link, { to: 'query', id: row.id }, 'the route breakdown links to the query');
+  assert.deepEqual(d.rows, { avg: 6, p95: 7, max: 7, reported: 2 }, 'rows over the calls that reported them');
+  assert.deepEqual(d.errors.map((e: Json) => [e.kind, e.message, e.count]), [['deadlock', 'deadlock detected: Process ? waits for ShareLock on transaction ?', 1]]);
+  assert.equal(Q.dbShares(db, w).get('qsvc\u0000GET /orders'), Math.round((95 / 300) * 1000) / 10, 'database share of the route: all its db time (orders and users) over the time of the executions');
+  assert.equal((Q.operationsBy(db, w, 'http') as Json[]).find((o) => o.name === 'GET /orders')!.dbShare, Math.round((95 / 300) * 1000) / 10);
   assert.equal(Q.queryDetail(db, w, 'nope').found, false);
   assert.equal(Q.queryDetail(db, { from: now - 100 * 86400e3, to: now - 99 * 86400e3, service: null }, row.id).found, false, 'not in that window');
 });
@@ -269,7 +274,19 @@ test('outbound: endpoints with ids replaced, status classes, a page per host wit
   assert.deepEqual(d.slowest.slice(0, 2).map((x: Json) => [x.duration, x.detail, x.status, x.failed, x.caller]), [[5000, 'GET /v1/balance', null, true, 'sync-pay'], [200, 'GET /v1/balance', 503, true, 'sync-pay']]);
   const op = Q.operation(db, w, { kind: 'http', name: 'POST /checkout', service: 'osvc' }) as Json;
   assert.deepEqual(op.breakdown.find((b: Json) => b.kind === 'http').link, { to: 'outbound', id: row.id }, 'the route breakdown links to the host');
+  assert.deepEqual(d.errors.map((e: Json) => e.kind).sort(), ['server error', 'timeout']);
   assert.equal(Q.outboundDetail(db, w, 'nope').found, false);
+});
+
+test('call errors: grouped by message with values taken out, and named by kind', () => {
+  assert.equal(Q.errorShape('deadlock detected: Process 21334 waits for ShareLock on transaction 705512'), 'deadlock detected: Process ? waits for ShareLock on transaction ?');
+  assert.equal(Q.errorShape("Duplicate entry 'ann@x.io' for key 'users.email'"), "Duplicate entry '?' for key 'users.email'", 'the key name stays');
+  assert.equal(Q.errorShape('Key (email)=(ann@x.io) already exists.'), 'Key (email)=(?) already exists.');
+  assert.equal(Q.errorShape('connect ECONNREFUSED 10.0.3.7:5432'), 'connect ECONNREFUSED ?');
+  assert.deepEqual(['deadlock detected', 'Lock wait timeout exceeded; try restarting transaction', 'canceling statement due to statement timeout', 'connect ETIMEDOUT',
+    'duplicate key value violates unique constraint "invoices_order_id_key"', 'insert or update on table "items" violates foreign key constraint "fk"',
+    'connect ECONNREFUSED 10.0.0.1:5432', 'syntax error at or near "FORM"', 'HTTP 503', 'something odd'].map(Q.errorKind),
+  ['deadlock', 'lock wait', 'timeout', 'timeout', 'unique', 'foreign key', 'connection', 'syntax', 'server error', 'other']);
 });
 
 test('user sessions: split after 30 minutes, numbered from the oldest, latest 4 replayed', () => {

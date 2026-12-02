@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, History } from 'lucide-react';
+import { ChevronLeft, ChevronRight, History, Repeat } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, time, enc } from '../lib/format';
@@ -57,6 +57,7 @@ export default function Operation() {
           <TimeChart data={pts} height={140} series={[{ key: 'queueWaitP95', label: 'p95', color: SERIES[6], type: 'line' }, { key: 'queueWaitAvg', label: 'Average', color: SERIES[0], type: 'line' }]} fmt={(v) => ms(v)} />
         </ChartCard>
       )}
+      <LoopCallout breakdown={data.breakdown} isJob={isJob} />
       <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
         <Card title="Where the time goes" sub="own time per span, averaged per execution" pad={false} className="@5xl:col-span-2">
           <DataTable rows={data.breakdown} empty={<Empty title="No span detail yet">Spans are kept for sampled, failed and slow executions.</Empty>}
@@ -138,6 +139,31 @@ function UsualStrip({ usual, current, windowMin }: { usual: any; current: any; w
       ) : <span className="text-mute">{h?.description}</span>}
       {w && <span className="text-ink2">last {Math.round(w.days)} days: p50 <b className="text-ink tabular-nums">{ms(w.p50)}</b> · p95 <b className="text-ink tabular-nums">{ms(w.p95)}</b>{w.lastWeekVsBeforeP95Pct != null && Math.abs(w.lastWeekVsBeforeP95Pct) >= 10 && <span className="text-mute"> · last week p95 {w.lastWeekVsBeforeP95Pct > 0 ? '+' : ''}{w.lastWeekVsBeforeP95Pct}%</span>}</span>}
       {h?.basis && <span className="text-mute ml-auto text-[11.5px]">{h.description}</span>}
+    </div>
+  );
+}
+
+/** On a route or job: database or outbound calls it makes in a loop (10+ per execution), each linking to its page. */
+function LoopCallout({ breakdown, isJob }: { breakdown: any[]; isJob: boolean }) {
+  const nav = useNavigate();
+  const link = useLinkQS();
+  const loops = breakdown.filter((b) => (b.kind === 'db' || b.kind === 'http') && b.perExec >= 10).slice(0, 3);
+  if (!loops.length) return null;
+  return (
+    <div className="rounded-[10px] border px-4 py-3 flex gap-3" style={{ borderColor: '#5a3a22', background: '#1d1510' }}>
+      <Repeat size={16} className="shrink-0 mt-0.5" style={{ color: STATUS.serious }} />
+      <div className="flex flex-col gap-1.5 min-w-0 text-[13px]">
+        <div className="font-medium" style={{ color: '#ffc49a' }}>N+1: this {isJob ? 'job' : 'route'} makes calls in a loop</div>
+        {loops.map((b) => (
+          <div key={`${b.name} ${b.kind}`} className="text-ink2 leading-relaxed">
+            {b.link
+              ? <button type="button" className="link mono text-[12px]" onClick={() => nav(link(b.link.to === 'query' ? `/queries/${b.link.id}` : `/outbound/${b.link.id}`))}>{b.name}</button>
+              : <span className="mono text-[12px]">{b.name}</span>}
+            {' '}runs <b className="text-ink">{num(Math.round(b.perExec * 10) / 10)}×</b> per {isJob ? 'run' : 'request'}, {ms(b.avgSelf)} of each {isJob ? 'run' : 'request'}.
+            {b.link?.to === 'query' && <span className="text-mute"> Open it for the statement and how to batch it.</span>}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

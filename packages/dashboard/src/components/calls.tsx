@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom';
-import { Globe, Workflow } from 'lucide-react';
+import { Globe, Workflow, Repeat } from 'lucide-react';
 import { useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc } from '../lib/format';
 import { Card, DataTable, OpName, Empty, ShareBar, StatusBadge, StateTag, Ago } from './ui';
@@ -61,11 +61,74 @@ export function SlowestCard({ rows, endpoint }: { rows: any[]; endpoint?: boolea
           ) },
           ...(endpoint ? [{ key: 'e', label: 'Endpoint', render: (r: any) => <span className="mono text-[11.5px] text-ink2">{r.detail}</span> },
             { key: 's', label: 'Status', render: (r: any) => r.status != null ? <StatusBadge status={r.status} /> : r.failed ? <StateTag kind="crit">no answer</StateTag> : <span className="text-mute">—</span> }] : []),
+          ...(rows.some((r) => r.rows != null) ? [{ key: 'rows', label: 'Rows', num: true, render: (r: any) => r.rows != null ? num(r.rows) : <span className="text-mute">—</span> }] : []),
           { key: 'c', label: 'In request or job', render: (r: any) => <CallerName kind={r.kind} name={r.caller} /> },
           { key: 'x', label: 'Whole execution', num: true, render: (r: any) => <span className="text-ink2">{ms(r.executionDuration)}</span> },
           { key: 'f', label: '', render: (r: any) => <span className="inline-flex items-center gap-1.5">{r.count > 1 && <span className="text-mute text-[11px]" title="one of a run of repeated calls, counted at their average">×{num(r.count)}</span>}{r.failed && !endpoint && <StateTag kind="crit">failed</StateTag>}</span> },
           { key: 't', label: 'When', num: true, render: (r: any) => <span className="text-mute"><Ago ts={r.ts} /></span> },
         ]} />
     </Card>
+  );
+}
+
+const KIND_TONE: Record<string, 'crit' | 'serious' | 'neutral'> = {
+  deadlock: 'crit', 'lock wait': 'serious', timeout: 'serious', connection: 'crit', 'server error': 'crit',
+  unique: 'neutral', 'foreign key': 'neutral', 'not null': 'neutral', syntax: 'crit', permission: 'crit', other: 'neutral',
+};
+
+/** Failed calls grouped by message (values taken out), with what kind of failure each is; click to open the latest. */
+export function ErrorsCard({ errors }: { errors: any[] }) {
+  const nav = useNavigate();
+  const link = useLinkQS();
+  if (!errors?.length) return null;
+  return (
+    <Card pad={false} title="Errors" sub="failed calls grouped by message, values taken out; click one to open the latest">
+      <DataTable rows={errors} rowKey={(e: any) => e.message} onRow={(e: any) => nav(link(`/executions/${e.execution}`))}
+        cols={[
+          { key: 'k', label: 'Kind', render: (e: any) => <StateTag kind={KIND_TONE[e.kind] || 'neutral'}>{e.kind}</StateTag> },
+          { key: 'm', label: 'Message', render: (e: any) => <span className="mono text-[11.5px] text-ink2 break-all">{e.message}</span> },
+          { key: 'n', label: 'Count', num: true, sort: (e: any) => e.count, render: (e: any) => <span style={{ color: '#ff8a8a' }}>{num(e.count)}</span> },
+          { key: 't', label: 'Last', num: true, sort: (e: any) => e.last, render: (e: any) => <span className="text-mute"><Ago ts={e.last} /></span> },
+        ]} />
+    </Card>
+  );
+}
+
+/** How to batch a call that runs in a loop, by what it is. */
+export function batchingHint(system: string | null | undefined, statement: string): string {
+  const sys = String(system || '').toLowerCase();
+  if (sys === 'redis') return 'Fetch the keys together with MGET, or send the commands in one pipeline.';
+  if (sys === 'http') return 'Use the API\'s batch or list endpoint, or cache the answers for the request.';
+  if (/WHERE[\s\S]*?\b([\w.]+)\s*=\s*\?/i.test(statement)) {
+    const col = /WHERE[\s\S]*?\b([\w.]+)\s*=\s*\?/i.exec(statement)![1];
+    return `Load them in one query with ${col} IN (…), or a join, instead of one query per item.`;
+  }
+  return 'Load them in one query instead of one per item (IN (…), a join, or the ORM\'s eager loading).';
+}
+
+/**
+ * The N+1 finding in words: which requests and jobs run this in a loop, how many times per execution, how much of
+ * their time it takes, and how to batch it.
+ */
+export function NPlusOneCallout({ callers, what, hint }: { callers: any[]; what: string; hint: string }) {
+  const nav = useNavigate();
+  const link = useLinkQS();
+  const loops = callers.filter((c) => c.maxPerExecution >= 10).slice(0, 3);
+  if (!loops.length) return null;
+  return (
+    <div className="rounded-[10px] border px-4 py-3 flex gap-3" style={{ borderColor: '#5a3a22', background: '#1d1510' }}>
+      <Repeat size={16} className="shrink-0 mt-0.5" style={{ color: STATUS.serious }} />
+      <div className="flex flex-col gap-1.5 min-w-0 text-[13px]">
+        <div className="font-medium" style={{ color: '#ffc49a' }}>N+1: this {what} runs in a loop</div>
+        {loops.map((c) => (
+          <div key={`${c.kind} ${c.name}`} className="text-ink2 leading-relaxed">
+            <button type="button" className="link" onClick={() => nav(link(`/operations/${c.kind}/${enc(c.service)}/${enc(c.name)}`))}><OpName name={c.name} /></button>
+            {' '}runs it <b className="text-ink">{num(c.perExecution)}×</b> per {c.kind === 'job' ? 'run' : 'request'} on average (up to {num(c.maxPerExecution)})
+            {c.share != null && <>, {pct(c.share)} of its time</>}.
+          </div>
+        ))}
+        <div className="text-mute text-[12px]">{hint}</div>
+      </div>
+    </div>
   );
 }

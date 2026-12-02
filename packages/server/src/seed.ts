@@ -43,6 +43,11 @@ class TraceBuilder {
   }
 
   add(parent: WireSpan, name: string, kind: SpanKind, dur: number, attrs?: Record<string, unknown>, opts: AddOptions = {}): WireSpan {
+    // Queries report rows, as pg and mysql2 do: a handful for reads (a list can be longer), one for writes.
+    if (kind === 'db' && attrs && attrs.system !== 'redis' && attrs.rows === undefined && !opts.error && !opts.count) {
+      const sql = String(attrs.statement || name);
+      attrs = { ...attrs, rows: /^\s*SELECT/i.test(sql) ? (/LIMIT|ORDER BY|search|tsquery/i.test(sql) ? 1 + Math.floor(rnd() * 24) : /WHERE\s+\w*\.?id\s*=/i.test(sql) ? 1 : 1 + Math.floor(rnd() * 6)) : 1 };
+    }
     const s: WireSpan = { id: hex(8), parentId: parent.id, name, kind, start: +(opts.at ?? this.cursor).toFixed(3), duration: +dur.toFixed(3), self: 0, attrs, error: opts.error };
     if (opts.count) s.count = opts.count;
     this.spans.push(s);
@@ -208,7 +213,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     t.cursor = fn.start + 0.2;
     t.add(fn, 'SELECT invoices', 'db', logn(3, 0.4), { system: 'postgres', statement: SQL.invoices });
     if (op === 'POST /invoices') {
-      t.add(fn, 'INSERT invoices', 'db', logn(4, 0.4), { system: 'postgres', statement: SQL.invoice });
+      t.add(fn, 'INSERT invoices', 'db', logn(4, 0.4), { system: 'postgres', statement: SQL.invoice }, chance(0.015) ? { error: 'duplicate key value violates unique constraint "invoices_order_id_key"' } : {});
       t.add(fn, 'POST api.taxjar.com', 'http', logn(60, 0.5), { host: 'api.taxjar.com', url: 'https://api.taxjar.com/v2/taxes', method: 'POST', status: fail ? 503 : 200 }, { error: fail ? 'HTTP 503' : undefined });
     }
     fn.duration = t.cursor - fn.start + 0.3;
@@ -277,7 +282,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
       case 'GET /orders/:id': { const s = svc('OrdersService.findById'); q(s, 'order', 1.6); q(s, 'orderItems', 2); if (chance(0.06)) { status = 404; err = ERR.notFound; handled = true; } t.close(s); break; }
       case 'GET /cart': { const s = svc('CartService.get'); q(s, 'cart', 2); t.close(s); break; }
       case 'POST /cart/items': { const s = svc('CartService.addItem'); q(s, 'product', 1.5); q(s, 'cart', 2); t.close(s); status = 201; break; }
-      case 'GET /search': { const s = svc('SearchService.query'); q(s, 'search', busy ? 70 : 28); t.close(s); break; }
+      case 'GET /search': { const s = svc('SearchService.query'); if (busy && chance(0.04)) t.add(s, sqlName('search'), 'db', 5000, { system: 'postgres', statement: SQL.search }, { error: 'canceling statement due to statement timeout' }); else q(s, 'search', busy ? 70 : 28); t.close(s); break; }
       case 'GET /users/me': { const s = svc('UsersService.me'); q(s, 'user', 1.2); t.close(s); break; }
       case 'POST /auth/login': {
         const s = svc('AuthService.login'); q(s, 'user', 1.4); t.add(s, 'bcrypt.compare', 'function', logn(55, 0.15)); if (chance(0.08)) status = 401;
@@ -303,7 +308,9 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         t.add(pay, 'POST api.stripe.com', 'http', logn(limited ? 40 : 150, 0.35), { host: 'api.stripe.com', url: `https://api.stripe.com/v1/payment_intents/${stripeId('pi_3')}/confirm`, method: 'POST', status: declined ? 402 : limited ? 429 : 200 });
         t.close(pay, 0.3);
         if (declined) { status = 402; err = ERR.declined; handled = true; pay.error = ERR.declined.message; t.close(s); break; }
-        q(s, 'insertOrder', 3); q(s, 'insertItems', 2.5); q(s, 'stock', 2.2);
+        q(s, 'insertOrder', 3); q(s, 'insertItems', 2.5);
+        if (chance(0.015)) t.add(s, sqlName('stock'), 'db', logn(900, 0.3), { system: 'postgres', statement: SQL.stock }, { error: `deadlock detected: Process ${20000 + Math.floor(rnd() * 9999)} waits for ShareLock on transaction ${700000 + Math.floor(rnd() * 99999)}` });
+        else q(s, 'stock', 2.2);
         const bc = t.add(s, 'POST billing.internal', 'http', 0, { host: 'billing.internal', url: 'http://billing.internal/invoices', method: 'POST', status: 200 }, { advance: false });
         const billFail = chance(0.015);
         bc.duration = billingCall(bc.id, ts + bc.start + 0.8, traceId, 'POST /invoices', userId, billFail) + 1.6;

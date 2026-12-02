@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.19.4
+
+Finishing the query pages: what failed and why, how much each query returns, loops called out in words, and how database-bound each route is.
+
+### Added
+- **Errors, grouped and named:** on a query's or host's page, failed calls grouped by message with values taken out (ids, quoted values, addresses), each named by kind: deadlock, lock wait, timeout, unique, foreign key, not null, connection, syntax, permission, server error. Click one to open the latest failed request. Span error messages (already redacted in the app) are now stored.
+- **Failures on the Queries list**, with their rate.
+- **Rows per call** on a query's page (average, p95, max) and on its slowest calls, from the row counts pg and mysql2 report.
+- **N+1 in words:** on a query's page, which requests and jobs run it in a loop, how many times per execution, how much of their time it takes, and how to batch it (`order_id IN (…)` for SQL, MGET or a pipeline for Redis). On a route's or job's page, a callout names the database or outbound calls it makes 10 or more times per execution, each linking to its page.
+- **In database** on Requests and Jobs: the share of each route's or job's time spent in database calls.
+
+### Changed
+- On a query's page, the median moves under the average, making room for rows per call.
+- The demo's queries report rows; checkout's stock update sometimes deadlocks, search sometimes hits the statement timeout, and invoices sometimes violate their unique constraint.
+
 ## v0.19.3
 
 Outbound HTTP gets what queries got in 0.19.2, and both lead to real requests.
