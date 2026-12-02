@@ -11,6 +11,12 @@ import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { JsonTraceSerializer, ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { context, trace, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import { JsonLogsSerializer, ProtobufLogsSerializer, JsonMetricsSerializer, ProtobufMetricsSerializer } from '@opentelemetry/otlp-transformer';
+import { LoggerProvider } from '@opentelemetry/sdk-logs';
+import { MeterProvider, MetricReader } from '@opentelemetry/sdk-metrics';
+import { decodeLogsProtobuf, decodeLogsJson, logsToPayloads, decodeMetricsProtobuf, decodeMetricsJson, metricsToPayloads, CumulativeState, levelOf } from '../dist/otlp-signals.js';
+import { sqlShape, sqlName, mssqlErrorText } from '../dist/sqlshape.js';
+import * as Q from '../dist/queries.js';
 
 type Json = Record<string, any>;
 const here = path.dirname(new URL(import.meta.url).pathname);
@@ -75,7 +81,7 @@ test('a request becomes one execution with its query, outbound call and error', 
   assert.equal(t.userId, 'u-7');
   assert.equal(t.tenantId, 'org_7', 'tenant.id from the span that had it');
   assert.equal(t.errorClass, 'KeyError');
-  assert.deepEqual(t.spans!.map((s) => [s.kind, s.name, s.parentId === null]), [['request', 'POST /orders/{order_id}', true], ['db', 'SELECT * FROM orders WHERE id = %s', false], ['http', 'POST api.stripe.com', false]]);
+  assert.deepEqual(t.spans!.map((s) => [s.kind, s.name, s.parentId === null]), [['request', 'POST /orders/{order_id}', true], ['db', 'SELECT orders', false], ['http', 'POST api.stripe.com', false]]);
   assert.ok(Math.abs(t.spans![0].self - (60 - 10 - 40)) < 1e-9, 'own time: minus the query and the call (the left-out plumbing span counts as its own)');
   const [e] = p.errors!;
   assert.deepEqual([e.class, e.handled, e.frames[0].fn, e.frames[0].rel, e.frames[0].inApp], ['KeyError', false, 'charge', 'app/billing.py', true], 'innermost Python frame first');
@@ -149,8 +155,7 @@ test('the endpoints: keys, environments, metrics and logs answered, gzip', async
   const json = await post('/v1/traces', '{"resourceSpans":[]}', { 'content-type': 'application/json' });
   assert.deepEqual(json.json(), {});
   const metrics = await post('/v1/metrics', '{}', { 'content-type': 'application/json' });
-  assert.equal(metrics.statusCode, 200);
-  assert.match(metrics.json().partialSuccess.errorMessage, /traces only/);
+  assert.deepEqual([metrics.statusCode, metrics.json()], [200, {}], 'metrics are stored now: nothing to warn about');
   assert.equal((await post('/v1/logs', Buffer.alloc(0))).statusCode, 200);
   assert.equal((await post('/v1/traces', Buffer.from([0x0a, 0xff]))).statusCode, 400, 'not OTLP');
   // A key for production only: a staging app's spans are not stored, and the exporter is told why.
@@ -188,7 +193,8 @@ test('an Express app with the official OpenTelemetry SDK, over protobuf and JSON
   const kinds = new Set((route.breakdown as Json[]).map((b) => b.kind)); 
   assert.ok(kinds.has('db') && kinds.has('http'), `the query and the outbound call: ${[...kinds]}`);
   const ex = await get(`/api/executions/${route.executions[0].id}`);
-  assert.ok(ex.waterfall.spans.some((s: Json) => s.kind === 'db' && s.name === 'SELECT * FROM users WHERE id = $1'));
+  const dbs = ex.waterfall.spans.filter((s: Json) => s.kind === 'db');
+  assert.ok(dbs.some((s: Json) => s.name === 'SELECT users'), JSON.stringify(dbs.map((s: Json) => [s.name, s.attrs, s.statement])));
   const errors = await get('/api/errors?range=3600000') as Json[];
   assert.ok(errors.some((e) => e.class === 'TypeError'), 'the exception, grouped');
   const meta = await get('/api/meta');
@@ -196,4 +202,152 @@ test('an Express app with the official OpenTelemetry SDK, over protobuf and JSON
   assert.deepEqual([svc.sdk, svc.frameworks, svc.environment], [svc.sdk, ['express'], 'production']);
   assert.match(svc.sdk, /^opentelemetry-nodejs/);
   await srv.app.close();
+});
+
+// ---------------------------------------------------------------- .NET over OpenTelemetry: logs, metrics, SQL Server
+
+const DOTNET = { 'service.name': 'orders-api', 'service.version': '3.1.0', 'service.instance.id': 'orders-api-1', 'deployment.environment.name': 'production', 'telemetry.sdk.language': 'dotnet', 'telemetry.sdk.version': '1.10.0' };
+
+/** Log records as .NET's ILogger sends them: the category as the scope, the message template with its values. */
+async function dotnetLogs() {
+  const records: any[] = [];
+  const collect = { onEmit: (r: any) => records.push(r), forceFlush: async () => {}, shutdown: async () => {} };
+  const provider = new LoggerProvider({ resource: resourceFromAttributes(DOTNET), processors: [collect] });
+  const tracer = new BasicTracerProvider().getTracer('t');
+  const span = tracer.startSpan('GET api/orders/{id}', { kind: SpanKind.SERVER });
+  const ctx = trace.setSpan(context.active(), span);
+  const log = provider.getLogger('Shop.Controllers.OrdersController');
+  log.emit({ severityNumber: 9, severityText: 'Information', body: 'Order {OrderId} placed for {Customer}', attributes: { OrderId: 42, Customer: 'acme', '{OriginalFormat}': 'Order {OrderId} placed for {Customer}' }, context: ctx });
+  log.emit({ severityNumber: 17, severityText: 'Error', body: 'Payment failed', attributes: { 'exception.type': 'System.TimeoutException', 'exception.message': 'The operation has timed out.' }, context: ctx });
+  provider.getLogger('Microsoft.Hosting.Lifetime').emit({ severityNumber: 13, severityText: 'Warning', body: 'Overriding address(es)' });
+  span.end();
+  return { records, traceId: span.spanContext().traceId, spanId: span.spanContext().spanId };
+}
+
+test('.NET logs: protobuf and JSON decode the same; levels, categories, templates filled, linked to the trace', async () => {
+  const { records, traceId, spanId } = await dotnetLogs();
+  const fromProto = decodeLogsProtobuf(ProtobufLogsSerializer.serializeRequest(records)!);
+  const fromJson = decodeLogsJson(JSON.parse(new TextDecoder().decode(JsonLogsSerializer.serializeRequest(records)!)));
+  assert.deepEqual(fromProto, fromJson);
+  const [p] = logsToPayloads(fromProto);
+  assert.equal(p.service.id, 'orders-api');
+  assert.equal(p.sdk!.name, 'opentelemetry-dotnet');
+  const [info, err, warn] = p.logs!;
+  assert.deepEqual([info.level, info.logger, info.message, info.traceId, info.spanId], ['info', 'Shop.Controllers.OrdersController', 'Order 42 placed for acme', traceId, spanId]);
+  assert.deepEqual(info.attrs, { OrderId: 42, Customer: 'acme' }, 'the template itself is not repeated as a field');
+  assert.deepEqual([err.level, (err.attrs as Json)['exception.type']], ['error', 'System.TimeoutException']);
+  assert.deepEqual([warn.level, warn.logger, warn.traceId], ['warn', 'Microsoft.Hosting.Lifetime', null]);
+  assert.deepEqual([levelOf(0, 'Critical'), levelOf(0, 'Debug'), levelOf(24, ''), levelOf(1, '')], ['fatal', 'debug', 'fatal', 'trace']);
+});
+
+/** Metrics as .NET 9's System.Runtime meter names them, plus the app's own and ASP.NET Core's request histogram. */
+function dotnetMeters() {
+  class Reader extends MetricReader { protected async onForceFlush() {} protected async onShutdown() {} }
+  const reader = new Reader();
+  const provider = new MeterProvider({ resource: resourceFromAttributes(DOTNET), readers: [reader] });
+  const rt = provider.getMeter('System.Runtime');
+  const state = { user: 1.2, system: 0.3, gc: [4, 1, 0], pause: 0.05, queue: 0, threads: 6 };
+  rt.createObservableCounter('dotnet.process.cpu.time', { unit: 's' }).addCallback((o) => { o.observe(state.user, { 'cpu.mode': 'user' }); o.observe(state.system, { 'cpu.mode': 'system' }); });
+  rt.createObservableUpDownCounter('dotnet.process.memory.working_set', { unit: 'By' }).addCallback((o) => o.observe(180 * 1048576));
+  rt.createObservableUpDownCounter('dotnet.gc.last_collection.heap.size', { unit: 'By' }).addCallback((o) => { o.observe(40 * 1048576, { 'gc.heap.generation': 'gen0' }); o.observe(60 * 1048576, { 'gc.heap.generation': 'gen2' }); });
+  rt.createObservableCounter('dotnet.gc.collections', { unit: '{collection}' }).addCallback((o) => state.gc.forEach((n, g) => o.observe(n, { 'gc.heap.generation': `gen${g}` })));
+  rt.createObservableCounter('dotnet.gc.pause.time', { unit: 's' }).addCallback((o) => o.observe(state.pause));
+  rt.createObservableUpDownCounter('dotnet.thread_pool.queue.length', { unit: '{work_item}' }).addCallback((o) => o.observe(state.queue));
+  rt.createObservableUpDownCounter('dotnet.thread_pool.thread.count', { unit: '{thread}' }).addCallback((o) => o.observe(state.threads));
+  rt.createObservableUpDownCounter('dotnet.process.cpu.count', { unit: '{cpu}' }).addCallback((o) => o.observe(4));
+  const shop = provider.getMeter('Shop');
+  const orders = shop.createCounter('orders.placed');
+  const checkout = shop.createHistogram('checkout.duration', { unit: 'ms' });
+  const carts = shop.createUpDownCounter('carts.open');
+  provider.getMeter('Microsoft.AspNetCore.Hosting').createHistogram('http.server.request.duration', { unit: 's' }).record(0.02);
+  return { reader, state, orders, checkout, carts };
+}
+
+test('.NET metrics: runtime (CPU, memory, GC, thread pool) and the app\'s own; cumulative series become per-interval', async () => {
+  const m = dotnetMeters();
+  m.orders.add(3, { channel: 'web' });
+  m.checkout.record(120); m.checkout.record(80);
+  m.carts.add(5);
+  const first = (await m.reader.collect()).resourceMetrics;
+  const proto = decodeMetricsProtobuf(ProtobufMetricsSerializer.serializeRequest(first)!);
+  assert.deepEqual(proto, decodeMetricsJson(JSON.parse(new TextDecoder().decode(JsonMetricsSerializer.serializeRequest(first)!))), 'protobuf and JSON decode the same');
+  const state = new CumulativeState();
+  const [a] = metricsToPayloads(proto, state);
+  assert.equal(a.service.id, 'orders-api');
+  const r1 = a.runtime![0] as Json;
+  assert.deepEqual([r1.platform, r1.rss, r1.heapUsed, r1.threadPoolThreads, r1.threadPoolQueue, r1.cores, r1.elDelayP99], ['dotnet', 180 * 1048576, 100 * 1048576, 6, 0, 4, null]);
+  assert.deepEqual([r1.gcCount, Math.round(r1.gcMs), Math.round(r1.cpuUser), Math.round(r1.cpuSystem)], [5, 50, 1200, 300], 'a process that just started: its first values count');
+  const own = (n: string) => a.metrics!.filter((x) => x.name === n);
+  assert.deepEqual(own('orders.placed').map((x) => [x.type, x.value, x.labels]), [['counter', 3, { channel: 'web' }]]);
+  assert.deepEqual(own('checkout.duration').map((x) => [x.type, x.count, x.sum, x.value, x.min, x.max]), [['summary', 2, 200, 100, 80, 120]]);
+  assert.deepEqual(own('carts.open').map((x) => [x.type, x.value, x.kind]), [['gauge', 5, 'additive']], 'an UpDownCounter is an additive gauge');
+  assert.equal(own('http.server.request.duration').length, 0, 'request metrics repeat what traces say');
+
+  // The next export: only what happened since the first.
+  m.state.user = 2.0; m.state.system = 0.5; m.state.gc = [7, 1, 1]; m.state.pause = 0.08; m.state.queue = 12;
+  m.orders.add(2, { channel: 'web' });
+  m.checkout.record(50);
+  const [b] = metricsToPayloads(decodeMetricsProtobuf(ProtobufMetricsSerializer.serializeRequest((await m.reader.collect()).resourceMetrics)!), state);
+  const r2 = b.runtime![0] as Json;
+  assert.deepEqual([r2.gcCount, Math.round(r2.gcMs), Math.round(r2.cpuUser), Math.round(r2.cpuSystem), r2.threadPoolQueue], [4, 30, 800, 200, 12]);
+  assert.deepEqual(b.metrics!.filter((x) => x.name === 'orders.placed').map((x) => x.value), [2]);
+  assert.deepEqual(b.metrics!.filter((x) => x.name === 'checkout.duration').map((x) => [x.count, x.sum]), [[1, 50]]);
+});
+
+test('.NET over the endpoints: logs and metrics stored, the Runtime page shows the thread pool', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const post = (url: string, payload: Uint8Array) => srv.app.inject({ method: 'POST', url, payload: Buffer.from(payload), headers: { 'content-type': 'application/x-protobuf', 'x-obzerver-key': 'k' } });
+  const { records } = await dotnetLogs();
+  const l = await post('/v1/logs', ProtobufLogsSerializer.serializeRequest(records)!);
+  assert.equal(l.statusCode, 200);
+  assert.equal(l.rawPayload.length, 0, 'an empty ExportLogsServiceResponse');
+  const m = dotnetMeters();
+  m.orders.add(3, { channel: 'web' });
+  assert.equal((await post('/v1/metrics', ProtobufMetricsSerializer.serializeRequest((await m.reader.collect()).resourceMetrics)!)).statusCode, 200);
+  const logs = (await srv.app.inject({ url: '/api/logs?range=3600000' })).json() as Json;
+  const list = (logs.logs ?? logs.rows ?? logs) as Json[];
+  assert.ok(list.some((x) => x.message === 'Order 42 placed for acme' && x.service === 'orders-api'));
+  const view = (await srv.app.inject({ url: '/api/runtime/view?range=3600000&service=orders-api' })).json() as Json;
+  assert.equal(view.platform, 'dotnet');
+  assert.equal(view.points.at(-1).tpThreads, 6);
+  await srv.app.close();
+});
+
+test('SQL over OpenTelemetry: values taken out, named like the Node SDK, T-SQL included', () => {
+  const ef = 'SELECT TOP(@__p_0) [o].[Id], [o].[Total] FROM [dbo].[Orders] AS [o] WHERE [o].[CustomerId] = @__customerId_1 ORDER BY [o].[CreatedAt] DESC';
+  assert.equal(sqlShape(ef), 'SELECT TOP(?) [o].[Id], [o].[Total] FROM [dbo].[Orders] AS [o] WHERE [o].[CustomerId] = ? ORDER BY [o].[CreatedAt] DESC');
+  assert.equal(sqlName(ef), 'SELECT Orders');
+  assert.equal(sqlShape("SELECT * FROM Orders WHERE Status = N'paid' AND Total > 100.5 AND Id IN (1, 2, 3) AND col2 = 0x1F"), 'SELECT * FROM Orders WHERE Status = ? AND Total > ? AND Id IN (?) AND col2 = ?');
+  assert.equal(sqlShape("INSERT INTO [Logs] ([Msg]) VALUES ('a'), ('b'), ('c')"), 'INSERT INTO [Logs] ([Msg]) VALUES (?)');
+  assert.equal(sqlName('UPDATE [sales].[Invoices] SET [Paid] = 1'), 'UPDATE Invoices');
+  assert.equal(sqlName('EXEC dbo.GetOrders @CustomerId = 5'), 'EXEC dbo.GetOrders');
+  assert.equal(sqlName('select * from public.users'), 'SELECT users');
+  assert.equal(mssqlErrorText(1205), 'SQL Server: deadlock: the transaction was chosen as the deadlock victim');
+  assert.deepEqual(['Transaction (Process ID 54) was deadlocked on lock resources with another process', 'Violation of PRIMARY KEY constraint \'PK_Orders\'. Cannot insert duplicate key in object \'dbo.Orders\'.',
+    'Execution Timeout Expired.', 'Lock request time out period exceeded.', 'Cannot insert the value NULL into column \'Total\'', 'Login failed for user \'shop\'.',
+    'A network-related or instance-specific error occurred while establishing a connection to SQL Server'].map(Q.errorKind),
+  ['deadlock', 'unique', 'timeout', 'lock wait', 'not null', 'permission', 'connection']);
+});
+
+test('a SQL Server query from .NET: shape, name, system, and an error from its number', () => {
+  const spans = makeSpans((tracer) => {
+    const t = Date.now() - 2000;
+    const root = tracer.startSpan('GET api/orders', { kind: SpanKind.SERVER, startTime: t, attributes: { 'http.request.method': 'GET', 'http.route': 'api/orders', 'http.response.status_code': 500 } });
+    const ctx = trace.setSpan(context.active(), root);
+    tracer.startSpan('shop', { kind: SpanKind.CLIENT, startTime: t + 1, attributes: { 'db.system.name': 'microsoft.sql_server', 'db.query.text': "SELECT * FROM [dbo].[Orders] WHERE [Status] = N'open'", 'db.response.returned_rows': 3 } }, ctx).end(t + 3);
+    const bad = tracer.startSpan('shop', { kind: SpanKind.CLIENT, startTime: t + 4, attributes: { 'db.system.name': 'microsoft.sql_server', 'db.query.text': 'UPDATE [Orders] SET [Paid] = @p0 WHERE [Id] = @p1', 'db.response.status_code': '1205' } }, ctx);
+    bad.setStatus({ code: SpanStatusCode.ERROR });
+    bad.end(t + 9);
+    root.end(t + 10);
+  });
+  const conv = new OtlpConverter();
+  conv.add(decodeProtobuf(ProtobufTraceSerializer.serializeRequest(spans)!));
+  const [p] = conv.take(Date.now() + GRACE_MS + 1);
+  const db = p.traces![0].spans!.filter((x) => x.kind === 'db');
+  assert.deepEqual(db.map((x) => [x.name, (x.attrs as Json).system, (x.attrs as Json).statement]), [
+    ['SELECT Orders', 'mssql', 'SELECT * FROM [dbo].[Orders] WHERE [Status] = ?'],
+    ['UPDATE Orders', 'mssql', 'UPDATE [Orders] SET [Paid] = ? WHERE [Id] = ?'],
+  ]);
+  assert.equal((db[0].attrs as Json).rows, 3);
+  assert.equal(db[1].error, 'SQL Server: deadlock: the transaction was chosen as the deadlock victim');
 });

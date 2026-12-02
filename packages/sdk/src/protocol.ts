@@ -167,6 +167,11 @@ export interface WireRuntime {
   /** V8's heap size limit, and the container's memory limit when one is set (bytes). */
   heapLimit?: number;
   memLimit?: number | null;
+  /** .NET (over OpenTelemetry): work items waiting for a thread pool thread, and the pool's threads. */
+  threadPoolQueue?: number;
+  threadPoolThreads?: number;
+  /** The runtime: 'node' (the default) or 'dotnet'. */
+  platform?: 'node' | 'dotnet';
 }
 
 export type MetricType = 'counter' | 'gauge' | 'summary';

@@ -99,7 +99,9 @@ export default function Execution() {
               <KV items={[
                 ['Instance', <span className="mono text-[11.5px]">{e.instance}</span>],
                 ['CPU', <>{host.cpu?.toFixed(0)}% <span className="text-mute">(hour avg {host.baseline?.cpu?.toFixed(0)}%)</span></>],
-                ['Event loop p99', <>{ms(host.elP99)} <span className="text-mute">(avg {ms(host.baseline?.elP99)})</span></>],
+                ...(host.platform === 'dotnet'
+                ? [['Thread pool', <>{num(host.tpQueue ?? 0)} queued <span className="text-mute">· {num(host.tpThreads ?? 0)} threads</span></>] as [string, ReactNode]]
+                : [['Event loop p99', <>{ms(host.elP99)} <span className="text-mute">(avg {ms(host.baseline?.elP99)})</span></>] as [string, ReactNode]]),
                 ['Memory', bytes(host.rss)],
               ]} />
             ) : <span className="text-mute">No runtime sample near this execution.</span>}
@@ -154,7 +156,9 @@ export default function Execution() {
             <KV items={[
               ['Instance', <span className="mono text-[11.5px]">{e.instance}</span>],
               ['CPU', <>{host.cpu?.toFixed(0)}% <span className="text-mute">(hour avg {host.baseline?.cpu?.toFixed(0)}%)</span></>],
-              ['Event loop p99', <>{ms(host.elP99)} <span className="text-mute">(avg {ms(host.baseline?.elP99)})</span></>],
+              ...(host.platform === 'dotnet'
+                ? [['Thread pool', <>{num(host.tpQueue ?? 0)} queued <span className="text-mute">· {num(host.tpThreads ?? 0)} threads</span></>] as [string, ReactNode]]
+                : [['Event loop p99', <>{ms(host.elP99)} <span className="text-mute">(avg {ms(host.baseline?.elP99)})</span></>] as [string, ReactNode]]),
               ['Memory', bytes(host.rss)],
             ]} />
           ) : <span className="text-mute">No runtime sample near this execution.</span>}

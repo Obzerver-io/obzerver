@@ -271,7 +271,7 @@ export class Db {
     const add: Record<string, Array<[string, string]>> = {
       traces: [...ENV, ['tenant_id', 'TEXT'], ['rpc_code', 'INTEGER']], spans: [...ENV, ['status', 'INTEGER'], ['rows', 'INTEGER'], ['error_text', 'TEXT'], ['rpc_code', 'INTEGER']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
-        ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'],
+        ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'], ['tp_queue', 'REAL'], ['tp_threads', 'REAL'], ['platform', 'TEXT'],
       ],
       issues: [
         ['ext_provider', 'TEXT'], ['ext_id', 'TEXT'], ['ext_key', 'TEXT'], ['ext_url', 'TEXT'],

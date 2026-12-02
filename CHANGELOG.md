@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.20.1
+
+.NET and other OpenTelemetry apps get the rest of the picture: logs, metrics, the Runtime page, and SQL Server queries grouped like Node's.
+
+### Added
+- **OTLP logs** (`/v1/logs`): each record is a log line of its app, with its level (from the severity number or text), its logger (the scope: the .NET category, the Python logger name) and its trace and span, so logs show under their request. Message templates are filled in from their values (`Order {OrderId} placed` reads `Order 42 placed`), the values are kept as fields, and .NET's `{OriginalFormat}` is dropped. Secret scanning runs on them like on Node logs.
+- **OTLP metrics** (`/v1/metrics`):
+  - **.NET runtime** on the Runtime page, from the `System.Runtime` meter (.NET 9+) or `OpenTelemetry.Instrumentation.Runtime`: CPU (user and system), working set, GC heap, collections and pause time.
+  - A **Thread pool** section for .NET apps in place of the event loop: queued work items and threads. The execution page's "Host at the time" shows the thread pool too.
+  - **Custom metrics**: counters (per interval), histograms (count, sum, min, max), gauges, and UpDownCounters as additive gauges. Cumulative series are turned into per-interval values on the server. HTTP, database, RPC and runtime metrics from instrumentation libraries are left out; traces already cover them.
+- **SQL from OpenTelemetry apps, normalized on the server:** strings (`N'…'` included), numbers, hex, `@p0`/`$1` parameters, `IN` lists and multi-row `VALUES` become `?`, and the query is named by verb and table (`SELECT Orders`, brackets and schema dropped; `EXEC dbo.Proc` for procedures), the same way the Node SDK names them. EF Core's queries group into one per shape.
+- **SQL Server:** shown as SQL Server (from `microsoft.sql_server`, `mssql` or `sqlserver`), with rows returned when sent. A failed query that only carries an error number gets its meaning (`1205` deadlock, `1222` lock timeout, `2627`/`2601` duplicate key, `547` foreign key, `515` null, `-2` timeout, `18456` login failed…), and SQL Server's messages sort into the error kinds (deadlock, unique, lock wait, not null, permission, connection).
+- **[Connect a .NET app](docs/dotnet.md):** packages, `Program.cs`, the environment, what shows where, custom metrics, users and tenants. ASP.NET Core is labelled as a web framework.
+
+### Changed
+- `/v1/metrics` and `/v1/logs` store what they receive instead of answering with a warning.
+- OpenTelemetry database spans are named by verb and table instead of the full statement; the statement (without values) is on the query's page.
+
 ## v0.20.0
 
 More protocols and databases: gRPC as a third kind of request, and MongoDB as a first-class database. Both with no setup.

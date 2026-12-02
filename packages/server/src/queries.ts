@@ -789,6 +789,7 @@ export function execution(db: Db, id: number | string) {
     usual: usual.basis ? { ...usual, vsUsualP95: usual.p95?.expected ? round(ex.duration / usual.p95.expected) : null } : null,
     host: rt ? {
       cpu: round(rt.cpu), elP99: round(rt.el_p99), rss: rt.rss as number, elu: round(rt.elu), ts: rt.ts as number,
+      platform: rt.platform === 'dotnet' ? 'dotnet' : 'node', tpQueue: round(rt.tp_queue as number | null, 1), tpThreads: round(rt.tp_threads as number | null, 1),
       baseline: rtBase ? { cpu: round(rtBase.cpu), elP99: round(rtBase.el), rss: rtBase.rss as number } : null,
     } : null,
     issue: issue || null,
@@ -1046,14 +1047,14 @@ function slowestOf(rows: CallRow[], detail?: (r: CallRow) => string | null, n = 
 
 const ERROR_KINDS: Array<[string, RegExp]> = [
   ['deadlock', /deadlock/i],
-  ['lock wait', /lock wait|could not obtain lock|lock_timeout|lock timeout/i],
+  ['lock wait', /lock wait|could not obtain lock|lock_timeout|lock timeout|lock request time ?out/i],
   ['timeout', /time(?:d)?\s?out|ETIMEDOUT|statement timeout|canceling statement|DEADLINE_EXCEEDED|MaxTimeMSExpired|exceeded time limit/i],
-  ['unique', /unique|duplicate (?:key|entry)|ER_DUP_ENTRY|E11000/i],
+  ['unique', /unique|duplicate (?:key|entry)|ER_DUP_ENTRY|E11000|violation of primary key/i],
   ['foreign key', /foreign key/i],
-  ['not null', /not-null|null value in column|cannot be null/i],
-  ['connection', /ECONNREFUSED|ECONNRESET|EPIPE|ENOTFOUND|EAI_AGAIN|connection (?:terminated|refused|reset|closed)|too many (?:clients|connections)|socket hang up|getaddrinfo/i],
+  ['not null', /not-null|null value in column|cannot be null|cannot insert the value null/i],
+  ['connection', /ECONNREFUSED|ECONNRESET|EPIPE|ENOTFOUND|EAI_AGAIN|connection (?:terminated|refused|reset|closed)|too many (?:clients|connections)|socket hang up|getaddrinfo|network-related|instance-specific error|transport-level error/i],
   ['syntax', /syntax error|ER_PARSE_ERROR/i],
-  ['permission', /permission denied|access denied|not authorized|NOAUTH|WRONGPASS/i],
+  ['permission', /permission denied|access denied|not authorized|NOAUTH|WRONGPASS|login failed|cannot open (?:the )?database/i],
   ['server error', /^HTTP 5\d\d$|^gRPC (UNAVAILABLE|INTERNAL|UNKNOWN|DATA_LOSS|UNIMPLEMENTED)\b/],
 ];
 /** What kind of failure a message describes: deadlock, timeout, unique violation, connection… */
@@ -1893,6 +1894,7 @@ interface RtRow {
   ts: number; instance: string; cpu: number | null; rss: number | null; heap_used: number | null; heap_total: number | null; el_p50: number | null; el_p99: number | null;
   el_max: number | null; elu: number | null; gc_count: number | null; gc_ms: number | null; handles: number | null; inflight: number | null;
   cpu_user: number | null; cpu_system: number | null; interval_ms: number | null; cores: number | null; cpu_limit: number | null; heap_limit: number | null; mem_limit: number | null;
+  tp_queue: number | null; tp_threads: number | null; platform: string | null;
 }
 
 /** Share of the CPUs the process may use (container quota, else logical CPUs), %; null for SDKs older than 0.8.2. */
@@ -1914,7 +1916,7 @@ const perSec = (v: number | null, ms: number | null) => (v == null || !ms ? null
  */
 export function runtimeView(db: Db, w: Window, { service, instance }: { service: string; instance?: string | null }) {
   const load = (from: number, to: number) => db.all<RtRow>(`SELECT ts, instance, cpu, rss, heap_used, heap_total, el_p50, el_p99, el_max, elu, gc_count, gc_ms, handles, inflight,
-      cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit FROM runtime WHERE service = ?${instance ? ' AND instance = ?' : ''}${w.env ? ' AND env = ?' : ''} AND ts >= ? AND ts <= ? ORDER BY ts`,
+      cpu_user, cpu_system, interval_ms, cores, cpu_limit, heap_limit, mem_limit, tp_queue, tp_threads, platform FROM runtime WHERE service = ?${instance ? ' AND instance = ?' : ''}${w.env ? ' AND env = ?' : ''} AND ts >= ? AND ts <= ? ORDER BY ts`,
   service, ...(instance ? [instance] : []), ...(w.env ? [w.env] : []), from, to);
   const rows = load(w.from, w.to);
   const size = bucketFor(w.from, w.to, 90);
@@ -1935,6 +1937,7 @@ export function runtimeView(db: Db, w: Window, { service, instance }: { service:
         user: mean(g.map((r) => perSec(r.cpu_user, r.interval_ms))), system: mean(g.map((r) => perSec(r.cpu_system, r.interval_ms))),
         elP50: mean(g.map((r) => r.el_p50)), elP99: mean(g.map((r) => r.el_p99)), elMax: maxOf(g.map((r) => r.el_max)), elu: mean(g.map((r) => r.elu)),
         gcMs: sumOf(g.map((r) => r.gc_ms)), gcCount: sumOf(g.map((r) => r.gc_count)),
+        tpQueue: mean(g.map((r) => r.tp_queue)), tpThreads: mean(g.map((r) => r.tp_threads)),
       };
     });
     const worst = per.reduce<typeof per[number] | null>((a, p) => (p.memUtil != null && (!a || (a.memUtil ?? -1) < p.memUtil) ? p : a), null);
@@ -1945,6 +1948,7 @@ export function runtimeView(db: Db, w: Window, { service, instance }: { service:
       cpuUser: sumOf(per.map((p) => p.user)), cpuSystem: sumOf(per.map((p) => p.system)),
       elP50: mean(per.map((p) => p.elP50)), elP99: maxOf(per.map((p) => p.elP99)), elMax: maxOf(per.map((p) => p.elMax)), elu: mean(per.map((p) => p.elu)),
       gcMs: sumOf(per.map((p) => p.gcMs)), gcCount: sumOf(per.map((p) => p.gcCount)), instances: per.length,
+      tpQueue: maxOf(per.map((p) => p.tpQueue)), tpThreads: sumOf(per.map((p) => p.tpThreads)),
     };
   }
   const buckets = [...group(rows, (r) => Math.floor(r.ts / size) * size).entries()].sort((a, b) => a[0] - b[0]).map(([t, arr]) => ({ t, ...bucketPoint(arr) }));
@@ -1952,12 +1956,14 @@ export function runtimeView(db: Db, w: Window, { service, instance }: { service:
     t: b.t, rss: round(b.rss != null ? b.rss / MB : null, 1), heapUsed: round(b.heapUsed != null ? b.heapUsed / MB : null, 1), heapTotal: round(b.heapTotal != null ? b.heapTotal / MB : null, 1),
     memUtil: round(b.memUtil, 2), memBasis: b.memBasis, cpuUtil: round(b.cpuUtil, 2), cpu: round(b.cpu, 1), cpuUser: round(b.cpuUser, 2), cpuSystem: round(b.cpuSystem, 2),
     elP50: round(b.elP50), elP99: round(b.elP99), elMax: round(b.elMax), elu: round(b.elu, 2), gcMs: round(b.gcMs), gcCount: b.gcCount, instances: b.instances,
+    tpQueue: round(b.tpQueue, 1), tpThreads: round(b.tpThreads, 1),
   }));
   const summarize = (list: ReturnType<typeof bucketPoint>[]) => list.length ? {
     heapUsed: round((mean(list.map((b) => b.heapUsed)) ?? 0) / MB, 1), rss: round((mean(list.map((b) => b.rss)) ?? 0) / MB, 1),
     memUtil: round(mean(list.map((b) => b.memUtil)), 2), cpuUtil: round(mean(list.map((b) => b.cpuUtil)), 2),
     cpuTime: round(mean(list.map((b) => (b.cpuUser != null || b.cpuSystem != null ? (b.cpuUser ?? 0) + (b.cpuSystem ?? 0) : null))), 2),
     elP99: round(mean(list.map((b) => b.elP99))), elu: round(mean(list.map((b) => b.elu)), 2), gcMs: round(sumOf(list.map((b) => b.gcMs))),
+    tpQueue: round(mean(list.map((b) => b.tpQueue)), 1), tpThreads: round(mean(list.map((b) => b.tpThreads)), 1),
   } : null;
   // The previous window counts only when raw samples cover it.
   const prevFrom = w.from - (w.to - w.from);
@@ -1979,8 +1985,10 @@ export function runtimeView(db: Db, w: Window, { service, instance }: { service:
     instance: name,
     points: [...group(list, (r) => Math.floor(r.ts / size) * size).entries()].sort((a, b) => a[0] - b[0]).map(([t, arr]) => {
       const p = bucketPoint(arr);
-      return { t, memUtil: round(p.memUtil, 2), cpuUtil: round(p.cpuUtil, 2), elP99: round(p.elP99), elu: round(p.elu, 2) };
+      return { t, memUtil: round(p.memUtil, 2), cpuUtil: round(p.cpuUtil, 2), elP99: round(p.elP99), elu: round(p.elu, 2), tpQueue: round(p.tpQueue, 1) };
     }),
   }));
-  return { service, instance: instance || null, bucketMs: size, points, byInstance, summary: summarize(buckets.map(({ t: _t, ...b }) => b as ReturnType<typeof bucketPoint>)), prev, instances: latest };
+  // .NET apps (over OpenTelemetry) have a thread pool where Node apps have an event loop.
+  const platform = rows.some((r) => r.platform === 'dotnet') ? 'dotnet' : 'node';
+  return { service, instance: instance || null, platform, bucketMs: size, points, byInstance, summary: summarize(buckets.map(({ t: _t, ...b }) => b as ReturnType<typeof bucketPoint>)), prev, instances: latest };
 }

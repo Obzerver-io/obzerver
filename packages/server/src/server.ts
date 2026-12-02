@@ -1,3 +1,4 @@
+import { decodeLogsProtobuf, decodeLogsJson, logsToPayloads, decodeMetricsProtobuf, decodeMetricsJson, metricsToPayloads, CumulativeState } from './otlp-signals.js';
 import { VERSION } from './version.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
@@ -233,6 +234,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   /** OpenTelemetry span assembly, per project (spans can arrive before their request's span). */
   const otlp = new Map<string, OtlpConverter>();
   const otlpRefused = new Map<string, { until: number; error: string }>();
+  /** Cumulative OpenTelemetry metrics' previous values, per project (to turn them into per-interval values). */
+  const otlpCumulative = new Map<string, CumulativeState>();
+  const otlpState = (slug: string) => { let st = otlpCumulative.get(slug); if (!st) otlpCumulative.set(slug, (st = new CumulativeState())); return st; };
   /** Writes the OpenTelemetry requests whose grace period is over (see otlp.ts), through the ingest queue. */
   const flushOtlp = async (all = false) => {
     for (const [slug, conv] of otlp) {
@@ -480,9 +484,35 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
         ? `This key only accepts the "${k!.environment}" environment; spans from ${refused.map((r) => `"${String(r.attrs['service.name'] ?? 'unknown_service')}" (${envOf(r) ?? 'no environment'})`).join(', ')} were not stored.`
         : null);
     });
-    // Metrics and logs aren't stored yet: accepted with a warning, so exporters don't keep retrying them.
-    for (const what of ['metrics', 'logs'] as const) {
-      scope.post(`/v1/${what}`, async (req, reply) => answer(req, reply, `Obzerver stores OpenTelemetry traces only for now; ${what} were not stored. Set OTEL_${what.toUpperCase()}_EXPORTER=none to stop sending them.`));
+    // Logs and metrics are written as they come (no grace period: nothing waits for anything else).
+    for (const what of ['logs', 'metrics'] as const) {
+      scope.post(`/v1/${what}`, async (req, reply) => {
+        const k = (req as IngestReq).ingestKey ?? null;
+        const slug = k?.slug ?? DEFAULT_PROJECT;
+        let payloads: IngestPayload[];
+        try {
+          const body = req.body as Buffer & Record<string, unknown>;
+          payloads = what === 'logs'
+            ? logsToPayloads(isProto(req) ? decodeLogsProtobuf(body) : decodeLogsJson(body))
+            : metricsToPayloads(isProto(req) ? decodeMetricsProtobuf(body) : decodeMetricsJson(body), otlpState(slug));
+        } catch (e) {
+          return reply.code(400).send({ error: `Not an OTLP ${what} export: ${(e as Error).message}` });
+        }
+        if (k) markUsed(k);
+        const stop = otlpRefused.get(slug);
+        if (stop && stop.until > Date.now()) return reply.code(429).header('retry-after', String(Math.ceil((stop.until - Date.now()) / 1000))).send({ error: stop.error, usage: 'refused' });
+        // A key limited to one environment takes only that environment's apps.
+        const refused = k?.environment ? payloads.filter((p) => (p.service.environment ?? null) !== k.environment) : [];
+        const keep = payloads.filter((p) => !refused.includes(p));
+        if (keep.length) {
+          const rs = await ingestQueue.submit(slug, () => projects.db(slug).tx(() => keep.map((p) => meteredIngest(slug, p))));
+          const over = rs.find((r) => r.refuse);
+          if (over?.refuse) otlpRefused.set(slug, { until: Date.now() + over.seconds * 1000, error: over.error });
+        }
+        return answer(req, reply, refused.length
+          ? `This key only accepts the "${k!.environment}" environment; ${what} from ${refused.map((p) => `"${p.service.id}" (${p.service.environment ?? 'no environment'})`).join(', ')} were not stored.`
+          : null);
+      });
     }
   });
 

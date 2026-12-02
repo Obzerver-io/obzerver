@@ -14,6 +14,7 @@
 // Exporters send spans as they end, several exports at once, so a request's spans can come before or just after
 // the request's own span. Spans are kept by trace, and a request is written GRACE_MS after its span came, with
 // every span of its trace that came by then (per project; spans with no request wait up to a minute).
+import { sqlShape, sqlName, mssqlErrorText } from './sqlshape.js';
 import crypto from 'node:crypto';
 import type { IngestPayload, WireError, WireSpan, WireTrace, StackFrame, SpanKind } from '@obzerver/node/protocol';
 
@@ -35,7 +36,7 @@ export interface OtelResource { attrs: Attrs; spans: OtelSpan[]; scopes: string[
 // ---------------------------------------------------------------- protobuf
 
 /** Reads protobuf wire format: varints, fixed 32/64-bit numbers and length-delimited fields. */
-class Reader {
+export class Reader {
   pos = 0;
   constructor(readonly buf: Uint8Array, readonly end = buf.length) {}
   get more(): boolean { return this.pos < this.end; }
@@ -105,9 +106,9 @@ class Reader {
   }
 }
 const utf8 = new TextDecoder();
-const hex = (b: Uint8Array) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('hex');
+export const hex = (b: Uint8Array) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('hex');
 
-function pbAnyValue(r: Reader): unknown {
+export function pbAnyValue(r: Reader): unknown {
   let v: unknown = null;
   for (const [f, w] of r.fields()) {
     if (f === 1 && w === 2) v = r.string();
@@ -121,7 +122,7 @@ function pbAnyValue(r: Reader): unknown {
   }
   return v;
 }
-function pbKeyValue(r: Reader, into: Attrs): void {
+export function pbKeyValue(r: Reader, into: Attrs): void {
   let key = '';
   let value: unknown = null;
   for (const [f, w] of r.fields()) {
@@ -197,19 +198,19 @@ export function decodeProtobuf(buf: Uint8Array): OtelResource[] {
 
 // ---------------------------------------------------------------- JSON
 
-type J = Record<string, any>;
+export type J = Record<string, any>;
 /** OTLP/JSON ids are hex; tolerate base64 (some older exporters). */
-const jsonId = (v: unknown): string => {
+export const jsonId = (v: unknown): string => {
   if (typeof v !== 'string' || !v) return '';
   if (/^[0-9a-f]+$/i.test(v) && (v.length === 32 || v.length === 16)) return v.toLowerCase();
   try { return Buffer.from(v, 'base64').toString('hex'); } catch { return ''; }
 };
-const jsonNum = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : 0);
+export const jsonNum = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : 0);
 /** A nanosecond time (a string in OTLP/JSON) as milliseconds to the microsecond. */
-const jsonNanos = (v: unknown): number => {
+export const jsonNanos = (v: unknown): number => {
   try { return Number(BigInt(typeof v === 'number' ? Math.round(v) : String(v ?? 0)) / 1000n) / 1000; } catch { return jsonNum(v) / 1e6; }
 };
-function jsonAny(v: J | undefined): unknown {
+export function jsonAny(v: J | undefined): unknown {
   if (!v || typeof v !== 'object') return null;
   if ('stringValue' in v) return v.stringValue;
   if ('boolValue' in v) return Boolean(v.boolValue);
@@ -220,7 +221,7 @@ function jsonAny(v: J | undefined): unknown {
   if ('bytesValue' in v) return Buffer.from(String(v.bytesValue), 'base64').toString('hex');
   return null;
 }
-function jsonAttrs(list: unknown): Attrs {
+export function jsonAttrs(list: unknown): Attrs {
   const out: Attrs = {};
   if (Array.isArray(list)) for (const kv of list as J[]) if (kv && typeof kv.key === 'string') out[kv.key] = jsonAny(kv.value);
   return out;
@@ -259,9 +260,9 @@ const SERVER = 2;
 const CLIENT = 3;
 const CONSUMER = 5;
 const isEntry = (s: OtelSpan) => s.kind === SERVER || s.kind === CONSUMER;
-const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : typeof v === 'number' ? String(v) : null);
-const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : null);
-const first = (a: Attrs, ...keys: string[]): unknown => { for (const k of keys) if (a[k] != null && a[k] !== '') return a[k]; return undefined; };
+export const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : typeof v === 'number' ? String(v) : null);
+export const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : null);
+export const first = (a: Attrs, ...keys: string[]): unknown => { for (const k of keys) if (a[k] != null && a[k] !== '') return a[k]; return undefined; };
 
 /** Framework names from instrumentation scope names, across languages. */
 export function frameworksOf(scopes: string[]): string[] {
@@ -328,6 +329,12 @@ function grpcHttpStatus(code: number): number {
   return [200, 499, 500, 400, 504, 404, 409, 403, 429, 400, 409, 400, 501, 500, 503, 500, 401][code] ?? 500;
 }
 
+/** The message of a span's recorded exception (SqlClient records the SqlException as an event). */
+const exceptionMessage = (s: OtelSpan): string | null => {
+  const ev = s.events.find((e) => e.name === 'exception');
+  return ev ? str(ev.attrs['exception.message']) : null;
+};
+
 /** What kind of Obzerver span an OpenTelemetry span is, and the attributes the dashboard reads. */
 function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
   const a = s.attrs;
@@ -337,8 +344,14 @@ function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
     const table = str(first(a, 'db.collection.name', 'db.sql.table', 'db.mongodb.collection'));
     // MongoDB: named by command and collection, as the SDK names them (find orders).
     const op = str(first(a, 'db.operation.name', 'db.operation'));
-    const name = system === 'mongodb' && op ? `${op}${table ? ` ${table}` : ''}` : statement ? statement.slice(0, 300) : s.name;
-    return { kind: 'db', name, attrs: { system, statement: statement ?? (system === 'mongodb' && op ? `${table ?? '?'}.${op}()` : undefined), table } };
+    if (system === 'mongodb') {
+      return { kind: 'db', name: op ? `${op}${table ? ` ${table}` : ''}` : s.name, attrs: { system, statement: statement ?? (op ? `${table ?? '?'}.${op}()` : undefined), table } };
+    }
+    if (system === 'redis') return { kind: 'db', name: statement ? `redis ${statement.split(' ')[0].toUpperCase()}` : s.name, attrs: { system, statement: statement?.split(' ')[0].toUpperCase(), table } };
+    // SQL: values taken out, named like the Node SDK names queries (SELECT orders).
+    const shape = statement ? sqlShape(statement) : null;
+    const sqlSystem = system === 'microsoft.sql_server' || system === 'sqlserver' ? 'mssql' : system;
+    return { kind: 'db', name: shape ? sqlName(shape) : s.name, attrs: { system: sqlSystem, statement: shape ?? undefined, table, ...(num(a['db.response.returned_rows']) != null ? { rows: num(a['db.response.returned_rows']) } : {}) } };
   }
   if (s.kind === CLIENT && str(a['rpc.system']) === 'grpc') {
     const g = grpcOf(s);
@@ -419,7 +432,7 @@ function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used
       id: s.spanId, parentId: isRoot ? null : parentOf(s), name: m.name, kind: m.kind,
       start: us(Math.max(0, s.start - t0)), duration: us(Math.max(0, s.end - s.start)), self: us(selfOf(s)), count: 1,
       ...(Object.keys(m.attrs).length ? { attrs: m.attrs } : {}),
-      ...(s.status === 2 ? { error: s.statusMessage || 'error' } : {}),
+      ...(s.status === 2 ? { error: s.statusMessage || exceptionMessage(s) || mssqlErrorText(first(s.attrs, 'db.response.status_code', 'db.mssql.error_number')) || 'error' } : {}),
     });
   }
 
@@ -530,21 +543,7 @@ export class OtlpConverter {
     }
     const payloads: IngestPayload[] = [];
     for (const [id, x] of byService) {
-      const r = x.res;
-      // Some setups (@vercel/otel) leave out telemetry.sdk.*: the runtime says the language then.
-      const lang = str(r['telemetry.sdk.language']) ?? str(r['process.runtime.name']);
-      const runtime = [str(r['process.runtime.name']), str(r['process.runtime.version'])].filter(Boolean).join(' ');
-      payloads.push({
-        sdk: { name: lang ? `opentelemetry-${lang}` : 'opentelemetry', version: str(r['telemetry.sdk.version']) ?? '' },
-        service: {
-          id, version: str(r['service.version']),
-          instance: str(first(r, 'service.instance.id', 'host.name', 'host.id')) ?? 'otlp',
-          environment: str(first(r, 'deployment.environment.name', 'deployment.environment')) ?? undefined,
-          node: runtime || undefined, host: str(r['host.name']) ?? undefined, pid: num(r['process.pid']) ?? undefined,
-          frameworks: frameworksOf([...x.scopes]),
-        },
-        sentAt: now, traces: x.traces, errors: x.errors,
-      });
+      payloads.push({ ...appOf(id, x.res, [...x.scopes]), sentAt: now, traces: x.traces, errors: x.errors });
     }
     return payloads;
   }
@@ -552,6 +551,25 @@ export class OtlpConverter {
   /** Spans waiting (for their request, or for the grace period to end). */
   get waiting(): number { return this.count; }
 }
+
+/** The app a resource describes: its SDK, name, version, instance, environment, runtime and frameworks. */
+export function appOf(id: string, r: Attrs, scopes: string[]): Pick<IngestPayload, 'sdk' | 'service'> {
+  // Some setups (@vercel/otel) leave out telemetry.sdk.*: the runtime says the language then.
+  const lang = str(r['telemetry.sdk.language']) ?? str(r['process.runtime.name']);
+  const runtime = [str(r['process.runtime.name']), str(r['process.runtime.version'])].filter(Boolean).join(' ');
+  return {
+    sdk: { name: lang ? `opentelemetry-${lang}` : 'opentelemetry', version: str(r['telemetry.sdk.version']) ?? '' },
+    service: {
+      id, version: str(r['service.version']),
+      instance: str(first(r, 'service.instance.id', 'host.name', 'host.id')) ?? 'otlp',
+      environment: str(first(r, 'deployment.environment.name', 'deployment.environment')) ?? undefined,
+      node: runtime || undefined, host: str(r['host.name']) ?? undefined, pid: num(r['process.pid']) ?? undefined,
+      frameworks: frameworksOf(scopes),
+    },
+  };
+}
+/** The app's name: service.name, as the trace path reads it. */
+export const serviceNameOf = (r: Attrs): string => str(r['service.name']) ?? 'unknown_service';
 
 // ---------------------------------------------------------------- responses
 

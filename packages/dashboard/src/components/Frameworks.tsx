@@ -5,6 +5,7 @@ const LIB: Record<string, string> = { pg: 'PostgreSQL', mysql2: 'MySQL', ioredis
 const WEB: Record<string, { label: string; color: string; bg: string }> = {
   express: { label: 'Express', color: '#f4f4f8', bg: 'rgba(244, 244, 248, .1)' },
   fastify: { label: 'Fastify', color: '#8fd3ff', bg: 'rgba(143, 211, 255, .12)' },
+  aspnetcore: { label: 'ASP.NET Core', color: '#c3a6ff', bg: 'rgba(195, 166, 255, .12)' },
 };
 
 export function frameworkLabel(f: string): { label: string; web: boolean } {

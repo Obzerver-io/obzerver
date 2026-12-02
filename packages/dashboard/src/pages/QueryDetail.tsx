@@ -3,12 +3,12 @@ import { ChevronLeft, Database } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc } from '../lib/format';
+import { SYSTEM_LABELS as SYSTEMS } from '../components/ui';
 import { CallersCard, SlowestCard, ErrorsCard, NPlusOneCallout, batchingHint } from '../components/calls';
 import { Card, Spinner, ErrorBox, PageHeader, Stat, Empty, StateTag, CopyButton } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { Sql } from '../components/Waterfall';
 
-const SYSTEMS: Record<string, string> = { postgres: 'PostgreSQL', postgresql: 'PostgreSQL', mysql: 'MySQL', redis: 'Redis', mongodb: 'MongoDB' };
 
 /** One query: its numbers, latency and calls over time, the requests and jobs that run it, and its slowest calls. */
 export default function QueryDetail() {
@@ -46,7 +46,7 @@ export default function QueryDetail() {
 
       <NPlusOneCallout callers={data.callers} what="query" hint={batchingHint(data.system, data.statement)} />
 
-      <Card title="Statement" sub="literal values replaced with ? in your process" right={<CopyButton text={data.statement} className="btn btn-ghost h-6 px-1.5 text-[11.5px]" label="" />}>
+      <Card title="Statement" sub="literal values replaced with ? before it's stored" right={<CopyButton text={data.statement} className="btn btn-ghost h-6 px-1.5 text-[11.5px]" label="" />}>
         <Sql text={data.statement} />
       </Card>
 

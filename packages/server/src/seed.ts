@@ -204,7 +204,9 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     let b = batches.get(k);
     if (!b) {
       const frameworks = service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
-      b = { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
+      b = service === 'reports-api'
+        ? { sdk: { name: 'opentelemetry-dotnet', version: '1.10.0' }, service: { id: service, version, instance, environment: 'production', node: '.NET 9.0.4', frameworks: ['aspnetcore'] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] }
+        : { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
       batches.set(k, b);
     }
     return b;
@@ -241,6 +243,34 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     }
     batch.traces.push(tr);
     return total;
+  }
+
+  /** The reports service: ASP.NET Core on SQL Server over OpenTelemetry, as the server stores it (statements already shaped). */
+  const REPORTS: Array<[number, string, string]> = [
+    [0.5, 'GET api/reports/sales', 'SELECT TOP(?) [o].[Id], [o].[Total], [o].[CreatedAt] FROM [dbo].[Orders] AS [o] WHERE [o].[TenantId] = ? AND [o].[CreatedAt] >= ? ORDER BY [o].[CreatedAt] DESC'],
+    [0.3, 'GET api/reports/{id}', 'SELECT [r].[Id], [r].[Name], [r].[Definition] FROM [dbo].[Reports] AS [r] WHERE [r].[Id] = ?'],
+    [0.2, 'POST api/reports/{id}/export', 'INSERT INTO [dbo].[Exports] ([ReportId], [Format], [RequestedBy]) VALUES (?, ?, ?)'],
+  ];
+  function reportsCall(ts: number, userId: string | null): void {
+    const r = rnd();
+    const [, op, sql] = REPORTS.find(([w], i) => r < REPORTS.slice(0, i + 1).reduce((a, [x]) => a + x, 0)) ?? REPORTS[0];
+    const traceId = hex(16);
+    const t = new TraceBuilder(op);
+    const h = t.add(t.root, op.startsWith('POST') ? 'ExportsController.Create' : 'ReportsController.Get', 'handler', 0, undefined, { advance: false });
+    t.cursor = h.start + 0.3;
+    const table = sql.includes('[Orders]') ? 'Orders' : sql.includes('[Reports]') ? 'Reports' : 'Exports';
+    const verb = sql.split(' ')[0];
+    const deadlock = op.startsWith('POST') && chance(0.02);
+    t.add(h, `${verb} ${table}`, 'db', table === 'Orders' ? logn(38, 0.5) : logn(2.5, 0.4), { system: 'mssql', statement: sql, ...(verb === 'SELECT' ? { rows: table === 'Orders' ? 50 : 1 } : {}) },
+      deadlock ? { error: 'Transaction (Process ID 61) was deadlocked on lock resources with another process and has been chosen as the deadlock victim. Rerun the transaction.' } : {});
+    t.close(h, 0.4);
+    const total = t.finish(t.cursor + 0.3);
+    const [method, route] = op.split(' ');
+    const batch = batchFor('reports-api', '3.1.0', 'reports-api-5f8c:1');
+    const tr = baseTrace(t, { traceId, kind: 'http', name: op, ts: Math.round(ts), duration: total, parentSpanId: null, method, route, path: `/${route.replace('{id}', String(100 + Math.floor(rnd() * 900)))}`, status: deadlock ? 500 : 200, userId, failed: deadlock });
+    if (deadlock) tr.errorMessage = 'SqlException: Transaction was deadlocked';
+    batch.traces.push(tr);
+    if (chance(0.25) || deadlock) log(batch, ts + total, deadlock ? 'error' : 'info', deadlock ? 'Export failed for report: deadlocked on lock resources' : `Report ${route.includes('sales') ? 'sales' : 'definition'} served in ${Math.round(total)} ms`, traceId, h.id, 'Reports.Controllers.ReportsController');
   }
 
   /** The inventory service: gRPC on MongoDB, called by the shop (GetStock, ReserveStock) and watched by the worker (WatchStock). */
@@ -540,6 +570,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     if (chance(0.12)) inventoryCall(null, m + rnd() * 60000, hex(16), 'WatchStock', null);
     for (let i = 0; i < Math.round(n * 0.3); i++) graphqlRequest(m + rnd() * 60000);
     for (let i = 0; i < Math.round(n * 0.15); i++) billingCall(null, m + rnd() * 60000, hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false);
+    for (let i = 0; i < Math.round(n * 0.08); i++) reportsCall(m + rnd() * 60000, chance(0.9) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');
     for (let i = 0; i < Math.round(n * 0.05); i++) job(m + rnd() * 60000, 'generate-invoice', 'invoices');
     const minute = new Date(m).getUTCMinutes();
@@ -568,6 +599,14 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         elDelayP50: 10.1, elDelayP99: 10.8 + load * 3 + rnd(), elDelayMax: 12 + load * 6, elu: 3 + load * 9, gcCount: 2, gcMs: 2 + load * 4, handles: 22, inflight: Math.round(load * 2),
         ...limits(4 + load * 12, 1, 512 * mb),
       });
+      // .NET: no event loop; the thread pool queues up at the busiest hours
+      const busy = Math.max(0, load - 0.75) * 4;
+      batchFor('reports-api', '3.1.0', 'reports-api-5f8c:1').runtime.push({
+        ts, cpu: 6 + load * 25 + rnd() * 4, rss: (210 + load * 40 + rnd() * 6) * mb, heapUsed: (80 + load * 30 + rnd() * 8) * mb, heapTotal: 0, external: 0,
+        elDelayP50: null, elDelayP99: null, elDelayMax: null, elu: null, gcCount: Math.round(2 + load * 6), gcMs: 3 + load * 9 + rnd() * 2, handles: null, inflight: null,
+        threadPoolQueue: busy * (6 + rnd() * 10), threadPoolThreads: Math.round(8 + load * 10 + busy * 12), platform: 'dotnet',
+        ...limits(6 + load * 25, 2, 1024 * mb),
+      } as never);
       batchFor('shop-worker', '1.2.3', 'worker-1').runtime.push({
         ts, cpu: 5 + load * 20 + rnd() * 5, rss: (120 + load * 20 + (hoursIn % 4) * 6) * mb, heapUsed: (55 + load * 15) * mb, heapTotal: 90 * mb, external: 9e6,
         elDelayP50: 10.3, elDelayP99: 12 + load * 25 + rnd() * 5, elDelayMax: 20 + load * 60, elu: 5 + load * 28, gcCount: 4, gcMs: 6 + load * 10, handles: 30, inflight: 0,

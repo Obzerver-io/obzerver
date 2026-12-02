@@ -36,7 +36,9 @@ export default function Profiler() {
   useEffect(() => {
     const p = view.data?.points as any[] | undefined;
     if (!p?.length || (spike && !spike.auto)) return;
-    const worst = p.reduce((a, b) => ((b.elP99 ?? 0) > (a.elP99 ?? 0) ? b : a), p[0]);
+    // .NET has no event loop: the longest thread pool queue is the moment requests waited.
+    const key = view.data?.platform === 'dotnet' ? 'tpQueue' : 'elP99';
+    const worst = p.reduce((a, b) => ((b[key] ?? 0) > (a[key] ?? 0) ? b : a), p[0]);
     void inspect(worst.t, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view.data]);
@@ -70,9 +72,10 @@ export default function Profiler() {
   };
   const instSeries: RtSeries[] = byInst.map((b, i) => ({ key: `i${i}`, label: b.instance, color: SERIES[i % SERIES.length], kind: 'line' }));
 
+  const dotnet = view.data?.platform === 'dotnet';
   const memory: RtSeries[] = [
-    { key: 'heapUsed', label: 'Heap Used', color: C.heapUsed, kind: 'line' },
-    { key: 'heapTotal', label: 'Heap Total', color: C.heapTotal, kind: 'line' },
+    { key: 'heapUsed', label: dotnet ? 'GC Heap' : 'Heap Used', color: C.heapUsed, kind: 'line' },
+    ...(dotnet ? [] : [{ key: 'heapTotal', label: 'Heap Total', color: C.heapTotal, kind: 'line' } as RtSeries]),
     { key: 'rss', label: 'RSS', color: C.rss, kind: 'line', faint: true },
   ];
   const cpuTime: RtSeries[] = [
@@ -87,7 +90,7 @@ export default function Profiler() {
 
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader icon={<Cpu size={18} className="text-brand" />} title="Profiler" sub={`Memory, CPU and event-loop health for each app, sampled every 15 seconds.${many ? ` Across ${instNames.length} instances, memory and CPU time add up, while utilization and loop delay follow the busiest instance.` : ''}`}
+      <PageHeader icon={<Cpu size={18} className="text-brand" />} title="Profiler" sub={`Memory, CPU and ${v?.platform === 'dotnet' ? 'thread pool' : 'event-loop'} health for each app, sampled every 15 seconds.${many ? ` Across ${instNames.length} instances, memory and CPU time add up, while utilization and loop delay follow the busiest instance.` : ''}`}
         right={services.length > 0 && (
           <div className="flex items-center gap-2">
             <select className="select" value={current} onChange={(e) => setSvc(e.target.value)} aria-label="Application">{services.map((x) => <option key={x}>{x}</option>)}</select>
@@ -106,7 +109,7 @@ export default function Profiler() {
             { key: 'cu', label: 'CPU util', num: true, render: (r: any) => (r.cpuUtil != null ? pct(r.cpuUtil, 1) : '—') },
             { key: 'cl', label: 'CPUs', num: true, render: (r: any) => <span className="text-ink2">{r.cpuLimit ? `${num(r.cpuLimit)} (quota)` : r.cores ?? '—'}</span> },
             { key: 'rss', label: 'RSS', num: true, render: (r: any) => mb(r.rss) },
-            { key: 'heap', label: 'Heap used / total', num: true, render: (r: any) => `${num(r.heapUsed)} / ${num(r.heapTotal)} MB` },
+            { key: 'heap', label: 'Heap used / total', num: true, render: (r: any) => (r.heapTotal ? `${num(r.heapUsed)} / ${num(r.heapTotal)} MB` : `${num(r.heapUsed)} MB`) },
             { key: 'mu', label: 'Mem util', num: true, render: (r: any) => (r.memUtil != null ? <span title={r.memBasis === 'container' ? 'RSS of the container limit' : 'Heap of the V8 limit'}>{pct(r.memUtil, 1)}</span> : '—') },
             { key: 'lim', label: 'Limits', num: true, render: (r: any) => <span className="text-ink2">{[r.heapLimitMb && `heap ${mb(r.heapLimitMb)}`, r.memLimitMb && `container ${mb(r.memLimitMb)}`].filter(Boolean).join(' · ') || '—'}</span> },
             { key: 'el', label: 'Loop p99', num: true, render: (r: any) => ms(r.elP99) },
@@ -116,7 +119,7 @@ export default function Profiler() {
         </Card>
         <div id="what-ran" className="scroll-mt-4">
         {spike ? (
-          <Card title={`Running around ${time(spike.ts, true)}`} sub={spike.auto ? 'the worst event-loop delay in this window · click any point on a chart to look at another moment' : 'the moment you clicked · operations ranked by how far they moved from their own baseline'} pad={false}>
+          <Card title={`Running around ${time(spike.ts, true)}`} sub={spike.auto ? `${v?.platform === 'dotnet' ? 'the longest thread pool queue' : 'the worst event-loop delay'} in this window · click any point on a chart to look at another moment` : 'the moment you clicked · operations ranked by how far they moved from their own baseline'} pad={false}>
             <DataTable rows={spike.rows} onRow={(r: any) => nav(link(opLink('http', current, r.name)))} empty={<Empty title="Nothing ran in that window" />} cols={[
               { key: 'n', label: 'Operation', render: (r: any) => <OpName name={r.name} /> },
               { key: 'c', label: 'Calls', num: true, render: (r: any) => num(r.calls) },
@@ -156,14 +159,26 @@ export default function Profiler() {
           </RtCard>
         </RtSection>
 
-        <RtSection title="Event loop" sub="queueing delay and how busy the loop is">
-          <RtCard title={compare ? 'Event loop delay p99' : 'Event loop delay'} trend={<Trend now={s?.elP99} prev={prev?.elP99} unit="pct" />} right={<Legend series={compare ? instSeries : loop} />}>
-            <RuntimeChart releases={releases} data={compare ? perInst('elP99') : pts} series={compare ? instSeries : loop} fmt={(x) => ms(x)} yFmt={(x) => `${Math.round(x)}ms`} onInspect={onInspect} />
+        {v?.platform === 'dotnet' ? (
+        <RtSection title="Thread pool" sub=".NET: work waiting for a thread, and the threads the pool runs">
+          <RtCard title="Queued work items" trend={<Trend now={s?.tpQueue} prev={prev?.tpQueue} unit="pct" />} right={compare ? <Legend series={instSeries} /> : <AvgBadge value={s?.tpQueue} color={C.elP99} fmt={(x) => x.toFixed(1)} />}>
+            <RuntimeChart releases={releases} data={compare ? perInst('tpQueue') : pts} series={compare ? instSeries : [{ key: 'tpQueue', label: 'Queued', color: C.elP99, kind: 'area' }]} fmt={(x) => x.toFixed(1)} yFmt={(x) => String(Math.round(x))} onInspect={onInspect}
+              extra={() => <div className="text-mute py-[2px]">Steadily above 0 means requests wait for a thread: look for blocking calls (.Result, .Wait()) or raise the minimum threads</div>} />
           </RtCard>
-          <RtCard title="Event loop utilization" trend={<Trend now={s?.elu} prev={prev?.elu} unit="pp" />} right={<>{compare && <Legend series={instSeries} />}<AvgBadge value={s?.elu} color={C.elu} fmt={p2} /></>}>
-            <RuntimeChart releases={releases} data={compare ? perInst('elu') : pts} series={compare ? instSeries : [{ key: 'elu', label: 'Utilization', color: C.elu, kind: 'area' }]} fmt={p2} yFmt={pAxis} />
+          <RtCard title="Threads" trend={<Trend now={s?.tpThreads} prev={prev?.tpThreads} unit="pct" />} right={<AvgBadge value={s?.tpThreads} color={C.elu} fmt={(x) => x.toFixed(0)} />}>
+            <RuntimeChart releases={releases} data={pts} series={[{ key: 'tpThreads', label: 'Threads', color: C.elu, kind: 'area' }]} fmt={(x) => x.toFixed(0)} yFmt={(x) => String(Math.round(x))} />
           </RtCard>
         </RtSection>
+        ) : (
+        <RtSection title="Event loop" sub="queueing delay and how busy the loop is">
+            <RtCard title={compare ? 'Event loop delay p99' : 'Event loop delay'} trend={<Trend now={s?.elP99} prev={prev?.elP99} unit="pct" />} right={<Legend series={compare ? instSeries : loop} />}>
+              <RuntimeChart releases={releases} data={compare ? perInst('elP99') : pts} series={compare ? instSeries : loop} fmt={(x) => ms(x)} yFmt={(x) => `${Math.round(x)}ms`} onInspect={onInspect} />
+            </RtCard>
+            <RtCard title="Event loop utilization" trend={<Trend now={s?.elu} prev={prev?.elu} unit="pp" />} right={<>{compare && <Legend series={instSeries} />}<AvgBadge value={s?.elu} color={C.elu} fmt={p2} /></>}>
+              <RuntimeChart releases={releases} data={compare ? perInst('elu') : pts} series={compare ? instSeries : [{ key: 'elu', label: 'Utilization', color: C.elu, kind: 'area' }]} fmt={p2} yFmt={pAxis} />
+            </RtCard>
+          </RtSection>
+        )}
 
       </>)}
     </div>

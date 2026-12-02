@@ -355,3 +355,9 @@ export function RpcCode({ code, name }: { code?: number | null; name?: string })
   const tone = n === 'OK' ? { bg: 'rgba(63,191,143,.14)', fg: '#5fd3a5' } : n === 'none' ? { bg: '#1d1d27', fg: '#8b8b9a' } : RPC_FAIL.has(n) ? { bg: 'rgba(240,112,112,.14)', fg: '#ff8a8a' } : { bg: 'rgba(224,163,58,.14)', fg: '#f0b85a' };
   return <span className="mono text-[11px] font-medium px-1.5 py-[1px] rounded" style={{ background: tone.bg, color: tone.fg }}>{n}</span>;
 }
+
+/** Database systems by display name, from the db.system values SDKs send. */
+export const SYSTEM_LABELS: Record<string, string> = {
+  postgres: 'PostgreSQL', postgresql: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', redis: 'Redis', mongodb: 'MongoDB',
+  mssql: 'SQL Server', 'microsoft.sql_server': 'SQL Server', sqlserver: 'SQL Server', oracle: 'Oracle', sqlite: 'SQLite', cosmosdb: 'Cosmos DB',
+};

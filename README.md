@@ -44,7 +44,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Environments** | Apps report their environment (`OBZERVER_ENV` or `NODE_ENV`), and a picker next to the app picker narrows every view to one: overview, requests, jobs, traces, errors, logs, queries, profiler, metrics, service map, Simple mode and the assistant's tools (`environment` argument). The same app can report from several environments. Shown once apps report from more than one; the choice is part of the URL. Baselines (*usual*), long-term history, releases, alerts, SLOs and secret leaks still cover all of an app's environments, so with an environment picked the *vs usual* comparisons are hidden rather than mixed. |
 | **Security** | No open dashboard by default (a password is generated and printed once). Keys and tokens are stored as hashes and shown once. **Ingest keys** can be limited to one environment, **read keys** give scripts and CI read-only API access to one project, and any key can expire, be rotated or revoked. Rate limits on password guesses, wrong keys and requests per key. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. |
-| **OpenTelemetry** | Apps instrumented with the official OpenTelemetry SDKs (any language, Next.js included) report traces over OTLP/HTTP on `/v1/traces`, as protobuf or JSON. Requests, jobs, queries, outbound calls and errors are shown like Node SDK apps, with their framework (FastAPI, Next.js, ASP.NET Core…). |
+| **OpenTelemetry** | Apps instrumented with the official OpenTelemetry SDKs (any language, Next.js included) report over OTLP/HTTP (`/v1/traces`, `/v1/logs`, `/v1/metrics`), as protobuf or JSON. Requests, jobs, queries, outbound calls, errors, logs and custom metrics are shown like Node SDK apps, with their framework (FastAPI, Next.js, ASP.NET Core…). SQL from these SDKs has its values taken out on the server (T-SQL included). .NET apps get the Runtime page too, with the thread pool in place of the event loop. |
 | **GraphQL** | A second tab under Requests. Each GraphQL request is named after its **operation** (`QUERY GetOrders`, `MUTATION PlaceOrder`; anonymous ones by their root fields) instead of `POST /graphql`, with a span for the operation and one per resolver, nested by field, so a field resolver that runs once per item shows up as `Order.items ×19`. A resolver that throws **fails the request even though HTTP says 200**; client errors (bad input, unauthenticated, not found) are recorded as handled. Works with Apollo Server, Mercurius, graphql-yoga and graphql-http, with no setup. |
 | **gRPC** | A third tab under Requests. Every method an app serves with `@grpc/grpc-js` is a request named `GRPC package.Service/Method`, in all four call styles (unary, server, client and bidirectional streaming), with the **gRPC status code** by name and messages counted each way. Codes like `NOT_FOUND`, `INVALID_ARGUMENT` and `ALREADY_EXISTS` are rejections; `UNAVAILABLE`, `INTERNAL`, `DEADLINE_EXCEEDED` and the like are failures (the HTTP equivalents gRPC's gateway uses). Outbound gRPC calls are traced like outbound HTTP, with the trace carried in the call's metadata, so a call between two apps is one trace. The client's own interceptors keep working. OpenTelemetry gRPC spans land in the same tab. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
@@ -140,7 +140,7 @@ node -r @obzerver/node/register dist/server.js      # compiled / CommonJS apps
 
 ### Any language: OpenTelemetry
 
-Apps that aren't Node (Python, .NET, Java, Go, Ruby…), and Node apps like Next.js, can report with the official OpenTelemetry SDKs. Obzerver takes their traces over OTLP/HTTP on `/v1/traces`, as protobuf (the SDKs' default) or JSON, gzipped or not. Point the exporter at Obzerver with an ingest key:
+Apps that aren't Node (Python, .NET, Java, Go, Ruby…), and Node apps like Next.js, can report with the official OpenTelemetry SDKs. Obzerver takes their traces, logs and metrics over OTLP/HTTP on `/v1/traces`, `/v1/logs` and `/v1/metrics`, as protobuf (the SDKs' default) or JSON, gzipped or not. Point the exporter at Obzerver with an ingest key:
 
 ```bash
 OTEL_EXPORTER_OTLP_ENDPOINT=https://obzerver.example.com
@@ -166,23 +166,43 @@ export function register() { registerOTel({ serviceName: 'storefront' }); }
 
 This works self-hosted and on Vercel.
 
-**.NET, Java, Go and others:** set up OpenTelemetry tracing with its OTLP exporter, as each language's OpenTelemetry docs describe, and use the same variables.
+**.NET (ASP.NET Core):** five NuGet packages and a few lines in `Program.cs`; the full guide is [docs/dotnet.md](docs/dotnet.md).
+
+```bash
+dotnet add package OpenTelemetry.Extensions.Hosting
+dotnet add package OpenTelemetry.Exporter.OpenTelemetryProtocol
+dotnet add package OpenTelemetry.Instrumentation.AspNetCore
+dotnet add package OpenTelemetry.Instrumentation.Http
+dotnet add package OpenTelemetry.Instrumentation.SqlClient
+```
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddAspNetCoreInstrumentation().AddHttpClientInstrumentation()
+        .AddSqlClientInstrumentation().AddOtlpExporter())
+    .WithMetrics(m => m.AddMeter("System.Runtime").AddMeter("Shop").AddOtlpExporter());
+builder.Logging.AddOpenTelemetry(l => { l.IncludeFormattedMessage = true; l.AddOtlpExporter(); });
+```
+
+Set `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` with the variables above (the .NET exporter defaults to gRPC).
+
+**Java, Go and others:** set up OpenTelemetry with its OTLP/HTTP exporter, as each language's OpenTelemetry docs describe, and use the same variables.
 
 **How spans map to the dashboard:**
 - **Requests and jobs:** each request (SERVER span) is a request execution, named by its route (`http.route`). Each message handled (CONSUMER span) is a job run.
 - **Inside a request:** spans with `db.*` are queries, CLIENT spans with `http.*` or `url.*` are outbound calls, and the rest are methods.
+- **Queries:** the statement's values are taken out on the server (strings, `N'…'`, numbers, `@p0`/`$1` parameters, `IN` lists and multi-row `VALUES`), and the query is named by verb and table (`SELECT Orders`) like the Node SDK's. `db.system` `microsoft.sql_server` is shown as SQL Server; a failed SQL Server query with only an error number gets its meaning (`1205` deadlock, `2627` duplicate key, `-2` timeout…).
 - **Errors:** `exception` events become errors, grouped by class and in-app frames. Python, .NET, Java and Node stack traces are read.
 - **Users and tenants:** `enduser.id` (or `user.id`) on the request's span is its user. `tenant.id` is its tenant, on that span or any span of the request (for example the one active in your auth middleware).
 - **App details:** the resource gives the app's name, version, environment and instance, and the instrumentation in use gives its framework (FastAPI, Next.js, ASP.NET Core…).
 
 **Grouping a request's spans:** exporters send spans as they end, several exports at a time, so a request's spans can arrive just before or just after the request's own span. A request is written 2 s after its span arrives, together with every span of its trace that has arrived by then. Spans that never find their request are dropped after a minute. `/healthz` counts them under `otlp` and names the last few.
 
-**Not available for these apps (the Node SDK has them):**
-- runtime metrics and the profiler;
-- logs and secret scanning in logs;
-- custom metrics.
+- **Logs:** each log record is a log line of its app, with its level from the severity, its logger from the scope (the .NET category, the Python logger name) and its trace, so it shows under its request. Message templates are filled in (`Order {OrderId} placed` with `OrderId=42` reads `Order 42 placed`) and the values are kept as fields. Secret scanning runs on them like on Node logs.
+- **Metrics:** the app's own counters, histograms and gauges are custom metrics (a histogram as count, sum, min and max; an UpDownCounter as a gauge that adds up across instances). Cumulative series are turned into what happened in each interval. HTTP, database, RPC and runtime metrics from instrumentation libraries are left out, since traces already say this.
+- **.NET runtime:** the `System.Runtime` meter (.NET 9+, or `OpenTelemetry.Instrumentation.Runtime` before that) fills the Runtime page: CPU, working set, GC heap, collections and pause time, and the **thread pool** (queued work items and threads) in place of Node's event loop. A queue that stays above zero means requests wait for a thread, the usual sign of blocking calls.
 
-`/v1/metrics` and `/v1/logs` accept what's sent and answer with a warning, so exporters don't retry. To stop sending them, set `OTEL_METRICS_EXPORTER=none` and `OTEL_LOGS_EXPORTER=none`.
+**Not available for these apps (the Node SDK has them):** the CPU profiler, and runtime views for languages other than .NET.
 
 **Tested with:** the Node SDK (Express, protobuf and JSON) in the test suite; FastAPI with `opentelemetry-instrument` (Python 1.45) and Next.js 16 with `@vercel/otel`, both by hand.
 
@@ -201,7 +221,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.20.0`), the minor line (`0.20`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.20.1`), the minor line (`0.20`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -219,7 +239,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.20.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.20.1`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -584,7 +604,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.20.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.20.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
@@ -597,5 +617,5 @@ Every release is tagged in git, and all packages share one version number. Versi
 - Not included: Jira (GitHub, Linear, ClickUp and Trello are), production "rules", custom domains for status pages, and email subscriptions to status pages.
 - One collector on SQLite: on a 2-vCPU box (shared with the load generator), about 5,000 events/s with ingest p95 under 250 ms while the dashboard is in use, and around 20,000 events/s at its limit, where it starts answering *busy, retry later*. Under heavy load with people browsing, the event loop can still stall for up to about 2 s. Run `npm run loadtest` on your own hardware; past that, shard by service (one collector per group of apps) or put a queue in front.
 - GraphQL subscriptions over WebSockets, batching across HTTP requests, and persisted-query registries aren't traced separately; a batched request is named after its first operation, with the count on the execution.
-- OpenTelemetry apps: traces only (no OTLP metrics or logs yet), with no runtime view or profiler.
+- OpenTelemetry apps: no profiler, and a runtime view for .NET only. OTLP over gRPC (port 4317) isn't served: use OTLP/HTTP.
 - Only `pg`, `mysql2` and `ioredis` are auto-instrumented. Wrap other clients (Prisma, Mongo) with `obzerver.wrap()` or `obzerver.span()`.
