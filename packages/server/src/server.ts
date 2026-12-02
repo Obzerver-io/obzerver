@@ -590,6 +590,10 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/logs', async (req) => await read('queries', 'logs', w(req.query), { level: req.query.level, q: req.query.q, traceId: req.query.traceId, before: req.query.before, limit: req.query.limit }));
   app.get<WQ>('/api/functions', async (req) => await read('queries', 'functions', w(req.query)));
   app.get<WQ>('/api/queries', async (req) => await read('queries', 'queries', w(req.query)));
+  app.get<WQ & IdParam>('/api/queries/:id', async (req, reply) => {
+    const r = await read<{ found: boolean }>('queries', 'queryDetail', w(req.query), req.params.id);
+    return r.found ? r : reply.code(404).send(r);
+  });
   app.get<WQ>('/api/outbound', async (req) => await read('queries', 'outbound', w(req.query)));
   app.get<WQ>('/api/users', async (req) => await read('queries', 'users', w(req.query), { groupBy: req.query.groupBy }));
   app.get<WQ & IdParam>('/api/users/:id', async (req) => await read('queries', 'user', w(req.query), req.params.id));

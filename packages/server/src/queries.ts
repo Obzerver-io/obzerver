@@ -905,6 +905,102 @@ export function functions(db: Db, w: Window) {
   }));
 }
 
+/**
+ * A short, stable id for a query: its application, database system and normalized statement. Used in the URL of
+ * the query's page. FNV-1a over the text, 52 bits, so it is the same on every server and in the in-browser demo.
+ */
+export function queryId(service: string, system: string | null, statement: string): string {
+  const text = `${service}\u0000${system || ''}\u0000${statement}`;
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ c, 2246822519) >>> 0;
+  }
+  return (h1 >>> 0).toString(36).padStart(7, '0') + ((h2 >>> 12) >>> 0).toString(36).padStart(4, '0');
+}
+
+interface QuerySpan { service: string; system: string | null; name: string; statement: string | null; count: number; duration: number; error: number; ts: number; trace_row: number; operation: string | null; tkind: string | null; tdur: number | null }
+
+/**
+ * One query's page: its numbers over the window, latency and calls over time, and the requests and jobs that run it
+ * (from the spans kept for sampled, slow and failed executions, like the Queries list).
+ */
+export function queryDetail(db: Db, w: Window, id: string) {
+  const s = scope(w, 's');
+  const keys = db.all<{ service: string; system: string | null; statement: string | null; name: string }>(
+    `SELECT DISTINCT s.service, s.system, s.statement, s.name FROM spans s WHERE s.kind = 'db' AND ${s.sql}`, ...s.args);
+  const key = keys.find((k) => queryId(k.service, k.system, k.statement || k.name) === id);
+  if (!key) return { found: false as const, id };
+  const rows = db.all<QuerySpan>(
+    `SELECT s.service, s.system, s.name, s.statement, s.count, s.duration, s.error, s.ts, s.trace_row, s.operation, t.kind tkind, t.duration tdur
+     FROM spans s LEFT JOIN traces t ON t.id = s.trace_row
+     WHERE s.kind = 'db' AND ${s.sql} AND s.service = ? AND COALESCE(s.system, '') = ? AND ${key.statement === null ? 's.statement IS NULL AND s.name = ?' : 's.statement = ?'}`,
+    ...s.args, key.service, key.system || '', key.statement ?? key.name);
+
+  // A collapsed span stands for `count` calls that took `duration` together: each call counts at the average.
+  const timed: TimedRow[] = [];
+  const d: number[] = [];
+  let calls = 0, failures = 0;
+  const perTrace = new Map<number, number>();
+  for (const r of rows) {
+    const c = r.count || 1;
+    const each = r.duration / c;
+    calls += c;
+    if (r.error) failures++;
+    perTrace.set(r.trace_row, (perTrace.get(r.trace_row) || 0) + c);
+    for (let i = 0; i < c; i++) { d.push(each); timed.push({ ts: r.ts, duration: each, failed: i === 0 && !!r.error }); }
+  }
+  d.sort(asc);
+  const total = sum(d);
+  const perList = [...perTrace.values()];
+
+  // Who runs it: the request or job each span was recorded in.
+  interface Caller { kind: string; name: string; calls: number; traces: Map<number, { calls: number; dur: number | null }>; d: number[]; failures: number }
+  const callers = new Map<string, Caller>();
+  for (const r of rows) {
+    const kind = r.tkind || 'http';
+    const name = r.operation || '(unknown)';
+    const k = `${kind}\u0000${name}`;
+    let c = callers.get(k);
+    if (!c) callers.set(k, c = { kind, name, calls: 0, traces: new Map(), d: [], failures: 0 });
+    const n = r.count || 1;
+    c.calls += n;
+    if (r.error) c.failures++;
+    for (let i = 0; i < n; i++) c.d.push(r.duration / n);
+    const t = c.traces.get(r.trace_row) || { calls: 0, dur: r.tdur };
+    t.calls += n;
+    c.traces.set(r.trace_row, t);
+  }
+  const callerRows = [...callers.values()].map((c) => {
+    c.d.sort(asc);
+    const qTime = sum(c.d);
+    const ts = [...c.traces.values()];
+    const traceTime = ts.reduce((n, t) => n + (t.dur || 0), 0);
+    return {
+      kind: c.kind, name: c.name, service: key.service, calls: c.calls, failures: c.failures, executions: ts.length,
+      perExecution: round(c.calls / ts.length, 1), maxPerExecution: maxOf(ts.map((t) => t.calls)),
+      avg: round(avg(c.d)), p95: round(percentile(c.d, 95)), total: round0(qTime, 0),
+      // The share of those executions' own time spent in this query (can pass 100% when calls run in parallel).
+      share: traceTime > 0 ? round((qTime / traceTime) * 100, 1) : null,
+      callShare: calls ? round((c.calls / calls) * 100, 1) : 0,
+    };
+  }).sort((a, b) => b.total - a.total);
+
+  return {
+    found: true as const, id, service: key.service, system: key.system, name: key.name, statement: key.statement || key.name,
+    stats: {
+      calls, failures, failureRate: calls ? round((failures / calls) * 100, 2) : 0, avg: round(avg(d)), p50: round(percentile(d, 50)),
+      p95: round(percentile(d, 95)), p99: round(percentile(d, 99)), max: round(d.length ? d[d.length - 1] : null), total: round0(total, 0),
+      executions: perList.length, perExecution: perList.length ? round(calls / perList.length, 1) : 0, maxPerExecution: maxOf(perList),
+      rpm: round(calls / Math.max(1, (w.to - w.from) / 60000)),
+    },
+    nPlusOne: maxOf(perList) >= 10,
+    series: series(timed, w),
+    callers: callerRows,
+  };
+}
+
 export function queries(db: Db, w: Window) {
   const s = scope(w);
   const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number }>(
@@ -923,6 +1019,7 @@ export function queries(db: Db, w: Window) {
     const perList = [...per.values()];
     const first = g[0];
     return {
+      id: queryId(first.service, first.system, first.statement || first.name),
       service: first.service, system: first.system, name: first.name, statement: first.statement || first.name, calls, avg: round(avg(d)), p95: round(percentile(d, 95)),
       total: round0(sum(d) * (calls / d.length), 0), traces: perList.length, perRequest: round(avg(perList), 1), maxPerRequest: maxOf(perList),
       nPlusOne: maxOf(perList) >= 10,

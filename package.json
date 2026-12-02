@@ -1,7 +1,7 @@
 {
   "name": "obzerver",
   "private": true,
-  "version": "0.19.1",
+  "version": "0.19.2",
   "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
   "repository": {

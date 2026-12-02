@@ -1,15 +1,16 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Database, Globe } from 'lucide-react';
 import { useApi } from '../lib/api';
-import { useWin } from '../lib/ctx';
+import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Seg, CopyButton } from '../components/ui';
-import { Sql } from '../components/Waterfall';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Seg } from '../components/ui';
 
 export default function Queries() {
   const win = useWin();
   const [tab, setTab] = useState<'db' | 'http'>('db');
-  const [open, setOpen] = useState<string | null>(null);
+  const nav = useNavigate();
+  const link = useLinkQS();
   const q = useApi<any[]>(tab === 'db' ? `/api/queries${win.q()}` : null, [win.tick, tab]);
   const o = useApi<any[]>(tab === 'http' ? `/api/outbound${win.q()}` : null, [win.tick, tab]);
   return (
@@ -20,14 +21,13 @@ export default function Queries() {
       {tab === 'db' ? (
         <Card pad={false}>
           {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Spinner /> : (
-            <DataTable rows={q.data} initialSort="total" rowKey={(r: any) => r.service + r.statement}
-              onRow={(r: any) => setOpen(open === r.service + r.statement ? null : r.service + r.statement)}
+            <DataTable rows={q.data} initialSort="total" rowKey={(r: any) => r.id}
+              onRow={(r: any) => nav(link(`/queries/${r.id}`))}
               empty={<Empty title="No queries recorded">pg, mysql2 and ioredis are instrumented automatically when installed.</Empty>}
               cols={[
                 { key: 'st', label: 'Statement', render: (r: any) => (
                   <div className="max-w-[640px]">
                     <div className="flex items-center gap-2"><span className="mono text-[12px] truncate">{r.statement}</span>{r.nPlusOne && <StateTag kind="serious">N+1 suspect</StateTag>}</div>
-                    {open === r.service + r.statement && <div className="mt-2" onClick={(e) => e.stopPropagation()}><div className="flex justify-end mb-1"><CopyButton text={r.statement} className="btn h-6 text-[11px]" /></div><Sql text={r.statement} /></div>}
                   </div>
                 ) },
                 { key: 'sys', label: 'System', sort: (r: any) => r.system, render: (r: any) => <span className="pill">{r.system}</span> },

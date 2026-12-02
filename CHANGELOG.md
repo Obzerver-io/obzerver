@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.19.2
+
+Every database query gets its own page.
+
+### Added
+- **Query page:** click a query on the Queries page to open it. The statement (with a copy button), calls and calls per minute, failures, average, p50, p95, p99, max and total time, calls per request or job (max in one, highlighted as an N+1 suspect), and calls, failures and latency over time with release markers. Its address is stable, so it can be shared.
+- **Called from:** on the query's page, the requests and jobs that run it: calls (and their share of all calls), calls per execution and the most in one, average, p95, failures, total time, and how much of those executions' time was spent in this query. Click one to open that route or job.
+
+### Changed
+- Rows on the Queries page open the query's page instead of expanding in place.
+
 ## v0.19.1
 
 pino and Winston logs reach Obzerver with no setup.

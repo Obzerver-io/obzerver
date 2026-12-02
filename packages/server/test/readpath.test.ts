@@ -191,6 +191,42 @@ test('an execution is ranked against its route with the same numbers', () => {
   assert.deepEqual(got, { samples: d.length, avg: avg(d), p50: round(percentile(d, 50)), p95: round(percentile(d, 95)), slowerThanPct: round((d.filter((x) => x < ex.duration).length / d.length) * 100, 0) });
 });
 
+test('a query\'s page: numbers per call (collapsed spans counted by call), its chart, and the requests and jobs that run it', () => {
+  const ORDERS = 'SELECT * FROM orders WHERE id = ?';
+  const db1 = (id: string, duration: number, more: Json = {}) => ({ id, parentId: 'r', name: 'SELECT orders', kind: 'db', start: 1, duration, self: duration, attrs: { system: 'postgres', statement: ORDERS }, ...more });
+  const root = { id: 'r', parentId: null, name: 'root', kind: 'http', start: 0, duration: 100, self: 1 };
+  const at = now - 30 * 60e3;
+  const run = (name: string, kind: string, duration: number, spans: Json[], i: number) => one({ name, kind, ts: at + i * 60e3, duration, sampled: true, spans: [{ ...root, duration }, ...spans],
+    ...(kind === 'http' ? { method: 'GET', route: '/orders' } : { path: null }) });
+  ingest({ sdk: { name: 't', version: '0' }, service: { id: 'qsvc', instance: 'q', environment: 'production' }, traces: [
+    run('GET /orders', 'http', 100, [...Array.from({ length: 12 }, (_, k) => db1(`a${k}`, 2)), { ...db1('u', 9), name: 'SELECT users', attrs: { system: 'postgres', statement: 'SELECT * FROM users' } }], 0),
+    run('GET /orders', 'http', 100, Array.from({ length: 12 }, (_, k) => db1(`b${k}`, 2)), 1),
+    run('GET /orders', 'http', 100, [db1('cx', 30, { count: 10 }), db1('c1', 4), db1('c2', 4)], 2),
+    run('sync-orders', 'job', 50, [db1('j1', 10)], 3),
+    run('sync-orders', 'job', 50, [db1('j2', 10, { error: 'deadlock detected' })], 4),
+  ] } as never);
+  const w: Q.Window = { from: now - 3600e3, to: now, service: 'qsvc' };
+  const row = (Q.queries(db, w) as Json[]).find((r) => r.statement === ORDERS)!;
+  assert.equal(row.id, Q.queryId('qsvc', 'postgres', ORDERS), 'the list links to the page');
+  assert.notEqual(row.id, Q.queryId('qsvc', 'postgres', 'SELECT * FROM users'));
+  const d = Q.queryDetail(db, w, row.id) as Json;
+  assert.equal(d.found, true);
+  assert.equal(d.statement, ORDERS);
+  assert.equal(d.name, 'SELECT orders');
+  assert.deepEqual([d.stats.calls, d.stats.failures, d.stats.total, d.stats.executions, d.stats.perExecution, d.stats.maxPerExecution], [38, 1, 106, 5, 7.6, 12]);
+  assert.equal(d.stats.avg, Math.round((106 / 38) * 100) / 100);
+  assert.deepEqual([d.stats.p50, d.stats.max], [2, 10], 'the ten collapsed calls count at 3ms each');
+  assert.equal(d.nPlusOne, true);
+  assert.equal(d.series.points.reduce((n: number, p: Json) => n + p.count, 0), 38, 'every call is in the chart');
+  assert.equal(d.series.points.reduce((n: number, p: Json) => n + p.failed, 0), 1);
+  assert.deepEqual(d.callers.map((c: Json) => [c.kind, c.name, c.calls, c.executions, c.perExecution, c.maxPerExecution, c.total, c.share, c.callShare, c.failures]), [
+    ['http', 'GET /orders', 36, 3, 12, 12, 86, 28.7, 94.7, 0],
+    ['job', 'sync-orders', 2, 2, 1, 1, 20, 20, 5.3, 1],
+  ]);
+  assert.equal(Q.queryDetail(db, w, 'nope').found, false);
+  assert.equal(Q.queryDetail(db, { from: now - 100 * 86400e3, to: now - 99 * 86400e3, service: null }, row.id).found, false, 'not in that window');
+});
+
 test('user sessions: split after 30 minutes, numbered from the oldest, latest 4 replayed', () => {
   const t0 = now - 6 * 3600e3;
   // Seven sessions: gaps of exactly 30 minutes stay in a session, longer gaps start a new one.
