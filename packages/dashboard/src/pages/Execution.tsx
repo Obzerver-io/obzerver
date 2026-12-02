@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
 import { ms, time, enc, bytes, num } from '../lib/format';
+import { JsonTree, parseJson } from '../components/JsonTree';
 import { Card, Spinner, ErrorBox, OpName, StatusBadge, CopyButton, KV, StateTag, Empty } from '../components/ui';
 import { Waterfall } from '../components/Waterfall';
 import { StackTrace } from '../components/StackTrace';
@@ -317,19 +318,22 @@ function RequestData({ e, rows }: { e: any; rows: [string, ReactNode][] }) {
   const params: Array<[string, string]> = Object.entries(r.params || {}).map(([k, v]) => [k, String(v)]);
   const query: Array<[string, string]> = r.query ? [...new URLSearchParams(r.query).entries()] : [];
   const body = r.body ? prettyJson(r.body) : null;
+  const json = useMemo(() => (r.body ? parseJson(r.body) : undefined), [r.body]);
   return (
     <div className="flex flex-col gap-3">
       <KV items={[...rows, ['Route', <span className="mono">{e.route || '—'}</span>], ['Status', String(e.status ?? '—')]]} />
       {params.length > 0 && <Pairs title="Route params" rows={params} />}
       {query.length > 0 && <Pairs title="Query" rows={query} />}
       {body
-        ? <div>
-            <div className="flex items-center justify-between mb-1">
-              <div className="text-mute text-[11px] uppercase tracking-wider">Body</div>
-              <CopyButton text={body} label="" className="btn btn-ghost h-6 px-1.5 text-[11.5px]" />
-            </div>
-            <div className="code text-[11.5px] !whitespace-pre-wrap">{body}</div>
-          </div>
+        ? (json !== undefined
+          ? <JsonTree value={json} title="Body" actions={<CopyButton text={body} label="" className="btn btn-ghost h-6 px-1.5 text-[11.5px]" />} />
+          : <div>
+              <div className="flex items-center justify-between mb-1">
+                <div className="text-mute text-[11px] uppercase tracking-wider">Body</div>
+                <CopyButton text={body} label="" className="btn btn-ghost h-6 px-1.5 text-[11.5px]" />
+              </div>
+              <div className="code text-[11.5px] !whitespace-pre-wrap">{body}</div>
+            </div>)
         : r.bodyShape
           ? <div>
               <div className="text-mute text-[11px] uppercase tracking-wider mb-1">Body shape <span className="normal-case tracking-normal">· keys and types; the body itself isn't recorded</span></div>

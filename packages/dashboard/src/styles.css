@@ -67,6 +67,15 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 .seg button:hover:not(.on) { background: #17171f; }
 .kbd { font-family: var(--font-mono); font-size: 10.5px; padding: 1px 5px; border: 1px solid var(--color-line2); border-radius: 4px; color: var(--color-mute); }
 .code { font-family: var(--font-mono); font-size: 12px; background: #0b0b0f; border: 1px solid var(--color-line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; white-space: pre; color: #d6d6e2; line-height: 1.55; }
+.jt, .jt button { font-family: var(--font-mono); font-variant-ligatures: none; }
+.jt { white-space: pre; padding-left: 6px; color: #d4d4d4; }
+.jt-line { display: flex; align-items: center; min-height: 1.55em; }
+.jt-line:hover { background: #ffffff08; }
+.jt-gutter { flex: none; width: 13px; height: 13px; margin-right: 6px; display: inline-flex; align-items: center; justify-content: center; }
+.jt-toggle { border: 1px solid #3a3a48; border-radius: 3px; color: #a8a8b8; font-size: 11px; line-height: 1; cursor: pointer; background: #14141b; }
+.jt-toggle:hover { color: #fff; border-color: #6a6a80; background: #1f1f2a; }
+.jt-fold { margin: 0 3px; padding: 0 5px; border-radius: 4px; background: #1f1f2a; color: #8b8b9a; font-size: 10.5px; cursor: pointer; }
+.jt-fold:hover { color: #d4d4d4; background: #2a2a38; }
 .link { color: var(--color-brand2); cursor: pointer; }
 .link:hover { text-decoration: underline; }
 .recharts-cartesian-grid line { stroke: #1f1f29; }

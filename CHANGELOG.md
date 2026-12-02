@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.19.1
+
+pino and Winston logs reach Obzerver with no setup.
+
+### Added
+- **Winston, automatically.** Every Winston logger (`createLogger`, the default logger, children) is forwarded: the message after the logger's format (`%s` interpolated, colours removed), metadata and `defaultMeta` as fields, and the request or job it was written in, even when Winston processes the entry later. Only levels a transport actually prints are sent. `http`, `verbose`, `silly` and the syslog levels map to the standard ones (`crit` → fatal, `warning` → warn). The app's own output is unchanged.
+- **pino, automatically.** Any pino logger is forwarded without spreading `obzerver.pino()` into its options: children, custom levels and Fastify's logger included, with ESM imports too. Inside a request the printed line gets a `traceId` field, as `obzerver.pino()` did. Fastify's own "incoming request" / "request completed" lines aren't sent, since the request is already traced. `obzerver.pino()` still works and nothing is sent twice.
+- `instrument: { pino: false }` / `{ winston: false }` turn either off; `forwardLogs: false` turns off all of them.
+
+### Changed
+- **A request's JSON body reads like VS Code:** keys, strings, numbers and `true`/`false`/`null` in their own colours, brackets coloured by depth, `[REDACTED]` dimmed. Each object and array has a +/− box to fold it; a folded one shows how many keys or items it holds (click to unfold), and the header has expand all / collapse all next to Copy. Bodies over 200 values start with the top two levels open. Copy still copies the whole body.
+- **JetBrains Mono now ships with the dashboard** (self-hosted, no outside font request): code, bodies, routes and ids look the same on every machine, instead of falling back to each system's own monospace font.
+
 ## v0.19.0
 
 Less noise from busy requests, gauges that add up correctly across instances, and one command to connect an app.

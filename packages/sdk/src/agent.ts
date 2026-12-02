@@ -12,6 +12,7 @@ import { patchServers, patchClients, patchFetch } from './instrument/http';
 import { instrumentExpress } from './instrument/express';
 import { instrumentFastify } from './instrument/fastify';
 import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
+import { patchPino, patchWinston } from './instrument/loggers';
 import { patchConsole } from './instrument/console';
 import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
 import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from './instrument/graphql';
@@ -57,12 +58,12 @@ export function shapeOf(v: unknown, depth = 0, indent = ''): string {
 }
 
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
-const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql'] as const;
+const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston'] as const;
 /** Packages that ship separate ESM builds: ESM imports are routed to the patched CommonJS copy. */
 // Packages whose ESM imports are routed through the resolve hook so they get patched
 // (dual packages would otherwise load an unpatched ESM copy, and CJS-only ones can
 // bypass Module._load when imported from ESM).
-const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron']);
+const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston']);
 type ModuleName = typeof MODULE_NAMES[number];
 
 interface PackageJson { name?: string; version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
@@ -131,7 +132,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, ...(options.instrument || {}) },
   };
 }
 
@@ -269,6 +270,8 @@ export class Agent implements AgentHooks {
       else if (name === 'node-cron' && ins.nodeCron && patchNodeCron(exportsObj, this)) this.frameworks.add('node-cron');
       else if (name === 'cron' && ins.cron && patchCron(exportsObj, this)) this.frameworks.add('cron');
       else if (name === 'graphql' && ins.graphql && file && patchGraphql(this, file)) this.frameworks.add('graphql');
+      else if (name === 'pino' && ins.pino && this.options.forwardLogs && patchPino(exportsObj, file, this)) this.frameworks.add('pino');
+      else if (name === 'winston' && ins.winston && this.options.forwardLogs && patchWinston(exportsObj, this)) this.frameworks.add('winston');
       this.patched.add(exportsObj);
     } catch (e) { this.debug(`failed to instrument ${name}`, e); }
     return exportsObj;
@@ -317,7 +320,7 @@ export class Agent implements AgentHooks {
       const load = function (this: unknown, request: string, ...rest: unknown[]) {
         // App files (relative or absolute paths) may hold classes to auto-instrument.
         let file: string | null = null;
-        if (request === 'graphql' || (agent.autoMatch && (request.startsWith('.') || path.isAbsolute(request)))) {
+        if (request === 'graphql' || request === 'pino' || (agent.autoMatch && (request.startsWith('.') || path.isAbsolute(request)))) {
           try { file = Module._resolveFilename(request, rest[0], rest[1] as boolean | undefined); } catch { /* let load throw */ }
         }
         const out = origLoad.call(this, request, ...rest);
@@ -358,7 +361,7 @@ export class Agent implements AgentHooks {
             const from = context.parentURL?.startsWith('file:') ? fileURLToPath(context.parentURL) : path.join(this.cwd, 'index.js');
             const resolved = mod.createRequire(from).resolve(specifier);
             // Patch now if this copy was not loaded yet (e.g. a nested node_modules).
-            this.applyPatch(specifier as ModuleName, require(resolved));
+            this.applyPatch(specifier as ModuleName, require(resolved), resolved);
             return { url: pathToFileURL(resolved).href, format: 'commonjs', shortCircuit: true };
           } catch { /* fall through to the default resolution */ }
         }

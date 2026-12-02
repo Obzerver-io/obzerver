@@ -48,7 +48,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **GraphQL** | A second tab under Requests. Each GraphQL request is named after its **operation** (`QUERY GetOrders`, `MUTATION PlaceOrder`; anonymous ones by their root fields) instead of `POST /graphql`, with a span for the operation and one per resolver, nested by field, so a field resolver that runs once per item shows up as `Order.items ×19`. A resolver that throws **fails the request even though HTTP says 200**; client errors (bad input, unauthenticated, not found) are recorded as handled. Works with Apollo Server, Mercurius, graphql-yoga and graphql-http, with no setup. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, `pg`/`mysql2`/`ioredis` queries, and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working), grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
-| **Logs** | `console`, pino (`obzerver.pino()`) and `obzerver.log()`, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
+| **Logs** | `console`, pino, Winston and `obzerver.log()`, with no setup, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
 | **Jobs** | **Automatic** for BullMQ workers, `node-cron` and `cron` (no code changes): every run is a job with its own trace, failures, queue wait and attempt number. Anything else: wrap it once with `obzerver.job()`. |
 | **Services** | Own time and total time per service class method, route handler and middleware, plus share of total own time. Classes exported from `*.service.ts` / `*.repository.ts` files are picked up **automatically** (`autoInstrument`); any other class takes one `instrument(MyClass)`. |
 | **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. |
@@ -124,9 +124,8 @@ Your `server.ts` stays unchanged. Use `import { instrument, metrics, job, span }
 
 ```ts
 import Fastify from 'fastify';
-import { pino } from '@obzerver/node';
 
-const app = Fastify({ logger: { ...pino() } }); // optional: forward Fastify's logs to Obzerver
+const app = Fastify({ logger: true }); // its logs are forwarded too, with the request they belong to
 // Instances are detected automatically through diagnostics_channel.
 // Explicit form if you prefer: await app.register(fastify) with `import { fastify } from '@obzerver/node'`
 ```
@@ -201,7 +200,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.19.0`), the minor line (`0.19`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.19.1`), the minor line (`0.19`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -219,7 +218,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.19.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.19.1`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -259,7 +258,7 @@ What the image does:
 | `tracePreflights` | `false` | Record OPTIONS requests (CORS preflights). Off by default so they don't flood Requests or skew latency. Env: `OBZERVER_TRACE_PREFLIGHTS=true` |
 | `flushInterval` | `5000` | ms between batches (gzip) |
 | `runtimeMetricsInterval` | `15000` | ms between runtime samples |
-| `forwardLogs` | `true` | Forward console output |
+| `forwardLogs` | `true` | Forward logs: `console`, pino and Winston. Only the lines a logger prints are sent (a Winston `debug` line below the logger's level isn't). pino lines written inside a request also get a `traceId` field in your own output. Fastify's per-request lines ("incoming request", "request completed") aren't sent, since the request is traced. Winston's `http`, `verbose`, `silly` and syslog levels map to the standard ones |
 | `spanCollapse` | `{ threshold: 20, keepSlowest: 3 }` | Siblings with the same name repeated more than `threshold` times (an N+1 loop, a bulk insert) become one span with a count and the total time, keeping the slowest `keepSlowest` and every failed one. Their children collapse too. `false` keeps every span |
 | `maxSpans` | `10000` | Spans recorded per request or job (minimum 100). Past it, spans are counted, not kept, and the request's page says how many were left out. At most 2000 are sent after collapsing |
 | `skipSpans` | none | HTTP requests whose spans aren't sent: a list of status codes (`[404, 410]`) or `({ method, route, status, durationMs }) => boolean`. The request is still counted, timed and failed as usual; its page says the spans were left out |
@@ -272,10 +271,10 @@ What the image does:
 | `http.requestDetails` | `true` | On every request, record its route params, query string and the body's shape (keys and types, no values), shown under *Request details* |
 | `graphql.captureDocument` | `true` | Send each operation's query text (comments and whitespace removed, cut to 4 KB, redacted). Variables are never sent |
 | `graphql.resolverSpans` | `true` | A span for every resolver the schema defines (default property resolvers get none) |
-| `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `graphql`, `console` |
+| `instrument` | all on | Toggle `http`, `fetch`, `express`, `fastify`, `pg`, `mysql2`, `ioredis`, `bullmq`, `nodeCron`, `cron`, `graphql`, `console`, `pino`, `winston` |
 | `enabled` | `true` | `false` makes the SDK a no-op |
 
-API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `setTenant(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)` (a gauge takes `{ kind }`, below), `setOperationId(name)`, `pino()`, `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
+API (named exports, also on the default export): `init(options)`, `span(name, fn)`, `startSpan(name)`, `wrap(name, fn)`, `instrument(Class)`, `tag(k, v)`, `setUser(id)`, `setTenant(id)`, `captureError(err)`, `log(level, msg, attrs)`, `job(name, fn, opts)`, `cron(name, fn)`, `bullmq(processor)`, `metrics.counter|gauge|summary(name, labels)` (a gauge takes `{ kind }`, below), `setOperationId(name)`, `pino()` (no longer needed: pino is forwarded automatically; still works, nothing is sent twice), `fastify` (plugin), `flush()`. Types are generated from the source; the wire format is exported from `@obzerver/node/protocol`.
 
 **Gauge kinds** say how values from several instances add up, on a metric card, in a chart and in an alert: `metrics.gauge('queue.depth', {}, { kind: 'additive' })` sums them (queue depth, open connections), `'ratio'` averages them (hit ratio, utilisation), `'peak'` takes the highest (memory, lag). A gauge without a kind is averaged across instances, as before. The kind shows on the metric's badge (GAUGE · SUM).
 
@@ -584,7 +583,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.19.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.19.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

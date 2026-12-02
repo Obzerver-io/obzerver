@@ -1,3 +1,6 @@
+// JetBrains Mono, served with the dashboard: every viewer sees the same code font, with no request to an outside font host.
+import '@fontsource/jetbrains-mono/400.css';
+import '@fontsource/jetbrains-mono/500.css';
 import './styles.css';
 import { Fragment, StrictMode, useEffect, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';

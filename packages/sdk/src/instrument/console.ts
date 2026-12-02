@@ -1,5 +1,6 @@
 import * as util from 'node:util';
 import type { AgentHooks } from '../agent-types';
+import { loggerState } from './loggers';
 
 const kPatched = Symbol.for('obzerver.console.patched');
 const LEVELS = { debug: 'debug', log: 'info', info: 'info', warn: 'warn', error: 'error', trace: 'debug' } as const;
@@ -37,13 +38,14 @@ export interface PinoOptions {
 export function pinoOptions(agentGetter: () => AgentHooks | null): PinoOptions {
   return {
     mixin() {
+      if (loggerState.pinoAuto) return {}; // the automatic patch adds it
       const t = agentGetter()?.currentTraceId();
       return t ? { traceId: t } : {};
     },
     hooks: {
       logMethod(this: unknown, args, method, level) {
         const a = agentGetter();
-        if (a) {
+        if (a && !loggerState.pinoAuto) {
           try {
             let attrs: Record<string, unknown> | undefined;
             let msgArgs = args;
