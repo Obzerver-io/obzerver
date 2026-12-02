@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { ChevronLeft, History } from 'lucide-react';
+import { ChevronLeft, ChevronRight, History } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, time, enc } from '../lib/format';
@@ -60,8 +60,9 @@ export default function Operation() {
       <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
         <Card title="Where the time goes" sub="own time per span, averaged per execution" pad={false} className="@5xl:col-span-2">
           <DataTable rows={data.breakdown} empty={<Empty title="No span detail yet">Spans are kept for sampled, failed and slow executions.</Empty>}
+            onRow={(b: any) => b.link && nav(link(b.link.to === 'query' ? `/queries/${b.link.id}` : `/outbound/${b.link.id}`))}
             cols={[
-              { key: 'n', label: 'Span', render: (b: any) => { const st = KIND_STYLE[b.kind] || KIND_STYLE.function; return <span className="inline-flex items-center gap-2 min-w-0"><st.Icon size={12} style={{ color: st.color }} /><span className={`truncate ${b.kind === 'db' ? 'mono text-[11.5px]' : ''}`}>{b.name}</span></span>; } },
+              { key: 'n', label: 'Span', render: (b: any) => { const st = KIND_STYLE[b.kind] || KIND_STYLE.function; return <span className="inline-flex items-center gap-2 min-w-0"><st.Icon size={12} style={{ color: st.color }} /><span className={`truncate ${b.kind === 'db' ? 'mono text-[11.5px]' : ''} ${b.link ? 'underline decoration-dotted decoration-[#5a5a6e] underline-offset-[3px]' : ''}`} title={b.link ? (b.link.to === 'query' ? 'Open this query' : 'Open this host') : undefined}>{b.name}</span>{b.link && <ChevronRight size={12} className="text-mute shrink-0" />}</span>; } },
               { key: 'k', label: 'Kind', render: (b: any) => <span className="text-mute">{KIND_STYLE[b.kind]?.label || b.kind}</span> },
               { key: 'per', label: 'Calls / exec', num: true, render: (b: any) => <span style={{ color: b.perExec >= 10 ? STATUS.serious : undefined }}>{num(b.perExec)}</span> },
               { key: 'self', label: 'Self / exec', num: true, render: (b: any) => <span className="inline-flex items-center gap-2"><span className="inline-block min-w-[52px]">{ms(b.avgSelf)}</span><ShareBar value={b.avgSelf} max={maxSelf} color={SERIES[1]} w={60} /></span> },

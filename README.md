@@ -51,7 +51,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Logs** | `console`, pino, Winston and `obzerver.log()`, with no setup, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
 | **Jobs** | **Automatic** for BullMQ workers, `node-cron` and `cron` (no code changes): every run is a job with its own trace, failures, queue wait and attempt number. Anything else: wrap it once with `obzerver.job()`. |
 | **Services** | Own time and total time per service class method, route handler and middleware, plus share of total own time. Classes exported from `*.service.ts` / `*.repository.ts` files are picked up **automatically** (`autoInstrument`); any other class takes one `instrument(MyClass)`. |
-| **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. Each query has its own page: calls, failures, p50/p95/p99 over time, and the requests and jobs that run it, with how much of their time it takes. |
+| **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. Each query and each outbound host has its own page: calls, failures, p50/p95/p99 over time, the requests and jobs that call it (with how much of their time it takes) and the slowest calls, each opening its trace. Outbound calls are grouped by endpoint (`/v1/payment_intents/:id/confirm`), with 4xx and 429 kept apart from failures. |
 | **Users** | Per-user failure rate, last seen, activity replay grouped into sessions (all of a user's sessions on their own page), common paths, roll-up by tenant: the one your app sets, or the email domain when it sets none. Each tenant has a page: requests, failure rate and p95 against the previous period and all tenants, active users, errors and open incidents, requests over time, and its operations, users and errors. |
 | **Profiler** | Per app (all instances or one): **Memory** (heap used, heap total, RSS, with GC pauses underneath), **Memory utilization** (against the tighter of the V8 heap limit and the container's memory limit), **CPU utilization** (against the container's CPU quota or the cores), **CPU time** split into user and system, and **event loop** delay and utilization. Release deploys are marked on every chart. Each card shows the change since the previous period. Click a point to rank the operations running at that moment by deviation from their baseline, or shift+click to pin it and compare. |
 | **Custom metrics** | Counters, gauges and summaries with labels. **KPIs** view: a card per metric with its value (counter: in the window and all time; gauge: the latest reading; summary: the average) and a sparkline; a card opens it in the **List** view, with its chart and series. |
@@ -200,7 +200,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.19.2`), the minor line (`0.19`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.19.3`), the minor line (`0.19`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -218,7 +218,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.19.2`.
+- **Pinning a version:** `OBZERVER_VERSION=0.19.3`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -583,7 +583,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.19.2`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.19.3`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

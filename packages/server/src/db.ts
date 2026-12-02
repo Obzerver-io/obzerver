@@ -269,7 +269,7 @@ export class Db {
     // Telemetry rows carry the environment they came from (0.11.1), so every view can filter by it.
     const ENV: Array<[string, string]> = [['env', 'TEXT']];
     const add: Record<string, Array<[string, string]>> = {
-      traces: [...ENV, ['tenant_id', 'TEXT']], spans: ENV, errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
+      traces: [...ENV, ['tenant_id', 'TEXT']], spans: [...ENV, ['status', 'INTEGER']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'],
       ],

@@ -75,7 +75,7 @@ test('a release whose heap keeps climbing is a regression, with the runtime comp
       ts: from + i * 60000, cpu, rss: (200 + heap(i / 60)) * MB, heapUsed: heap(i / 60) * MB, heapTotal: 300 * MB, external: 0, elDelayP50: 10, elDelayP99: 15, elDelayMax: 20, elu: 10,
       gcCount: 1, gcMs: 1, handles: 5, inflight: 0, cpuUser: 1, cpuSystem: 1, intervalMs: 60000, cores: 4, cpuLimit: null, heapLimit: 2000 * MB, memLimit: null,
     }));
-    return srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: { sdk: { name: '@obzerver/node', version: '0.19.2' }, service: { id: 'api', version, instance: 'h:1' }, traces, runtime } });
+    return srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: { sdk: { name: '@obzerver/node', version: '0.19.3' }, service: { id: 'api', version, instance: 'h:1' }, traces, runtime } });
   };
   await send('1.0.0', now - 6 * 3600e3, 3, () => 100 + Math.random(), 20);
   await send('1.1.0', now - 3 * 3600e3, 2.9, (h) => 100 + 25 * h, 20); // +25 MB per hour

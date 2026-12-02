@@ -223,8 +223,53 @@ test('a query\'s page: numbers per call (collapsed spans counted by call), its c
     ['http', 'GET /orders', 36, 3, 12, 12, 86, 28.7, 94.7, 0],
     ['job', 'sync-orders', 2, 2, 1, 1, 20, 20, 5.3, 1],
   ]);
+  assert.deepEqual(d.slowest.slice(0, 2).map((x: Json) => [x.duration, x.caller, x.kind, x.failed, x.executionDuration]), [[10, 'sync-orders', 'job', true, 50], [10, 'sync-orders', 'job', false, 50]],
+    'slowest first; equal durations newest first');
+  assert.equal(d.slowest.length, 10);
+  assert.ok(d.slowest.every((x: Json) => typeof x.execution === 'number'), 'each opens its execution');
+  const op = Q.operation(db, w, { kind: 'http', name: 'GET /orders', service: 'qsvc' }) as Json;
+  const linked = op.breakdown.find((b: Json) => b.name === 'SELECT orders');
+  assert.deepEqual(linked.link, { to: 'query', id: row.id }, 'the route breakdown links to the query');
   assert.equal(Q.queryDetail(db, w, 'nope').found, false);
   assert.equal(Q.queryDetail(db, { from: now - 100 * 86400e3, to: now - 99 * 86400e3, service: null }, row.id).found, false, 'not in that window');
+});
+
+test('outbound: endpoints with ids replaced, status classes, a page per host with callers and slowest calls', () => {
+  assert.equal(Q.endpointTemplate('https://api.stripe.com/v1/payment_intents/pi_3NxA9bC2eZvKYlo2abcd/confirm'), '/v1/payment_intents/:id/confirm');
+  assert.equal(Q.endpointTemplate('https://x.io/users/42/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7?expand=1'), '/users/:id/orders/:id');
+  assert.equal(Q.endpointTemplate('https://x.io/v2/taxes'), '/v2/taxes');
+  assert.equal(Q.endpointTemplate('https://x.io/blobs/9f86d081884c7d659a2feaa0c55ad015'), '/blobs/:id');
+  assert.equal(Q.endpointTemplate('https://x.io/api/payment_intents_list'), '/api/payment_intents_list', 'words stay words');
+  const at = now - 20 * 60e3;
+  const call = (id: string, url: string, duration: number, status: number | null, more: Json = {}) => ({ id, parentId: 'r', name: `${url.startsWith('GET') ? 'GET' : 'POST'} pay.example`, kind: 'http', start: 1, duration, self: duration,
+    attrs: { host: 'pay.example', url: url.replace(/^(GET|POST) /, ''), ...(status == null ? {} : { status }) }, ...more });
+  const run = (name: string, kind: string, dur: number, spans: Json[], i: number) => one({ name, kind, ts: at + i * 60e3, duration: dur, sampled: true,
+    spans: [{ id: 'r', parentId: null, name: 'root', kind: 'http', start: 0, duration: dur, self: 1 }, ...spans], ...(kind === 'http' ? { method: 'POST', route: '/checkout' } : { path: null }) });
+  ingest({ sdk: { name: 't', version: '0' }, service: { id: 'osvc', instance: 'o', environment: 'production' }, traces: [
+    run('POST /checkout', 'http', 400, [call('a', 'POST https://pay.example/v1/intents', 100, 200), call('b', 'POST https://pay.example/v1/intents/pi_3AbCdEfGh12345/confirm', 150, 200)], 0),
+    run('POST /checkout', 'http', 400, [call('c', 'POST https://pay.example/v1/intents', 100, 200), call('d', 'POST https://pay.example/v1/intents/pi_3ZyXwVuT98765/confirm', 120, 402)], 1),
+    run('POST /checkout', 'http', 300, [call('e', 'POST https://pay.example/v1/intents', 30, 429)], 2),
+    run('sync-pay', 'job', 6000, [call('f', 'GET https://pay.example/v1/balance', 5000, null, { error: 'connect ETIMEDOUT' }), call('g', 'GET https://pay.example/v1/balance', 200, 503, { error: 'HTTP 503' })], 3),
+  ] } as never);
+  const w: Q.Window = { from: now - 3600e3, to: now, service: 'osvc' };
+  const row = (Q.outbound(db, w) as Json[]).find((r) => r.host === 'pay.example')!;
+  assert.deepEqual([row.id, row.calls, row.errors, row.s4xx, row.s5xx, row.rateLimited, row.network], [Q.outboundId('osvc', 'pay.example'), 7, 2, 2, 1, 1, 1]);
+  const d = Q.outboundDetail(db, w, row.id) as Json;
+  assert.equal(d.found, true);
+  assert.equal(d.host, 'pay.example');
+  assert.deepEqual([d.stats.calls, d.stats.failures, d.stats.executions, d.stats.max], [7, 2, 4, 5000]);
+  assert.deepEqual(d.statuses.byStatus, { 200: 3, 402: 1, 429: 1, 503: 1 });
+  assert.deepEqual([d.statuses.s2xx, d.statuses.s4xx, d.statuses.s5xx, d.statuses.rateLimited, d.statuses.network], [3, 2, 1, 1, 1]);
+  assert.deepEqual(d.endpoints.map((e: Json) => [e.method, e.path, e.calls, e.failures, e.s4xx, e.total]), [
+    ['GET', '/v1/balance', 2, 2, 0, 5200],
+    ['POST', '/v1/intents/:id/confirm', 2, 0, 1, 270],
+    ['POST', '/v1/intents', 3, 0, 1, 230],
+  ]);
+  assert.deepEqual(d.callers.map((c: Json) => [c.kind, c.name, c.calls, c.executions, c.failures]), [['job', 'sync-pay', 2, 1, 2], ['http', 'POST /checkout', 5, 3, 0]]);
+  assert.deepEqual(d.slowest.slice(0, 2).map((x: Json) => [x.duration, x.detail, x.status, x.failed, x.caller]), [[5000, 'GET /v1/balance', null, true, 'sync-pay'], [200, 'GET /v1/balance', 503, true, 'sync-pay']]);
+  const op = Q.operation(db, w, { kind: 'http', name: 'POST /checkout', service: 'osvc' }) as Json;
+  assert.deepEqual(op.breakdown.find((b: Json) => b.kind === 'http').link, { to: 'outbound', id: row.id }, 'the route breakdown links to the host');
+  assert.equal(Q.outboundDetail(db, w, 'nope').found, false);
 });
 
 test('user sessions: split after 30 minutes, numbered from the oldest, latest 4 replayed', () => {
@@ -444,7 +489,7 @@ test('a route\'s breakdown from per-minute totals equals summing its spans, thro
       ['one app, 30 h', { from: t0 - 30 * 3600e3, to: t0, service: 'shop-api' }],
     ] as [string, Q.Window][]) {
       for (const o of operations(d, w, 'http').slice(0, 6)) {
-        const got = (Q.operation(d, w, { kind: 'http', name: o.name, service: o.service }) as Json).breakdown.map(({ perExec: _p, avgSelf: _a, ...b }: Json) => b);
+        const got = (Q.operation(d, w, { kind: 'http', name: o.name, service: o.service }) as Json).breakdown.map(({ perExec: _p, avgSelf: _a, link: _l, ...b }: Json) => b);
         assert.deepEqual(got, breakdownFromSpans(d, w, o.name, o.service), `${label}, ${wl}: ${o.name}`);
       }
     }

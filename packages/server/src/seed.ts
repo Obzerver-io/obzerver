@@ -15,6 +15,9 @@ const rnd = (): number => { seed = (seed * 1664525 + 1013904223) % 4294967296; r
 const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)];
 const logn = (median: number, spread = 0.5): number => median * Math.exp(spread * Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd()));
 const chance = (p: number): boolean => rnd() < p;
+const ALNUM = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789';
+/** A Stripe-style object id: prefix plus 20 letters and digits. */
+const stripeId = (prefix: string): string => prefix + Array.from({ length: 20 }, () => ALNUM[Math.floor(rnd() * ALNUM.length)]).join('');
 
 const DOMAINS = ['acme.io', 'globex.com', 'initech.dev', 'umbrella.co', 'hooli.xyz', 'stark.industries', 'wayne.enterprises'];
 const USERS = Array.from({ length: 160 }, (_, i) => `user${i + 1}@${DOMAINS[i % DOMAINS.length]}`);
@@ -293,9 +296,13 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         if (busy && chance(0.04)) { status = 503; err = ERR.timeout; t.add(s, 'Pool.connect', 'function', logn(2000, 0.1), undefined, { error: ERR.timeout.message }); t.close(s); break; }
         const pay = t.add(s, 'PaymentsService.charge', 'function', 0, undefined, { advance: false });
         t.cursor = pay.start + 0.2;
-        t.add(pay, 'POST api.stripe.com', 'http', logn(240, 0.35), { host: 'api.stripe.com', url: 'https://api.stripe.com/v1/charges', method: 'POST', status: 200 });
+        // Create the payment intent, then confirm it: the confirm URL carries its id, so the endpoint reads /v1/payment_intents/:id/confirm.
+        const declined = chance(0.05);
+        const limited = !declined && chance(0.012);
+        t.add(pay, 'POST api.stripe.com', 'http', logn(110, 0.35), { host: 'api.stripe.com', url: 'https://api.stripe.com/v1/payment_intents', method: 'POST', status: 200 });
+        t.add(pay, 'POST api.stripe.com', 'http', logn(limited ? 40 : 150, 0.35), { host: 'api.stripe.com', url: `https://api.stripe.com/v1/payment_intents/${stripeId('pi_3')}/confirm`, method: 'POST', status: declined ? 402 : limited ? 429 : 200 });
         t.close(pay, 0.3);
-        if (chance(0.05)) { status = 402; err = ERR.declined; handled = true; pay.error = ERR.declined.message; t.close(s); break; }
+        if (declined) { status = 402; err = ERR.declined; handled = true; pay.error = ERR.declined.message; t.close(s); break; }
         q(s, 'insertOrder', 3); q(s, 'insertItems', 2.5); q(s, 'stock', 2.2);
         const bc = t.add(s, 'POST billing.internal', 'http', 0, { host: 'billing.internal', url: 'http://billing.internal/invoices', method: 'POST', status: 200 }, { advance: false });
         const billFail = chance(0.015);
@@ -422,7 +429,12 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     if (name === 'send-email') { t.add(s, 'POST api.sendgrid.com', 'http', logn(180, 0.4), { host: 'api.sendgrid.com', url: 'https://api.sendgrid.com/v3/mail/send', method: 'POST', status: 202 }); if (chance(0.03)) err = ERR.smtp; }
     if (name === 'generate-invoice') { t.add(s, 'SELECT orders', 'db', logn(3, 0.4), { system: 'postgres', statement: SQL.order }); t.add(s, 'renderInvoicePdf', 'function', logn(420, 0.35)); if (chance(0.02)) err = ERR.pdf; }
     if (name === 'sync-inventory') {
-      for (let i = 0; i < 3; i++) t.add(s, 'GET erp.partner.net', 'http', logn(300, 0.3), { host: 'erp.partner.net', url: 'https://erp.partner.net/api/stock', method: 'GET', status: 200 });
+      for (let i = 0; i < 3; i++) {
+        const sku = 10000 + Math.floor(rnd() * 90000);
+        // Now and then the partner doesn't answer: a timeout has no status code.
+        if (chance(0.03)) t.add(s, 'GET erp.partner.net', 'http', 5000, { host: 'erp.partner.net', url: `https://erp.partner.net/api/stock/${sku}`, method: 'GET' }, { error: 'connect ETIMEDOUT 203.0.113.9:443' });
+        else t.add(s, 'GET erp.partner.net', 'http', logn(300, 0.3), { host: 'erp.partner.net', url: `https://erp.partner.net/api/stock/${sku}`, method: 'GET', status: chance(0.04) ? 404 : 200 });
+      }
       t.add(s, 'UPDATE products', 'db', logn(40, 0.3), { system: 'postgres', statement: SQL.stock }, { count: 120 });
     }
     if (name === 'cleanup-carts') t.add(s, 'DELETE cart_items', 'db', logn(80, 0.3), { system: 'postgres', statement: 'DELETE FROM cart_items WHERE updated_at < NOW() - INTERVAL ?' });

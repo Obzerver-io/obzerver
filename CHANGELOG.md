@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.19.3
+
+Outbound HTTP gets what queries got in 0.19.2, and both lead to real requests.
+
+### Added
+- **A page per outbound host** (click a row on Outbound HTTP): calls, failures, rejections (4xx, with 429 rate-limiting called out), average, p95, p99, max and calls per execution; calls and latency over time with release markers; status codes; the requests and jobs that call it; and its slowest calls.
+- **Endpoints:** calls to a host are grouped by method and path, with ids replaced: numbers, UUIDs, long hex values and prefixed ids like `pi_3NxA9bC2…` become `:id`, so `/v1/payment_intents/:id/confirm` is one row however many payments go through it.
+- **Status codes are stored** for outbound calls (SDK and OTLP). 4xx is shown as rejected, apart from failures (5xx, and no answer: timeouts, refused connections, DNS). The Outbound HTTP list gets 4xx and total-time columns and a rate-limited tag.
+- **Slowest calls** on a query's page and a host's page: the 10 slowest, each with the request or job it ran in and how long that took. Click one to open its trace with the waterfall.
+- **"Where the time goes" links out:** on a route's or job's page, database and outbound rows open their query or host page.
+
+### Changed
+- The Queries page keeps its tab (Database / Outbound HTTP) in the address, so going back from a host lands on Outbound HTTP.
+- The demo's checkout now creates and confirms a Stripe payment intent, with occasional declines (402) and rate limits (429); the inventory sync looks up stock per item and sometimes times out.
+
 ## v0.19.2
 
 Every database query gets its own page.
