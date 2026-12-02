@@ -5,6 +5,7 @@ import { api, useApi } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
 import { ms, time, enc, bytes, num } from '../lib/format';
 import { JsonTree, parseJson } from '../components/JsonTree';
+import { RpcCode } from '../components/ui';
 import { Card, Spinner, ErrorBox, OpName, StatusBadge, CopyButton, KV, StateTag, Empty } from '../components/ui';
 import { Waterfall } from '../components/Waterfall';
 import { StackTrace } from '../components/StackTrace';
@@ -49,8 +50,8 @@ export default function Execution() {
         <div className="min-w-0">
           <div className="flex items-center gap-3">
             <h1 className="text-[19px] font-semibold tracking-tight"><OpName name={e.name} /></h1>
-            <StatusBadge status={e.status} />
-            {e.failed ? <StateTag kind="crit">failed</StateTag> : e.status >= 400 ? <StateTag kind="warn">client error</StateTag> : <StateTag kind="good">ok</StateTag>}
+            {e.rpc ? <RpcCode code={e.rpc.code} /> : <StatusBadge status={e.status} />}
+            {e.failed ? <StateTag kind="crit">failed</StateTag> : e.status >= 400 ? <StateTag kind="warn">{e.rpc ? 'rejected' : 'client error'}</StateTag> : <StateTag kind="good">ok</StateTag>}
           </div>
           <div className="text-ink2 mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[12.5px]">
             <span>{time(e.ts, true)}</span>
@@ -107,8 +108,13 @@ export default function Execution() {
           <div className="@3xl:col-span-2 min-w-0">
           {e.kind === 'http' && !e.graphql ? (
             // An HTTP request: what it carried, in the same card as its trace; method and path are in the subtitle.
-            <Card title="Request details" sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
+            <Card title={e.rpc ? 'Call details' : 'Request details'} sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
               <RequestData e={e} rows={[
+                ...(e.rpc ? [
+                  ['gRPC service', <span className="mono">{e.rpc.service}</span>],
+                  ['Call style', RPC_TYPES[e.rpc.type] || e.rpc.type],
+                  ['Messages', `${num(e.rpc.messagesIn ?? 0)} received · ${num(e.rpc.messagesOut ?? 0)} sent`],
+                ] as [string, ReactNode][] : []),
                 ['Services in trace', data.waterfall.services.join(', ')],
                 ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
                 ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
@@ -155,8 +161,13 @@ export default function Execution() {
         </Card>
         {e.kind === 'http' && !e.graphql ? (
           // An HTTP request: what it carried, in the same card as its trace; method and path are in the subtitle.
-          <Card title="Request details" sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
+          <Card title={e.rpc ? 'Call details' : 'Request details'} sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
             <RequestData e={e} rows={[
+              ...(e.rpc ? [
+                ['gRPC service', <span className="mono">{e.rpc.service}</span>],
+                ['Call style', RPC_TYPES[e.rpc.type] || e.rpc.type],
+                ['Messages', `${num(e.rpc.messagesIn ?? 0)} received · ${num(e.rpc.messagesOut ?? 0)} sent`],
+              ] as [string, ReactNode][] : []),
               ['Services in trace', data.waterfall.services.join(', ')],
               ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
               ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
@@ -224,7 +235,7 @@ export default function Execution() {
           <div className="flex flex-col">
             {data.waterfall.executions.map((x: any) => (
               <Link key={x.id} to={link(`/executions/${x.id}`)} className={`flex items-center gap-3 px-3.5 py-2 border-b border-[#1d1d26] last:border-0 hover:bg-[#181821] ${x.id === e.id ? 'bg-[#16161f]' : ''}`}>
-                <span className="w-28 text-ink2">{x.service}</span><OpName name={x.name} /><span className="ml-auto"><StatusBadge status={x.status} /></span><span className="w-20 text-right tabular-nums">{ms(x.duration)}</span>
+                <span className="w-28 text-ink2">{x.service}</span><OpName name={x.name} /><span className="ml-auto">{x.rpc ? <RpcCode code={x.rpc.code} /> : <StatusBadge status={x.status} />}</span><span className="w-20 text-right tabular-nums">{ms(x.duration)}</span>
               </Link>
             ))}
           </div>
@@ -321,12 +332,13 @@ function RequestData({ e, rows }: { e: any; rows: [string, ReactNode][] }) {
   const json = useMemo(() => (r.body ? parseJson(r.body) : undefined), [r.body]);
   return (
     <div className="flex flex-col gap-3">
-      <KV items={[...rows, ['Route', <span className="mono">{e.route || '—'}</span>], ['Status', String(e.status ?? '—')]]} />
+      <KV items={[...rows, [e.rpc ? 'Method' : 'Route', <span className="mono">{e.route || '—'}</span>],
+        ['Status', e.rpc ? <span><RpcCode code={e.rpc.code} /> <span className="text-mute text-[11.5px]">like HTTP {e.status}</span></span> : String(e.status ?? '—')]]} />
       {params.length > 0 && <Pairs title="Route params" rows={params} />}
       {query.length > 0 && <Pairs title="Query" rows={query} />}
       {body
         ? (json !== undefined
-          ? <JsonTree value={json} title="Body" actions={<CopyButton text={body} label="" className="btn btn-ghost h-6 px-1.5 text-[11.5px]" />} />
+          ? <JsonTree value={json} title={e.rpc ? 'Request message' : 'Body'} actions={<CopyButton text={body} label="" className="btn btn-ghost h-6 px-1.5 text-[11.5px]" />} />
           : <div>
               <div className="flex items-center justify-between mb-1">
                 <div className="text-mute text-[11px] uppercase tracking-wider">Body</div>
@@ -336,12 +348,14 @@ function RequestData({ e, rows }: { e: any; rows: [string, ReactNode][] }) {
             </div>)
         : r.bodyShape
           ? <div>
-              <div className="text-mute text-[11px] uppercase tracking-wider mb-1">Body shape <span className="normal-case tracking-normal">· keys and types; the body itself isn't recorded</span></div>
+              <div className="text-mute text-[11px] uppercase tracking-wider mb-1">{e.rpc ? 'Request message shape' : 'Body shape'} <span className="normal-case tracking-normal">· keys and types; the body itself isn't recorded</span></div>
               <ShapeCode shape={r.bodyShape} />
-              <div className="text-mute text-[11.5px] mt-1.5">To record the body (redacted) on every request, set <span className="mono text-ink2">http.capture.body: 'always'</span>.</div>
+              <div className="text-mute text-[11.5px] mt-1.5">To record the {e.rpc ? 'message' : 'body'} (redacted) on every {e.rpc ? 'call' : 'request'}, set <span className="mono text-ink2">http.capture.body: 'always'</span>.</div>
             </div>
           : null}
       {(r.body || r.bodyShape || query.length > 0) && <div className="text-mute text-[11px] flex items-center gap-1"><Bot size={11} />Redacted inside your process before sending.</div>}
     </div>
   );
 }
+
+const RPC_TYPES: Record<string, string> = { unary: 'unary (one message each way)', serverStream: 'server streaming', clientStream: 'client streaming', bidi: 'bidirectional streaming' };

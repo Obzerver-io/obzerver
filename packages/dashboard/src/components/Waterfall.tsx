@@ -23,7 +23,54 @@ export const KIND_STYLE: Record<string, { color: string; label: string; Icon: an
 
 const CLAUSES = /\b(SELECT|FROM|WHERE|AND|OR|ORDER BY|GROUP BY|HAVING|LIMIT|OFFSET|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|ON|RETURNING|UNION)\b/g;
 
+const MONGO = /^[\w.$-]+\.(find|aggregate|insert|update|delete|findAndModify|count|distinct|getMore|[a-zA-Z]+)\(/;
+const Q = <span className="px-[3px] rounded" style={{ background: 'rgba(201,133,0,.25)', color: '#ffc85a' }}>?</span>;
+
+/** One line of a MongoDB statement: operators ($match), field references ($total) and ? values coloured. */
+function MongoLine({ text }: { text: string }) {
+  return (
+    <>{text.split(/(\?|\$[A-Za-z_][\w.]*)/).map((p, j) => p === '?' ? <Fragment key={j}>{Q}</Fragment>
+      : p.startsWith('$') ? <span key={j} style={{ color: /^\$[a-z]+[A-Z]?\w*$/.test(p) && !/[A-Z]/.test(p.slice(1, 2)) && /^\$(match|group|sort|project|lookup|unwind|limit|skip|set|unset|inc|push|pull|addToSet|in|nin|gt|gte|lt|lte|ne|eq|and|or|not|nor|exists|regex|sum|avg|min|max|first|last|count|facet|addFields|replaceRoot|size|elemMatch|all|each|setOnInsert|rename|mul|currentDate|expr|text|search|geoNear|bucket|sample|out|merge)$/.test(p) ? '#ff6b9d' : '#7cc7ff' }}>{p}</span>
+      : <Fragment key={j}>{p}</Fragment>)}</>
+  );
+}
+
+/** A MongoDB statement laid out to read: chained calls on their own lines, a pipeline one stage per line. */
+export function MongoStatement({ text }: { text: string }) {
+  const m = /^([\w.$-]+)\.(\w+)\(/.exec(text)!;
+  const lines: string[] = [];
+  const head = `${m[1]}.${m[2]}(`;
+  let rest = text.slice(head.length);
+  if (m[2] === 'aggregate' && rest.startsWith('[')) {
+    // Split the pipeline at its top-level commas.
+    let depth = 0, cur = '';
+    const stages: string[] = [];
+    let i = 1;
+    for (; i < rest.length; i++) {
+      const c = rest[i];
+      if (c === '{' || c === '[' || c === '(') depth++;
+      if (c === '}' || c === ']' || c === ')') { if (depth === 0) break; depth--; }
+      if (c === ',' && depth === 0) { stages.push(cur.trim()); cur = ''; continue; }
+      cur += c;
+    }
+    if (cur.trim()) stages.push(cur.trim());
+    lines.push(`${head}[`, ...stages.map((st, k) => `  ${st}${k < stages.length - 1 ? ',' : ''}`), `])${rest.slice(i + 2)}`);
+  } else {
+    // The call, then each chained .sort() .limit() on its own line.
+    const parts = (head + rest).split(/(?=\)\.(?:sort|skip|limit|project)\()/);
+    lines.push(parts[0] + (parts.length > 1 ? ')' : ''), ...parts.slice(1).map((p, k) => `  ${p.slice(1)}${k < parts.length - 2 ? ')' : ''}`));
+  }
+  return (
+    <div className="code !whitespace-pre-wrap">
+      {lines.map((l, i) => (
+        <div key={i}>{i === 0 ? <><span style={{ color: '#9cdcfe' }}>{m[1]}</span>.<span style={{ color: '#dcdcaa' }}>{m[2]}</span>(<MongoLine text={l.slice(head.length)} /></> : <MongoLine text={l} />}</div>
+      ))}
+    </div>
+  );
+}
+
 export function Sql({ text }: { text: string }) {
+  if (MONGO.test(text) && !/^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b/i.test(text)) return <MongoStatement text={text} />;
   const parts = text.replace(CLAUSES, '\n$1').trim().split('\n');
   return (
     <div className="code !whitespace-pre-wrap">

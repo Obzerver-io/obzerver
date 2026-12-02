@@ -82,6 +82,28 @@ test('a request becomes one execution with its query, outbound call and error', 
   assert.deepEqual([e.userId, e.tenantId], ['u-7', 'org_7']);
 });
 
+test('a gRPC server span is a gRPC request; MongoDB and gRPC client spans are a query and an outbound call', () => {
+  const spans = makeSpans((tracer) => {
+    const t = Date.now() - 2000;
+    const root = tracer.startSpan('inventory.InventoryService/ReserveStock', { kind: SpanKind.SERVER, startTime: t, attributes: { 'rpc.system': 'grpc', 'rpc.service': 'inventory.InventoryService', 'rpc.method': 'ReserveStock', 'rpc.grpc.status_code': 9 } });
+    const ctx = trace.setSpan(context.active(), root);
+    tracer.startSpan('mongodb.findAndModify', { kind: SpanKind.CLIENT, startTime: t + 1, attributes: { 'db.system': 'mongodb', 'db.operation': 'findAndModify', 'db.mongodb.collection': 'stock', 'db.statement': '{"sku":"?","available":{"$gte":"?"}}' } }, ctx).end(t + 4);
+    tracer.startSpan('pricing.PriceService/Quote', { kind: SpanKind.CLIENT, startTime: t + 5, attributes: { 'rpc.system': 'grpc', 'rpc.service': 'pricing.PriceService', 'rpc.method': 'Quote', 'rpc.grpc.status_code': 14, 'server.address': 'pricing', 'server.port': 50051 } }, ctx).end(t + 9);
+    root.end(t + 10);
+  });
+  const conv = new OtlpConverter();
+  conv.add(decodeJson(JSON.parse(new TextDecoder().decode(JsonTraceSerializer.serializeRequest(spans)!))));
+  const [p] = conv.take(Date.now() + GRACE_MS + 1);
+  const [t] = p.traces!;
+  assert.deepEqual([t.name, t.method, t.route, t.path, t.status, t.failed], ['GRPC inventory.InventoryService/ReserveStock', 'GRPC', '/inventory.InventoryService/ReserveStock', '/inventory.InventoryService/ReserveStock', 400, false],
+    'FAILED_PRECONDITION is a rejection');
+  assert.deepEqual(t.rpc, { system: 'grpc', service: 'inventory.InventoryService', method: 'ReserveStock', type: 'unary', code: 9 });
+  const db = t.spans!.find((x) => x.kind === 'db')!;
+  assert.deepEqual([db.name, (db.attrs as Json).system, (db.attrs as Json).table], ['findAndModify stock', 'mongodb', 'stock']);
+  const out = t.spans!.find((x) => x.kind === 'http')!;
+  assert.deepEqual([out.name, (out.attrs as Json).url, (out.attrs as Json).status, (out.attrs as Json).rpcCode], ['GRPC pricing:50051', '/pricing.PriceService/Quote', 503, 14]);
+});
+
 test('spans that arrive before or just after their request are kept with it; strays are dropped', () => {
   const spans = checkoutRequest(false);
   const enc = (list: typeof spans) => decodeProtobuf(ProtobufTraceSerializer.serializeRequest(list)!);

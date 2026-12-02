@@ -107,7 +107,7 @@ export function Method({ m }: { m?: string | null }) {
 }
 
 export function OpName({ name, render }: { name: string; render?: (text: string) => ReactNode }) {
-  const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL|QUERY|MUTATION|SUBSCRIPTION)\s+(.*)$/.exec(name);
+  const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL|QUERY|MUTATION|SUBSCRIPTION|GRPC)\s+(.*)$/.exec(name);
   const r = render ?? ((t: string) => t);
   if (!m) return <span className="mono">{r(name)}</span>;
   return <span className="inline-flex items-center min-w-0"><Method m={m[1]} /><span className="mono truncate">{r(m[2])}</span></span>;
@@ -310,7 +310,7 @@ export function Field({ label, children, hint }: { label: string; children: Reac
 
 /** Instant styled tooltip (fixed-positioned, so tables with overflow don't clip it). */
 /** HTTP method colours, shared by route names and the method filter. */
-export const METHOD_COLORS: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070', QUERY: '#e86fc4', MUTATION: '#f0a35a', SUBSCRIPTION: '#6fc8e8' };
+export const METHOD_COLORS: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070', QUERY: '#e86fc4', MUTATION: '#f0a35a', SUBSCRIPTION: '#6fc8e8', GRPC: '#2dd4bf' };
 /** GraphQL requests are named after their operation type: QUERY GetOrders. */
 export const GRAPHQL_METHODS = ['QUERY', 'MUTATION', 'SUBSCRIPTION'];
 
@@ -343,4 +343,15 @@ export function HoverTip({ tip, children, className = '', underline = 'always' }
 export function Ago({ ts, className = '', empty = '—' }: { ts: number | null | undefined; className?: string; empty?: ReactNode }) {
   if (!ts) return <>{empty}</>;
   return <HoverTip tip={exactTime(ts)} underline="hover" className={className}>{ago(ts)}</HoverTip>;
+}
+
+/** gRPC status code names, by code. */
+export const GRPC_CODE_NAMES = ['OK', 'CANCELLED', 'UNKNOWN', 'INVALID_ARGUMENT', 'DEADLINE_EXCEEDED', 'NOT_FOUND', 'ALREADY_EXISTS', 'PERMISSION_DENIED',
+  'RESOURCE_EXHAUSTED', 'FAILED_PRECONDITION', 'ABORTED', 'OUT_OF_RANGE', 'UNIMPLEMENTED', 'INTERNAL', 'UNAVAILABLE', 'DATA_LOSS', 'UNAUTHENTICATED'];
+const RPC_FAIL = new Set(['UNKNOWN', 'DEADLINE_EXCEEDED', 'UNIMPLEMENTED', 'INTERNAL', 'UNAVAILABLE', 'DATA_LOSS']);
+/** A gRPC status code by name, coloured like HTTP's: OK green, rejections amber, failures red. */
+export function RpcCode({ code, name }: { code?: number | null; name?: string }) {
+  const n = name ?? (code != null ? GRPC_CODE_NAMES[code] ?? String(code) : 'none');
+  const tone = n === 'OK' ? { bg: 'rgba(63,191,143,.14)', fg: '#5fd3a5' } : n === 'none' ? { bg: '#1d1d27', fg: '#8b8b9a' } : RPC_FAIL.has(n) ? { bg: 'rgba(240,112,112,.14)', fg: '#ff8a8a' } : { bg: 'rgba(224,163,58,.14)', fg: '#f0b85a' };
+  return <span className="mono text-[11px] font-medium px-1.5 py-[1px] rounded" style={{ background: tone.bg, color: tone.fg }}>{n}</span>;
 }

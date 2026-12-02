@@ -13,13 +13,16 @@ import { instrumentExpress } from './instrument/express';
 import { instrumentFastify } from './instrument/fastify';
 import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
 import { patchPino, patchWinston } from './instrument/loggers';
+import { patchGrpc } from './instrument/grpc';
+import { patchMongo } from './instrument/mongo';
 import { patchConsole } from './instrument/console';
 import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
 import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from './instrument/graphql';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { RuntimeSampler, Metrics } from './runtime';
 import type { AgentHooks } from './agent-types';
-import type { CaptureData, QueueKind, WireError, WireSpan } from './protocol';
+import type { CaptureData, QueueKind, WireError, WireSpan, RpcInfo } from './protocol';
+import { GRPC_CODES, grpcHttpStatus } from './grpc-codes';
 import type { IgnoreRule, ResolvedOptions, ObzerverOptions } from './options';
 import { inferRelease } from './release';
 import { fileMatcher } from './glob';
@@ -58,12 +61,12 @@ export function shapeOf(v: unknown, depth = 0, indent = ''): string {
 }
 
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
-const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston'] as const;
+const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston', '@grpc/grpc-js', 'mongodb'] as const;
 /** Packages that ship separate ESM builds: ESM imports are routed to the patched CommonJS copy. */
 // Packages whose ESM imports are routed through the resolve hook so they get patched
 // (dual packages would otherwise load an unpatched ESM copy, and CJS-only ones can
 // bypass Module._load when imported from ESM).
-const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston']);
+const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston', '@grpc/grpc-js', 'mongodb']);
 type ModuleName = typeof MODULE_NAMES[number];
 
 interface PackageJson { name?: string; version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
@@ -132,7 +135,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, ...(options.instrument || {}) },
   };
 }
 
@@ -154,6 +157,7 @@ interface EmitFields {
   queueWait?: number | null;
   attempt?: number | null;
   graphql?: import('./protocol').GraphqlInfo;
+  rpc?: RpcInfo;
 }
 
 export interface JobMeta { name?: string; queue?: string; attempt?: number; queueWait?: number | null }
@@ -272,6 +276,8 @@ export class Agent implements AgentHooks {
       else if (name === 'graphql' && ins.graphql && file && patchGraphql(this, file)) this.frameworks.add('graphql');
       else if (name === 'pino' && ins.pino && this.options.forwardLogs && patchPino(exportsObj, file, this)) this.frameworks.add('pino');
       else if (name === 'winston' && ins.winston && this.options.forwardLogs && patchWinston(exportsObj, this)) this.frameworks.add('winston');
+      else if (name === '@grpc/grpc-js' && ins.grpc && patchGrpc(exportsObj, this)) this.frameworks.add('grpc');
+      else if (name === 'mongodb' && ins.mongodb && patchMongo(exportsObj, this)) this.frameworks.add('mongodb');
       this.patched.add(exportsObj);
     } catch (e) { this.debug(`failed to instrument ${name}`, e); }
     return exportsObj;
@@ -624,7 +630,63 @@ export class Agent implements AgentHooks {
       ...(skipped ? { spansSkipped: true } : {}),
       spans: keepSpans ? this.serializeSpans(trace) : undefined,
       ...(f.graphql ? { graphql: f.graphql } : {}),
+      ...(f.rpc ? { rpc: f.rpc } : {}),
     });
+  }
+
+  // ---------------------------------------------------------------- gRPC
+  /**
+   * Start a trace for an incoming gRPC call (path /package.Service/Method), continuing the caller's trace when its
+   * metadata carries a traceparent. It shows on Requests under gRPC, named GRPC package.Service/Method.
+   */
+  startRpc(path: string, traceparent: unknown): Trace | null {
+    if (!this.transport) return null;
+    const remote = parseTraceparent(traceparent);
+    const sampled = remote ? remote.sampled : Math.random() < this.options.tracesSampleRate;
+    const name = `GRPC ${path.replace(/^\//, '')}`;
+    const trace = new Trace({ kind: 'http', name, traceId: remote?.traceId, parentSpanId: remote?.parentSpanId, sampled });
+    trace.method = 'GRPC';
+    trace.path = path;
+    trace.route = path;
+    this.inflight++;
+    return trace;
+  }
+
+  /** Finish an incoming gRPC call: its status code, the error it ended with, messages each way, the request's shape. */
+  finishRpc(trace: Trace, f: { code: number; err?: unknown; type: RpcInfo['type']; messagesIn?: number; messagesOut?: number; request?: unknown }): void {
+    if (trace.finished) return;
+    trace.finished = true;
+    this.inflight--;
+    try {
+      for (const end of trace.openSpans) end();
+      const status = grpcHttpStatus(f.code);
+      const unhandled = status >= 500;
+      if (f.err && unhandled) trace.root.fail(f.err);
+      trace.root.finish();
+      const [service, method] = trace.path.replace(/^\//, '').split('/');
+      const raws = trace.errors.map((e) => e.raw);
+      if (f.err && f.code !== 0 && f.code !== 1 && !raws.includes(f.err)) raws.push(f.err);
+      const errorEvents = raws.map((raw) => this.makeErrorEvent(raw, trace, { status, unhandled, route: trace.name }));
+      let request: import('./protocol').RequestInfo | undefined;
+      if (this.options.http.requestDetails && f.request != null && typeof f.request === 'object') {
+        request = { bodyShape: shapeOf(f.request) };
+        const cap = this.options.http.capture;
+        if (cap && (cap.body === 'always' || (typeof cap.body === 'object' && cap.body?.always))) {
+          const max = (typeof cap.body === 'object' && cap.body?.maxBytes) || 4096;
+          const text = JSON.stringify(this.redactor.value(f.request));
+          request.body = text.length > max ? `${text.slice(0, max)}…` : text;
+        }
+      }
+      const cap = this.options.http.capture;
+      const codeName = GRPC_CODES[f.code] ?? `CODE ${f.code}`;
+      this.emitTrace(trace, {
+        method: 'GRPC', route: trace.path, path: trace.path, status, unhandled, errorEvents, request,
+        userId: trace.userId, tenantId: trace.tenantId,
+        failMessage: unhandled ? `gRPC ${codeName}${f.err ? `: ${String((f.err as Error).message ?? f.err).slice(0, 200)}` : ''}` : null,
+        slow: !!cap && trace.root.duration >= cap.slowerThanMs,
+        rpc: { system: 'grpc', service: service || '', method: method || '', type: f.type, code: f.code, messagesIn: f.messagesIn, messagesOut: f.messagesOut },
+      });
+    } catch (e) { this.debug('finishRpc failed', e); }
   }
 
   // ---------------------------------------------------------------- jobs

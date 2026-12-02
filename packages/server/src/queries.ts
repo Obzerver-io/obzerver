@@ -47,6 +47,7 @@ export interface ExecutionRecord {
   queueWait: number | null; attempt: number | null; sampled: boolean; tags: Record<string, unknown> | null; capture: Record<string, any> | null; request: Record<string, any> | null; spansSkipped: boolean; spans: ExecSpan[];
   /** Set for GraphQL requests: the operation, its query text and the errors in its result. */
   graphql: { type: string; operation: string | null; fields: string[]; document?: string; errors: number; clientErrors: number; batch?: number } | null;
+  rpc: { system: string; service: string; method: string; type: string; code: number; messagesIn?: number; messagesOut?: number } | null;
 }
 
 export interface ErrorEvent {
@@ -533,6 +534,18 @@ function secretSummary(db: Db, w: Window) {
 
 /** GraphQL requests are stored as requests whose method is the operation type. */
 export const GRAPHQL_METHODS = ['QUERY', 'MUTATION', 'SUBSCRIPTION'] as const;
+
+/** gRPC status code names, by code. */
+export const GRPC_CODE_NAMES = ['OK', 'CANCELLED', 'UNKNOWN', 'INVALID_ARGUMENT', 'DEADLINE_EXCEEDED', 'NOT_FOUND', 'ALREADY_EXISTS', 'PERMISSION_DENIED',
+  'RESOURCE_EXHAUSTED', 'FAILED_PRECONDITION', 'ABORTED', 'OUT_OF_RANGE', 'UNIMPLEMENTED', 'INTERNAL', 'UNAVAILABLE', 'DATA_LOSS', 'UNAUTHENTICATED'];
+/** Calls per gRPC status code name, from a table's rpc_code column. */
+function rpcCodeCounts(db: Db, where: string, args: Array<string | number>, table: 'traces' | 'spans'): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of db.all<{ c: number | null; n: number }>(`SELECT rpc_code c, ${table === 'spans' ? 'SUM(count)' : 'COUNT(*)'} n FROM ${table} WHERE ${where} GROUP BY rpc_code ORDER BY n DESC`, ...args)) {
+    out[r.c == null ? 'none' : GRPC_CODE_NAMES[r.c] ?? String(r.c)] = r.n;
+  }
+  return out;
+}
 export const isGraphqlMethod = (m: string | null | undefined): boolean => !!m && (GRAPHQL_METHODS as readonly string[]).includes(m);
 
 /** Requests over one protocol: HTTP routes, or GraphQL operations. */
@@ -566,17 +579,23 @@ export function dbShares(db: Db, w: Window): Map<string, number> {
 export function operationsBy(db: Db, w: Window, kind: string, protocol?: string): Array<OperationRow & { dbShare: number | null }> {
   const shares = dbShares(db, w);
   const rows = operations(db, w, kind).map((o) => ({ ...o, dbShare: shares.get(`${o.service}\u0000${o.name}`) ?? null }));
-  if (kind !== 'http' || (protocol !== 'graphql' && protocol !== 'http')) return rows;
-  const method = (o: OperationRow) => o.method || o.name.split(' ')[0];
-  return rows.filter((o) => isGraphqlMethod(method(o)) === (protocol === 'graphql'));
+  if (kind !== 'http' || !PROTOCOLS.includes(protocol as Protocol)) return rows;
+  return rows.filter((o) => protocolOf(o.method || o.name.split(' ')[0]) === protocol);
 }
 
-/** Throughput and latency for one protocol's requests (the GraphQL tab's charts). */
+/** The protocols requests come in, each its own tab on Requests: HTTP routes, GraphQL operations, gRPC methods. */
+export const PROTOCOLS = ['http', 'graphql', 'grpc'] as const;
+export type Protocol = typeof PROTOCOLS[number];
+export const protocolOf = (method: string | null | undefined): Protocol => (isGraphqlMethod(method) ? 'graphql' : method === 'GRPC' ? 'grpc' : 'http');
+
+/** Throughput and latency for one protocol's requests (each Requests tab's charts). */
 export function protocolSeries(db: Db, w: Window, protocol: string) {
-  const s = scope(w);
-  const gql = protocol === 'graphql';
   const b = scopeBase(w);
-  return seriesOf(readWindow(db, `kind = 'http'${b.sql} AND ${gql ? '' : 'NOT '}COALESCE(method, '') IN (${GRAPHQL_METHODS.map(() => '?').join(', ')})`, [...b.args, ...GRAPHQL_METHODS], w.from, w.to), w);
+  const OTHER = [...GRAPHQL_METHODS, 'GRPC'];
+  const [cond, args] = protocol === 'graphql' ? [`COALESCE(method, '') IN (${GRAPHQL_METHODS.map(() => '?').join(', ')})`, [...GRAPHQL_METHODS]]
+    : protocol === 'grpc' ? ["method = 'GRPC'", []]
+    : [`COALESCE(method, '') NOT IN (${OTHER.map(() => '?').join(', ')})`, OTHER];
+  return seriesOf(readWindow(db, `kind = 'http'${b.sql} AND ${cond}`, [...b.args, ...args], w.from, w.to), w);
 }
 
 export function operations(db: Db, w: Window, kind = 'http'): OperationRow[] {
@@ -664,7 +683,7 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
   if (filter === 'failed') where += ' AND failed = 1';
   if (filter === 'slow' && st.p95 != null) { where += ' AND duration >= ?'; args.push(st.p95); }
   const order = sort === 'slowest' ? 'duration DESC' : sort === 'fastest' ? 'duration ASC' : 'ts DESC';
-  const executions = db.all(`SELECT id, ts, duration, failed, status, user_id, trace_id, version, instance, error_class, error_message, queue_wait, attempt, sampled
+  const executions = db.all(`SELECT id, ts, duration, failed, status, rpc_code, user_id, trace_id, version, instance, error_class, error_message, queue_wait, attempt, sampled
     FROM traces WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`, ...args, Number(limit), Number(offset));
   const total = db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces INDEXED BY traces_window WHERE ${where}`, ...args)!.n;
 
@@ -681,6 +700,7 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
   const fullStats = split != null ? hybridTotals(db, hw, kind, split) : st;
   return {
     name, kind, service, stats: { ...fullStats, rpm: round(fullStats.calls / ((w.to - w.from) / 60000)) }, statuses, histogram: hist,
+    rpcCodes: name.startsWith('GRPC ') ? rpcCodeCounts(db, `kind = ? AND name = ? AND ${s.sql}${svcCond}`, [kind, name, ...s.args, ...svcArgs], 'traces') : null,
     series: opSeries, executions, total,
     fromHistory: split != null ? { until: split, note: 'Older than raw data: numbers and charts come from hourly summaries (latency within ~5%). Executions, status codes and the breakdown cover only the raw-data period.' } : null,
     band: w.env ? [] : band(db, hf, opSeries.points.map((p) => p.t as number), opSeries.bucketMs),
@@ -694,13 +714,13 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
 // ------------------------------------------------------------------ executions & traces
 
 function rowToExecution(r: Row): ExecutionRecord {
-  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; request?: Record<string, any>; spansSkipped?: boolean; spans?: ExecSpan[]; graphql?: ExecutionRecord['graphql'] }>(r.data, {});
+  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; request?: Record<string, any>; spansSkipped?: boolean; spans?: ExecSpan[]; graphql?: ExecutionRecord['graphql']; rpc?: ExecutionRecord['rpc'] }>(r.data, {});
   return {
     id: r.id, traceId: r.trace_id, spanId: r.span_id, parentSpanId: r.parent_span_id, service: r.service, version: r.version,
     instance: r.instance, kind: r.kind, name: r.name, method: r.method, route: r.route, path: r.path, status: r.status,
     duration: r.duration, ts: r.ts, userId: r.user_id, failed: !!r.failed, errorClass: r.error_class, fingerprint: r.fingerprint,
     errorMessage: r.error_message, queue: r.queue, queueWait: r.queue_wait, attempt: r.attempt, sampled: !!r.sampled,
-    tags: data.tags || null, capture: data.capture || null, request: data.request || null, spansSkipped: !!data.spansSkipped, spans: data.spans || [], graphql: data.graphql || null,
+    tags: data.tags || null, capture: data.capture || null, request: data.request || null, spansSkipped: !!data.spansSkipped, spans: data.spans || [], graphql: data.graphql || null, rpc: data.rpc || null,
   };
 }
 
@@ -737,7 +757,7 @@ function mergeTrace(db: Db, base: ExecutionRecord) {
   return {
     spans,
     services: [...new Set(rows.map((r) => r.service as string))],
-    executions: rows.map((r) => ({ id: r.id as number, service: r.service as string, name: r.name as string, ts: r.ts as number, duration: r.duration as number, status: r.status as number | null, failed: !!r.failed })),
+    executions: rows.map((r) => ({ id: r.id as number, service: r.service as string, name: r.name as string, ts: r.ts as number, duration: r.duration as number, status: r.status as number | null, failed: !!r.failed, ...(r.rpc_code != null ? { rpc: { code: r.rpc_code as number } } : {}) })),
   };
 }
 
@@ -950,7 +970,7 @@ export function queryId(service: string, system: string | null, statement: strin
 }
 
 /** A db or outbound span with the request or job it ran in. */
-interface CallRow { service: string; name: string; count: number; duration: number; error: number; ts: number; trace_row: number; operation: string | null; tkind: string | null; tdur: number | null; status?: number | null; statement?: string | null; system?: string | null; host?: string | null; rows?: number | null; error_text?: string | null }
+interface CallRow { service: string; name: string; count: number; duration: number; error: number; ts: number; trace_row: number; operation: string | null; tkind: string | null; tdur: number | null; status?: number | null; statement?: string | null; system?: string | null; host?: string | null; rows?: number | null; error_text?: string | null; rpc_code?: number | null }
 
 /** Per-call durations (a collapsed span counts as `count` calls at its average), the chart's rows, and totals. */
 function perCall(rows: CallRow[]) {
@@ -1020,21 +1040,21 @@ function slowestOf(rows: CallRow[], detail?: (r: CallRow) => string | null, n = 
     .sort((a, b) => b.each - a.each || b.r.ts - a.r.ts).slice(0, n)
     .map(({ r, each }) => ({
       execution: r.trace_row, ts: r.ts, kind: r.tkind || 'http', caller: r.operation || '(unknown)', duration: round(each), count: r.count || 1,
-      failed: !!r.error, status: r.status ?? null, rows: r.rows ?? null, executionDuration: round(r.tdur), detail: detail ? detail(r) : null,
+      failed: !!r.error, status: r.status ?? null, rpcCode: r.rpc_code ?? null, rows: r.rows ?? null, executionDuration: round(r.tdur), detail: detail ? detail(r) : null,
     }));
 }
 
 const ERROR_KINDS: Array<[string, RegExp]> = [
   ['deadlock', /deadlock/i],
   ['lock wait', /lock wait|could not obtain lock|lock_timeout|lock timeout/i],
-  ['timeout', /time(?:d)?\s?out|ETIMEDOUT|statement timeout|canceling statement/i],
-  ['unique', /unique|duplicate (?:key|entry)|ER_DUP_ENTRY/i],
+  ['timeout', /time(?:d)?\s?out|ETIMEDOUT|statement timeout|canceling statement|DEADLINE_EXCEEDED|MaxTimeMSExpired|exceeded time limit/i],
+  ['unique', /unique|duplicate (?:key|entry)|ER_DUP_ENTRY|E11000/i],
   ['foreign key', /foreign key/i],
   ['not null', /not-null|null value in column|cannot be null/i],
   ['connection', /ECONNREFUSED|ECONNRESET|EPIPE|ENOTFOUND|EAI_AGAIN|connection (?:terminated|refused|reset|closed)|too many (?:clients|connections)|socket hang up|getaddrinfo/i],
   ['syntax', /syntax error|ER_PARSE_ERROR/i],
   ['permission', /permission denied|access denied|not authorized|NOAUTH|WRONGPASS/i],
-  ['server error', /^HTTP 5\d\d$/],
+  ['server error', /^HTTP 5\d\d$|^gRPC (UNAVAILABLE|INTERNAL|UNKNOWN|DATA_LOSS|UNIMPLEMENTED)\b/],
 ];
 /** What kind of failure a message describes: deadlock, timeout, unique violation, connection… */
 export function errorKind(message: string): string {
@@ -1044,6 +1064,7 @@ export function errorKind(message: string): string {
 export function errorShape(message: string): string {
   return message
     .replace(/\(([^()]*)\)=\(([^()]*)\)/g, '($1)=(?)')
+    .replace(/dup key: \{[^}]*\}/g, 'dup key: { ? }')
     .replace(/(?<!key )'[^']*'/gi, "'?'")
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '?')
     .replace(/\b0x[0-9a-f]+\b/gi, '?')
@@ -1144,7 +1165,7 @@ export function outboundDetail(db: Db, w: Window, id: string) {
   if (!key) return { found: false as const, id };
   const host = key.host || key.name;
   const rows = db.all<CallRow>(
-    `SELECT s.service, s.name, s.statement, s.count, s.duration, s.error, s.error_text, s.ts, s.trace_row, s.operation, s.status, t.kind tkind, t.duration tdur
+    `SELECT s.service, s.name, s.statement, s.count, s.duration, s.error, s.error_text, s.ts, s.trace_row, s.operation, s.status, s.rpc_code, t.kind tkind, t.duration tdur
      FROM spans s LEFT JOIN traces t ON t.id = s.trace_row
      WHERE s.kind = 'http' AND ${s.sql} AND s.service = ? AND ${key.host ? 's.host = ?' : 's.host IS NULL AND s.name = ?'}`,
     ...s.args, key.service, host);
@@ -1161,6 +1182,7 @@ export function outboundDetail(db: Db, w: Window, id: string) {
     found: true as const, id, service: key.service, host,
     stats: callStats(w, p),
     statuses: statusCounts(rows),
+    rpcCodes: rows.some((r) => r.name.startsWith('GRPC ')) ? rpcCodeCounts(db, `kind = 'http' AND ${scope(w).sql} AND service = ? AND ${key.host ? 'host = ?' : 'host IS NULL AND name = ?'}`, [...scope(w).args, key.service, host], 'spans') : null,
     series: series(p.timed, w),
     endpoints,
     callers: callersOf(rows, key.service, p.calls),

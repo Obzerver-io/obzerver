@@ -1,7 +1,7 @@
 import { useWin } from '../lib/ctx';
 
 /** What the SDK detected an app runs on: "express@5" → Express 5, "pg" → PostgreSQL. */
-const LIB: Record<string, string> = { pg: 'PostgreSQL', mysql2: 'MySQL', ioredis: 'Redis', bullmq: 'BullMQ', 'node-cron': 'cron', cron: 'cron', pino: 'pino', winston: 'Winston' };
+const LIB: Record<string, string> = { pg: 'PostgreSQL', mysql2: 'MySQL', ioredis: 'Redis', bullmq: 'BullMQ', 'node-cron': 'cron', cron: 'cron', pino: 'pino', winston: 'Winston', grpc: 'gRPC', mongodb: 'MongoDB' };
 const WEB: Record<string, { label: string; color: string; bg: string }> = {
   express: { label: 'Express', color: '#f4f4f8', bg: 'rgba(244, 244, 248, .1)' },
   fastify: { label: 'Fastify', color: '#8fd3ff', bg: 'rgba(143, 211, 255, .12)' },

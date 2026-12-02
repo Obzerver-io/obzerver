@@ -150,8 +150,9 @@ for (const [label, w] of windows) {
       for (let i = 1; i < got.length; i++) assert.ok(got[i - 1].calls >= got[i].calls, 'busiest first');
     }
 
-    for (const protocol of ['http', 'graphql']) {
-      const rows = db.all<TimedRow>(`SELECT duration, failed, status, ts, queue_wait FROM traces WHERE kind = 'http' AND ${s.sql} AND ${protocol === 'graphql' ? '' : 'NOT '}COALESCE(method, '') IN ('QUERY', 'MUTATION', 'SUBSCRIPTION')`, ...s.args);
+    for (const protocol of ['http', 'graphql', 'grpc']) {
+      const cond = protocol === 'graphql' ? "COALESCE(method, '') IN ('QUERY', 'MUTATION', 'SUBSCRIPTION')" : protocol === 'grpc' ? "method = 'GRPC'" : "COALESCE(method, '') NOT IN ('QUERY', 'MUTATION', 'SUBSCRIPTION', 'GRPC')";
+      const rows = db.all<TimedRow>(`SELECT duration, failed, status, ts, queue_wait FROM traces WHERE kind = 'http' AND ${s.sql} AND ${cond}`, ...s.args);
       same(Q.protocolSeries(db, w, protocol), series(rows, w), `${protocol} chart`);
     }
 
@@ -287,6 +288,36 @@ test('call errors: grouped by message with values taken out, and named by kind',
     'duplicate key value violates unique constraint "invoices_order_id_key"', 'insert or update on table "items" violates foreign key constraint "fk"',
     'connect ECONNREFUSED 10.0.0.1:5432', 'syntax error at or near "FORM"', 'HTTP 503', 'something odd'].map(Q.errorKind),
   ['deadlock', 'lock wait', 'timeout', 'timeout', 'unique', 'foreign key', 'connection', 'syntax', 'server error', 'other']);
+});
+
+test('gRPC: its own tab, code names on the method and host pages, the call on its execution; MongoDB error kinds', () => {
+  const at = now - 25 * 60e3;
+  const call = (code: number, i: number, outCode: number | null) => one({
+    name: 'GRPC inv.Stock/Reserve', method: 'GRPC', route: '/inv.Stock/Reserve', path: '/inv.Stock/Reserve', ts: at + i * 1000, duration: 10,
+    status: [200, 499, 500, 400, 504, 404, 409, 403, 429, 400, 409, 400, 501, 500, 503, 500, 401][code], failed: code === 14, sampled: true,
+    rpc: { system: 'grpc', service: 'inv.Stock', method: 'Reserve', type: 'unary', code, messagesIn: 1, messagesOut: code ? 0 : 1 },
+    spans: [{ id: 'r', parentId: null, name: 'root', kind: 'http', start: 0, duration: 10, self: 1 },
+      ...(outCode == null ? [] : [{ id: 'g', parentId: 'r', name: 'GRPC pricing:50051', kind: 'http', start: 1, duration: 4, self: 4, attrs: { host: 'pricing:50051', url: '/pricing.Price/Quote', method: 'GRPC', status: outCode === 0 ? 200 : 503, rpcCode: outCode }, ...(outCode ? { error: 'gRPC UNAVAILABLE: no healthy upstream' } : {}) }])],
+  });
+  ingest({ sdk: { name: 't', version: '0' }, service: { id: 'gsvc', instance: 'g', environment: 'production' }, traces: [call(0, 0, 0), call(0, 1, 0), call(9, 2, 14), call(14, 3, null)] } as never);
+  const w: Q.Window = { from: now - 3600e3, to: now, service: 'gsvc' };
+  assert.deepEqual((Q.operationsBy(db, w, 'http', 'grpc') as Json[]).map((o) => o.name), ['GRPC inv.Stock/Reserve']);
+  assert.equal((Q.operationsBy(db, w, 'http', 'http') as Json[]).length, 0, 'not on the HTTP tab');
+  assert.equal(Q.protocolOf('GRPC'), 'grpc');
+  const op = Q.operation(db, w, { kind: 'http', name: 'GRPC inv.Stock/Reserve', service: 'gsvc' }) as Json;
+  assert.deepEqual(op.rpcCodes, { OK: 2, FAILED_PRECONDITION: 1, UNAVAILABLE: 1 });
+  assert.equal(op.stats.failed, 1, 'only UNAVAILABLE failed');
+  const ex = Q.execution(db, op.executions.find((e: Json) => e.status === 400).id) as Json;
+  assert.deepEqual(ex.execution.rpc, { system: 'grpc', service: 'inv.Stock', method: 'Reserve', type: 'unary', code: 9, messagesIn: 1, messagesOut: 0 });
+  const host = (Q.outbound(db, w) as Json[]).find((h) => h.host === 'pricing:50051')!;
+  const d = Q.outboundDetail(db, w, host.id) as Json;
+  assert.deepEqual(d.rpcCodes, { OK: 2, UNAVAILABLE: 1 });
+  assert.deepEqual(d.endpoints.map((e: Json) => [e.method, e.path, e.calls, e.failures]), [['GRPC', '/pricing.Price/Quote', 3, 1]]);
+  assert.equal(d.slowest[0].rpcCode != null, true);
+  assert.deepEqual(d.errors.map((e: Json) => [e.kind, e.message]), [['server error', 'gRPC UNAVAILABLE: no healthy upstream']]);
+  assert.equal(Q.errorKind('E11000 duplicate key error collection: shop.users index: email_1 dup key: { email: "a@b.io" }'), 'unique');
+  assert.equal(Q.errorShape('E11000 duplicate key error collection: shop.users index: email_1 dup key: { email: "a@b.io" }'), 'E11000 duplicate key error collection: shop.users index: email_1 dup key: { ? }', 'the index name stays');
+  assert.equal(Q.errorKind('gRPC DEADLINE_EXCEEDED: deadline'), 'timeout');
 });
 
 test('user sessions: split after 30 minutes, numbered from the oldest, latest 4 replayed', () => {

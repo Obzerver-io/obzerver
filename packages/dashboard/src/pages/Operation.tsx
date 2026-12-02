@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, History, Repeat } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, time, enc } from '../lib/format';
-import { Card, Spinner, ErrorBox, DataTable, OpName, PageHeader, Stat, Seg, StatusBadge, Empty, ShareBar, StateTag, Ago } from '../components/ui';
+import { Card, Spinner, ErrorBox, DataTable, OpName, PageHeader, Stat, Seg, StatusBadge, Empty, ShareBar, StateTag, Ago, RpcCode } from '../components/ui';
 import { TimeChart, ChartCard, Histogram, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { KIND_STYLE } from '../components/Waterfall';
 import { HistoryNote } from './Overview';
@@ -37,7 +37,7 @@ export default function Operation() {
   return (
     <div className="flex flex-col gap-4">
       <Link to={link(isJob ? '/jobs' : '/requests')} className="text-mute hover:text-ink text-[12px] inline-flex items-center gap-1 -mb-2"><ChevronLeft size={13} />{isJob ? 'Jobs' : 'Requests'}</Link>
-      <PageHeader title={<OpName name={name} />} sub={<span>{service} · {isJob ? 'background job' : 'HTTP route'}</span>} />
+      <PageHeader title={<OpName name={name} />} sub={<span>{service} · {isJob ? 'background job' : data.rpcCodes ? 'gRPC method' : 'HTTP route'}</span>} />
       <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
         <Stat label={isJob ? 'Runs' : 'Calls'} value={num(s.calls)} sub={`${num(s.rpm)} per min`} spark={pts.map((p: any) => p.count)} />
         <Stat label="Failure rate" value={pct(s.failureRate)} sub={`${num(s.failed)} failed`} color={s.failureRate > 1 ? '#ff8a8a' : undefined} />
@@ -71,8 +71,10 @@ export default function Operation() {
         </Card>
         <div className="flex flex-col gap-3">
           <Card title="Latency distribution"><Histogram data={data.histogram} highlight={(d) => s.p95 != null && d.le >= s.p95} /></Card>
-          <Card title={isJob ? 'Outcomes' : 'Status codes'}>
-            <div className="flex flex-wrap gap-2">{statuses.map(([code, n]) => <span key={code} className="inline-flex items-center gap-1.5"><StatusBadge status={code === 'none' ? null : Number(code)} /><span className="tabular-nums text-ink2">{num(n)}</span></span>)}</div>
+          <Card title={isJob ? 'Outcomes' : data.rpcCodes ? 'gRPC status codes' : 'Status codes'}>
+            {data.rpcCodes
+              ? <div className="flex flex-wrap gap-2">{Object.entries(data.rpcCodes as Record<string, number>).map(([c, n]) => <span key={c} className="inline-flex items-center gap-1.5"><RpcCode name={c} /><span className="tabular-nums text-ink2">{num(n)}</span></span>)}</div>
+              : <div className="flex flex-wrap gap-2">{statuses.map(([code, n]) => <span key={code} className="inline-flex items-center gap-1.5"><StatusBadge status={code === 'none' ? null : Number(code)} /><span className="tabular-nums text-ink2">{num(n)}</span></span>)}</div>}
           </Card>
         </div>
       </div>
@@ -96,7 +98,7 @@ export default function Operation() {
           <DataTable rows={data.executions} onRow={(e: any) => nav(link(`/executions/${e.id}`))} empty={<Empty title="No executions match" />}
             cols={[
               { key: 'ts', label: 'Time', render: (e: any) => <span className="tabular-nums">{time(e.ts, win.rangeMs > 86400e3)}<span className="text-mute ml-2 text-[11px]"><Ago ts={e.ts} /></span></span> },
-              { key: 'st', label: 'Status', render: (e: any) => <StatusBadge status={e.status} /> },
+              { key: 'st', label: 'Status', render: (e: any) => e.rpc_code != null ? <RpcCode code={e.rpc_code} /> : <StatusBadge status={e.status} /> },
               { key: 'd', label: 'Duration', num: true, render: (e: any) => <span style={{ color: s.p95 && e.duration >= s.p95 ? '#ffb38a' : undefined }}>{ms(e.duration)}</span> },
               ...(isJob ? [{ key: 'qw', label: 'Queue wait', num: true, render: (e: any) => ms(e.queue_wait) }, { key: 'at', label: 'Attempt', num: true, render: (e: any) => e.attempt ?? '—' }] : []),
               { key: 'u', label: 'User', render: (e: any) => e.user_id ? <Link className="link" onClick={(ev) => ev.stopPropagation()} to={link(`/users/${enc(e.user_id)}`)}>{e.user_id}</Link> : <span className="text-mute">—</span> },

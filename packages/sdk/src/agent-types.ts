@@ -18,6 +18,8 @@ export interface AgentHooks {
   recordLog(level: string, message: string, logger: string | null, attrs?: Record<string, unknown>): void;
   captureError(err: unknown, extra?: { handled?: boolean; operation?: string; standalone?: boolean }): void;
   currentTraceId(): string | null;
+  startRpc(path: string, traceparent: unknown): Trace | null;
+  finishRpc(trace: Trace, f: { code: number; err?: unknown; type: 'unary' | 'serverStream' | 'clientStream' | 'bidi'; messagesIn?: number; messagesOut?: number; request?: unknown }): void;
   debug(...args: unknown[]): void;
 }
 

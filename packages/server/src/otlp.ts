@@ -312,13 +312,38 @@ function fingerprintOf(cls: string, message: string, frames: StackFrame[]): stri
   return crypto.createHash('sha1').update(basis).digest('hex').slice(0, 16);
 }
 
+/** A gRPC span's service, method and status code (rpc.* attributes; the span name is service/method too). */
+function grpcOf(s: OtelSpan): { service: string; method: string; path: string; code: number } {
+  const a = s.attrs;
+  const [ns, nm] = s.name.includes('/') ? s.name.split('/') : [s.name, ''];
+  const service = str(a['rpc.service']) ?? ns ?? '';
+  const method = str(a['rpc.method']) ?? nm ?? '';
+  const raw = num(first(a, 'rpc.grpc.status_code'));
+  const code = raw != null && raw >= 0 && raw <= 16 ? raw : s.status === 2 ? 2 : 0;
+  return { service, method, path: `/${service}/${method}`, code };
+}
+
+/** The HTTP status a gRPC code corresponds to (gRPC's own gateway mapping). */
+function grpcHttpStatus(code: number): number {
+  return [200, 499, 500, 400, 504, 404, 409, 403, 429, 400, 409, 400, 501, 500, 503, 500, 401][code] ?? 500;
+}
+
 /** What kind of Obzerver span an OpenTelemetry span is, and the attributes the dashboard reads. */
 function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
   const a = s.attrs;
   const system = str(first(a, 'db.system.name', 'db.system'));
   if (system) {
     const statement = str(first(a, 'db.query.text', 'db.statement'));
-    return { kind: 'db', name: statement ? statement.slice(0, 300) : s.name, attrs: { system, statement, table: str(first(a, 'db.collection.name', 'db.sql.table', 'db.mongodb.collection')) } };
+    const table = str(first(a, 'db.collection.name', 'db.sql.table', 'db.mongodb.collection'));
+    // MongoDB: named by command and collection, as the SDK names them (find orders).
+    const op = str(first(a, 'db.operation.name', 'db.operation'));
+    const name = system === 'mongodb' && op ? `${op}${table ? ` ${table}` : ''}` : statement ? statement.slice(0, 300) : s.name;
+    return { kind: 'db', name, attrs: { system, statement: statement ?? (system === 'mongodb' && op ? `${table ?? '?'}.${op}()` : undefined), table } };
+  }
+  if (s.kind === CLIENT && str(a['rpc.system']) === 'grpc') {
+    const g = grpcOf(s);
+    const host = [str(first(a, 'server.address', 'net.peer.name')), num(first(a, 'server.port', 'net.peer.port'))].filter((x) => x != null).join(':') || 'grpc';
+    return { kind: 'http', name: `GRPC ${host}`, attrs: { method: 'GRPC', url: g.path, host, status: grpcHttpStatus(g.code), rpcCode: g.code } };
   }
   const method = str(first(a, 'http.request.method', 'http.method'));
   const url = str(first(a, 'url.full', 'http.url'));
@@ -340,8 +365,10 @@ const us = (ms: number) => Math.round(ms * 1000) / 1000;
 function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used: Set<OtelSpan>, version: string | null): Built {
   const a = entry.attrs;
   const job = entry.kind === CONSUMER;
-  const method = job ? null : str(first(a, 'http.request.method', 'http.method'))?.toUpperCase() ?? null;
-  const route = str(first(a, 'http.route', 'next.route'));
+  // A gRPC server span: named GRPC package.Service/Method, its status the HTTP equivalent of the gRPC code.
+  const rpc = !job && str(a['rpc.system']) === 'grpc' ? grpcOf(entry) : null;
+  const method = job ? null : rpc ? 'GRPC' : str(first(a, 'http.request.method', 'http.method'))?.toUpperCase() ?? null;
+  const route = rpc ? rpc.path : str(first(a, 'http.route', 'next.route'));
   const urlPath = (() => {
     const p = str(first(a, 'url.path', 'http.target'));
     if (p) return p.split('?')[0];
@@ -349,8 +376,8 @@ function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used
     if (u) { try { return new URL(u).pathname; } catch { /* not a URL */ } }
     return null;
   })();
-  const status = job ? null : num(first(a, 'http.response.status_code', 'http.status_code'));
-  const name = !job && method ? `${method} ${route ?? urlPath ?? '/'}` : entry.name;
+  const status = job ? null : rpc ? grpcHttpStatus(rpc.code) : num(first(a, 'http.response.status_code', 'http.status_code'));
+  const name = rpc ? `GRPC ${rpc.path.slice(1)}` : !job && method ? `${method} ${route ?? urlPath ?? '/'}` : entry.name;
 
   // Spans under the entry: the entry is the root (as the Node SDK sends it), its descendants below.
   const spans: WireSpan[] = [];
@@ -421,7 +448,9 @@ function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used
     errorClass: main?.class ?? (failed && entry.statusMessage ? 'Error' : null), fingerprint: main?.fingerprint ?? null, errorMessage: main?.message ?? (failed ? entry.statusMessage || null : null),
     queue: job ? str(first(a, 'messaging.destination.name')) : null, queueWait: null, attempt: null, sampled: true, spans,
     tags: { otel: entry.scope || true },
+    ...(rpc ? { rpc: { system: 'grpc' as const, service: rpc.service, method: rpc.method, type: 'unary' as const, code: rpc.code } } : {}),
   };
+  if (rpc) trace.path = rpc.path;
   return { trace, errors };
 }
 

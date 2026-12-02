@@ -97,6 +97,18 @@ const SQL = {
 } as const;
 type SqlKey = keyof typeof SQL;
 
+/** MongoDB commands as the SDK records them: command and collection, values as ?. */
+const MONGO = {
+  stock: 'stock.find({ sku: ? }).limit(?)',
+  reserve: 'stock.findAndModify({ sku: ?, available: { $gte: ? } }, { $inc: { available: ?, reserved: ? } })',
+  reservation: 'reservations.insert({ orderRef: ?, sku: ?, qty: ?, expiresAt: ?, _id: ? })',
+  changes: 'stock.find({ updatedAt: { $gt: ? } }).sort({ updatedAt: 1 })',
+  reviews: 'reviews.find({ productId: ? }).sort({ createdAt: -1 }).limit(?)',
+  ratings: 'reviews.aggregate([{ $match: { productId: { $in: ? } } }, { $group: { _id: $productId, stars: { $avg: $stars }, count: { $sum: 1 } } }])',
+} as const;
+/** The HTTP status a gRPC code corresponds to. */
+const grpcHttp = (code: number): number => [200, 499, 500, 400, 504, 404, 409, 403, 429, 400, 409, 400, 501, 500, 503, 500, 401][code] ?? 500;
+const INVENTORY = 'inventory:50051';
 const sqlName = (key: SqlKey): string => `${SQL[key].split(' ')[0]} ${(/\b(?:FROM|INTO|UPDATE)\s+(\w+)/i.exec(SQL[key]) || [])[1] ?? ''}`.trim();
 
 function frames(file: string, fn: string, line: number, src: string[]): StackFrame[] {
@@ -191,7 +203,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     const k = `${service}|${version}|${instance}`;
     let b = batches.get(k);
     if (!b) {
-      const frameworks = service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : ['express@5', 'pg', 'ioredis'];
+      const frameworks = service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
       b = { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
       batches.set(k, b);
     }
@@ -231,6 +243,58 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     return total;
   }
 
+  /** The inventory service: gRPC on MongoDB, called by the shop (GetStock, ReserveStock) and watched by the worker (WatchStock). */
+  function inventoryCall(parentSpanId: string | null, ts: number, traceId: string, method: 'GetStock' | 'ReserveStock' | 'WatchStock', userId: string | null): { total: number; code: number } {
+    const name = `GRPC inventory.InventoryService/${method}`;
+    const t = new TraceBuilder(name);
+    const h = t.add(t.root, method === 'GetStock' ? 'getStock' : method === 'ReserveStock' ? 'reserveStock' : 'watchStock', 'handler', 0, undefined, { advance: false });
+    t.cursor = h.start + 0.1;
+    let code = 0;
+    let out = 1;
+    if (method === 'GetStock') {
+      const found = !chance(0.03);
+      t.add(h, 'find stock', 'db', logn(1.2, 0.35), { system: 'mongodb', statement: MONGO.stock, rows: found ? 1 : 0 });
+      if (!found) { code = 5; out = 0; }
+    } else if (method === 'ReserveStock') {
+      if (chance(0.008)) {
+        t.add(h, 'findAndModify stock', 'db', logn(30000 / 10, 0.1), { system: 'mongodb', statement: MONGO.reserve }, { error: 'connection <monitor> to 10.0.4.12:27017 timed out' });
+        code = 14; out = 0;
+      } else {
+        const inStock = !chance(0.04);
+        t.add(h, 'findAndModify stock', 'db', logn(2.4, 0.35), { system: 'mongodb', statement: MONGO.reserve, rows: inStock ? 1 : 0 });
+        if (!inStock) { code = 9; out = 0; } else if (chance(0.01)) {
+          t.add(h, 'insert reservations', 'db', logn(1.8, 0.3), { system: 'mongodb', statement: MONGO.reservation }, { error: `E11000 duplicate key error collection: inventory.reservations index: orderRef_1 dup key: { orderRef: "ord_${hex(4)}" }` });
+          code = 6; out = 0;
+        } else t.add(h, 'insert reservations', 'db', logn(1.8, 0.3), { system: 'mongodb', statement: MONGO.reservation, rows: 1 });
+      }
+    } else {
+      // A long-lived stream: the stock changes are polled and pushed until the client goes away.
+      out = 20 + Math.floor(rnd() * 100);
+      t.add(h, 'find stock', 'db', logn(1.1, 0.3) * out, { system: 'mongodb', statement: MONGO.changes, collapsed: out }, { count: out });
+      t.cursor += 30000 + rnd() * 30000;
+      code = chance(0.9) ? 0 : 1;
+    }
+    t.close(h, 0.2);
+    const total = t.finish(t.cursor + 0.2);
+    const status = grpcHttp(code);
+    const route = `/inventory.InventoryService/${method}`;
+    const tr = baseTrace(t, { traceId, kind: 'http', name, ts: Math.round(ts), duration: total, parentSpanId, method: 'GRPC', route, path: route, status, userId, failed: status >= 500 });
+    tr.rpc = { system: 'grpc', service: 'inventory.InventoryService', method, type: method === 'WatchStock' ? 'serverStream' : 'unary', code, messagesIn: 1, messagesOut: out };
+    if (status >= 500) tr.errorMessage = `gRPC UNAVAILABLE: connection to inventory-db timed out`;
+    batchFor('inventory-svc', '0.9.2', 'inventory-6b1f:1').traces.push(tr);
+    return { total, code };
+  }
+  /** The shop's outbound gRPC call: a span to the inventory service, its trace under it. */
+  const grpcOut = (t: TraceBuilder, parent: WireSpan, ts: number, traceId: string, method: 'GetStock' | 'ReserveStock', userId: string | null): number => {
+    const sp = t.add(parent, `GRPC ${INVENTORY}`, 'http', 0, { host: INVENTORY, url: `/inventory.InventoryService/${method}`, method: 'GRPC' }, { advance: false });
+    const r = inventoryCall(sp.id, ts + sp.start + 0.4, traceId, method, userId);
+    sp.duration = +(r.total + 0.8).toFixed(3);
+    sp.attrs = { ...sp.attrs, status: grpcHttp(r.code), rpcCode: r.code };
+    if (grpcHttp(r.code) >= 500) sp.error = `gRPC UNAVAILABLE: connection to inventory-db timed out`;
+    t.cursor = sp.start + sp.duration;
+    return r.code;
+  };
+
   const ROUTES: Array<[number, string]> = [
     [0.26, 'GET /products'], [0.16, 'GET /products/:id'], [0.14, 'GET /orders'], [0.08, 'GET /orders/:id'], [0.1, 'GET /cart'],
     [0.06, 'POST /cart/items'], [0.07, 'POST /checkout'], [0.05, 'GET /search'], [0.04, 'GET /users/me'], [0.02, 'POST /auth/login'], [0.02, 'GET /health'],
@@ -267,8 +331,8 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     const busy = traffic(ts) > 0.85;
 
     switch (op) {
-      case 'GET /products': { const s = svc('CatalogService.list'); t.add(s, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET' }); if (chance(0.3)) q(s, 'products', 6); t.close(s); break; }
-      case 'GET /products/:id': { const s = svc('CatalogService.findById'); q(s, 'product', 1.5); if (chance(0.03)) { status = 404; err = ERR.notFound; handled = true; } t.close(s); break; }
+      case 'GET /products': { const s = svc('CatalogService.list'); t.add(s, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET' }); if (chance(0.3)) q(s, 'products', 6); t.add(s, 'aggregate reviews', 'db', logn(4.5, 0.4), { system: 'mongodb', statement: MONGO.ratings, rows: 8 + Math.floor(rnd() * 16) }); t.close(s); break; }
+      case 'GET /products/:id': { const s = svc('CatalogService.findById'); q(s, 'product', 1.5); if (chance(0.03)) { status = 404; err = ERR.notFound; handled = true; t.close(s); break; } t.add(s, 'find reviews', 'db', logn(2.2, 0.4), { system: 'mongodb', statement: MONGO.reviews, rows: Math.floor(rnd() * 11) }); grpcOut(t, s, ts, traceId, 'GetStock', userId); t.close(s); break; }
       case 'GET /orders': {
         const s = svc('OrdersService.list');
         q(s, 'orders', 4);
@@ -299,6 +363,10 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         t.close(c, 0.1);
         if (version === '1.5.0' && chance(0.2)) { c.error = ERR.coupon.message; status = 500; err = ERR.coupon; t.close(s); break; }
         if (busy && chance(0.04)) { status = 503; err = ERR.timeout; t.add(s, 'Pool.connect', 'function', logn(2000, 0.1), undefined, { error: ERR.timeout.message }); t.close(s); break; }
+        // Reserve the stock first (gRPC to the inventory service): out of stock is a rejection, the service down a failure.
+        const reserved = grpcOut(t, s, ts, traceId, 'ReserveStock', userId);
+        if (reserved === 9 || reserved === 6) { status = 409; t.close(s); break; }
+        if (reserved === 14) { status = 503; t.close(s); break; }
         const pay = t.add(s, 'PaymentsService.charge', 'function', 0, undefined, { advance: false });
         t.cursor = pay.start + 0.2;
         // Create the payment intent, then confirm it: the confirm URL carries its id, so the endpoint reads /v1/payment_intents/:id/confirm.
@@ -469,6 +537,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
   for (let m = start; m < now; m += 60000) {
     const n = Math.max(0, Math.round(rpm * traffic(m) * (0.8 + rnd() * 0.4)));
     for (let i = 0; i < n; i++) shopRequest(m + rnd() * 60000);
+    if (chance(0.12)) inventoryCall(null, m + rnd() * 60000, hex(16), 'WatchStock', null);
     for (let i = 0; i < Math.round(n * 0.3); i++) graphqlRequest(m + rnd() * 60000);
     for (let i = 0; i < Math.round(n * 0.15); i++) billingCall(null, m + rnd() * 60000, hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false);
     for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');

@@ -47,10 +47,10 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         node = excluded.node, frameworks = CASE WHEN excluded.frameworks = '[]' THEN services.frameworks ELSE excluded.frameworks END,
         instances = excluded.instances`),
     trace: db.prepare(`INSERT INTO traces(trace_id, span_id, parent_span_id, service, version, instance, kind, name, method, route, path,
-      status, duration, ts, user_id, failed, error_class, fingerprint, error_message, queue, queue_wait, attempt, sampled, data, env, tenant_id)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      status, duration, ts, user_id, failed, error_class, fingerprint, error_message, queue, queue_wait, attempt, sampled, data, env, tenant_id, rpc_code)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     span: db.prepare(`INSERT INTO spans(trace_row, trace_id, span_id, parent_id, service, name, kind, ts, start, duration, self, count, error,
-      system, host, statement, operation, version, env, status, rows, error_text) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      system, host, statement, operation, version, env, status, rows, error_text, rpc_code) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     error: db.prepare(`INSERT INTO errors(ts, service, version, instance, trace_id, fingerprint, class, message, stack, frames, handled,
       http_status, operation, kind, user_id, code, env, tenant_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     groupInsert: db.prepare(`INSERT INTO error_groups(fingerprint, class, message, service, operation, first_seen, last_seen, count, first_version, handled)
@@ -127,12 +127,13 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         if (ts > v.last) v.last = ts;
         if (t.kind !== 'job') { v.http++; if (ts < v.httpFirst) v.httpFirst = ts; if (ts > v.httpLast) v.httpLast = ts; }
         if (t.spans) v.sampled++;
-        const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spansSkipped: t.spansSkipped ? true : undefined, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql) };
+        const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spansSkipped: t.spansSkipped ? true : undefined, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql), rpc: rpcInfo(t.rpc) };
         const { lastId: row } = st.trace.run(
           str(t.traceId, 64), str(t.spanId, 32), str(t.parentSpanId, 32), service, version, instance,
           t.kind === 'job' ? 'job' : 'http', str(t.name, 300) || 'unknown', str(t.method, 12), str(t.route, 300), str(t.path, 500),
           num(t.status), num(t.duration), ts, str(t.userId, 200), t.failed ? 1 : 0, str(t.errorClass, 200), str(t.fingerprint, 32),
           str(t.errorMessage, 300), str(t.queue, 100), num(t.queueWait), num(t.attempt), t.spans ? 1 : 0, JSON.stringify(data), env, str(t.tenantId, 200),
+          rpcCode(t.rpc && typeof t.rpc === 'object' ? (t.rpc as { code?: unknown }).code : null),
         );
         counts.traces++;
         for (const s of list(t.spans)) {
@@ -147,7 +148,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
           st.span.run(row, t.traceId, str(s.id, 32), str(s.parentId, 32), service, spanName, spanKind,
             ts, num(s.start), num(s.duration) || 0, self, calls, s.error ? 1 : 0,
             str(a.system, 30), host, statement, str(t.name, 300), version, env, spanKind === 'http' ? httpStatus(a.status) : null,
-            spanKind === 'db' ? rowCount(a.rows) : null, s.error ? str(s.error, 300) : null);
+            spanKind === 'db' ? rowCount(a.rows) : null, s.error ? str(s.error, 300) : null, spanKind === 'http' ? rpcCode(a.rpcCode) : null);
           const op = str(t.name, 300);
           if (op) {
             const m = Math.floor(ts / MINUTE) * MINUTE;
@@ -241,6 +242,23 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
 }
 
 /** A GraphQL request's operation, as the SDK reports it (only the fields the dashboard shows). */
+/** A gRPC status code, 0 to 16. */
+function rpcCode(v: unknown): number | null {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 16 ? v : null;
+}
+
+/** What a gRPC call was: service, method, call style, status code, messages each way. */
+function rpcInfo(r: unknown): Record<string, unknown> | undefined {
+  if (!r || typeof r !== 'object') return undefined;
+  const o = r as Record<string, unknown>;
+  const count = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined);
+  return {
+    system: 'grpc', service: str(o.service, 200) || '', method: str(o.method, 200) || '',
+    type: ['unary', 'serverStream', 'clientStream', 'bidi'].includes(String(o.type)) ? String(o.type) : 'unary',
+    code: rpcCode(o.code) ?? 2, messagesIn: count(o.messagesIn), messagesOut: count(o.messagesOut),
+  };
+}
+
 function graphqlInfo(g: unknown): Record<string, unknown> | undefined {
   if (!g || typeof g !== 'object') return undefined;
   const o = g as Record<string, unknown>;

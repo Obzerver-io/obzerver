@@ -3,11 +3,11 @@ import { ChevronLeft, Globe } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc } from '../lib/format';
-import { Card, Spinner, ErrorBox, DataTable, PageHeader, Stat, Empty, ShareBar, StatusBadge, StateTag } from '../components/ui';
+import { Card, Spinner, ErrorBox, DataTable, PageHeader, Stat, Empty, ShareBar, StatusBadge, StateTag, RpcCode } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { CallersCard, SlowestCard, ErrorsCard, NPlusOneCallout, batchingHint } from '../components/calls';
 
-const METHOD_COLOR: Record<string, string> = { GET: '#60a5fa', POST: '#4ade80', PUT: '#fbbf24', PATCH: '#fbbf24', DELETE: '#f87171' };
+const METHOD_COLOR: Record<string, string> = { GET: '#60a5fa', POST: '#4ade80', PUT: '#fbbf24', PATCH: '#fbbf24', DELETE: '#f87171', GRPC: '#2dd4bf' };
 
 /**
  * One outbound host as called from one application: calls, failures and rejections, latency over time, its endpoints
@@ -44,14 +44,14 @@ export default function OutboundDetail() {
   return (
     <div className="flex flex-col gap-4">
       {back}
-      <PageHeader icon={<Globe size={18} className="text-brand" />} title={<span className="mono">{data.host}</span>} sub={<span>called from {data.service} · outbound HTTP</span>} />
+      <PageHeader icon={<Globe size={18} className="text-brand" />} title={<span className="mono">{data.host}</span>} sub={<span>called from {data.service} · {data.rpcCodes ? 'outbound gRPC' : 'outbound HTTP'}</span>} />
 
       <NPlusOneCallout callers={data.callers} what="host is called" hint={batchingHint('http', '')} />
 
       <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
         <Stat label="Calls" value={num(s.calls)} sub={`${num(s.rpm)} per min`} spark={pts.map((p: any) => p.count)} />
         <Stat label="Failures" value={num(s.failures)} sub={`${pct(s.failureRate)} · 5xx and no answer`} color={s.failures > 0 ? '#ff8a8a' : undefined} />
-        <Stat label="Rejected (4xx)" value={num(st.s4xx)} sub={st.rateLimited ? `${num(st.rateLimited)} rate-limited (429)` : `${pct(s.calls ? (st.s4xx / s.calls) * 100 : 0)} of calls`} color={st.s4xx > 0 ? STATUS.serious : undefined} />
+        <Stat label={data.rpcCodes ? 'Rejected' : 'Rejected (4xx)'} value={num(st.s4xx)} sub={st.rateLimited ? `${num(st.rateLimited)} rate-limited (429)` : `${pct(s.calls ? (st.s4xx / s.calls) * 100 : 0)} of calls`} color={st.s4xx > 0 ? STATUS.serious : undefined} />
         <Stat label="Average" value={ms(s.avg)} sub={`${ms(s.total)} in total`} />
         <Stat label="p95" value={ms(s.p95)} sub={`p99 ${ms(s.p99)} · max ${ms(s.max)}`} />
         <Stat label="Per execution" value={num(s.perExecution)} sub={`max ${num(s.maxPerExecution)} in one`} />
@@ -71,7 +71,7 @@ export default function OutboundDetail() {
               ) },
               { key: 'calls', label: 'Calls', num: true, sort: (e: any) => e.calls, render: (e: any) => num(e.calls) },
               { key: 'f', label: 'Failures', num: true, sort: (e: any) => e.failures, render: (e: any) => e.failures ? <span style={{ color: '#ff8a8a' }}>{num(e.failures)}</span> : <span className="text-mute">0</span> },
-              { key: '4', label: '4xx', num: true, sort: (e: any) => e.s4xx, render: (e: any) => e.s4xx ? <span style={{ color: STATUS.serious }}>{num(e.s4xx)}</span> : <span className="text-mute">0</span> },
+              { key: '4', label: data.rpcCodes ? 'Rejected' : '4xx', num: true, sort: (e: any) => e.s4xx, render: (e: any) => e.s4xx ? <span style={{ color: STATUS.serious }}>{num(e.s4xx)}</span> : <span className="text-mute">0</span> },
               { key: 'avg', label: 'Avg', num: true, sort: (e: any) => e.avg, render: (e: any) => ms(e.avg) },
               { key: 'p95', label: 'p95', num: true, sort: (e: any) => e.p95, render: (e: any) => ms(e.p95) },
               { key: 'total', label: 'Total time', num: true, sort: (e: any) => e.total, render: (e: any) => (
@@ -79,8 +79,13 @@ export default function OutboundDetail() {
               ) },
             ]} />
         </Card>
-        <Card title="Status codes">
-          {codes.length === 0 && !st.network && !st.unknown ? <div className="text-mute text-[12.5px]">No status codes recorded.</div> : (
+        <Card title={data.rpcCodes ? 'gRPC status codes' : 'Status codes'}>
+          {data.rpcCodes ? (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap gap-x-3 gap-y-2">{Object.entries(data.rpcCodes as Record<string, number>).map(([c, n]) => <span key={c} className="inline-flex items-center gap-1.5"><RpcCode name={c} /><span className="tabular-nums text-ink2">{num(n)}</span></span>)}</div>
+              <div className="text-mute text-[11.5px] leading-relaxed">NOT_FOUND, INVALID_ARGUMENT, ALREADY_EXISTS and the like count as rejected; UNAVAILABLE, INTERNAL, DEADLINE_EXCEEDED and the like as failures.</div>
+            </div>
+          ) : codes.length === 0 && !st.network && !st.unknown ? <div className="text-mute text-[12.5px]">No status codes recorded.</div> : (
             <div className="flex flex-col gap-2.5">
               <div className="flex flex-wrap gap-x-3 gap-y-2">
                 {codes.map(([code, n]) => <span key={code} className="inline-flex items-center gap-1.5"><StatusBadge status={Number(code)} /><span className="tabular-nums text-ink2">{num(n)}</span></span>)}

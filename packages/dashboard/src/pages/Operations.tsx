@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Activity, Workflow, Search, X, Globe, Braces } from 'lucide-react';
+import { Activity, Workflow, Search, X, Globe, Braces, Network } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct } from '../lib/format';
@@ -19,14 +19,18 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
   const { data: all, error } = useApi<any[]>(`/api/operations${win.q({ kind })}`, [win.tick, kind]);
   const ov = useApi<any>(`/api/overview${win.q()}`, [win.tick]);
   const isJob = kind === 'job';
-  // Requests come in two tabs: HTTP routes, and GraphQL operations (stored as QUERY/MUTATION/SUBSCRIPTION requests).
-  const isGql = (o: any) => GRAPHQL_METHODS.includes(o.method || o.name.split(' ')[0]);
-  const gqlCount = (all || []).filter(isGql).length;
-  const tab: 'http' | 'graphql' | null = isJob ? null : sp.get('tab') === 'graphql' ? 'graphql' : 'http';
+  // Requests come in three tabs: HTTP routes, GraphQL operations (stored as QUERY/MUTATION/SUBSCRIPTION requests)
+  // and gRPC methods (stored as GRPC requests).
+  const protocolOf = (o: any): 'http' | 'graphql' | 'grpc' => { const m = o.method || o.name.split(' ')[0]; return GRAPHQL_METHODS.includes(m) ? 'graphql' : m === 'GRPC' ? 'grpc' : 'http'; };
+  const count = (p: string) => (all || []).filter((o) => protocolOf(o) === p).length;
+  const gqlCount = count('graphql');
+  const grpcCount = count('grpc');
+  const tab: 'http' | 'graphql' | 'grpc' | null = isJob ? null : sp.get('tab') === 'graphql' ? 'graphql' : sp.get('tab') === 'grpc' ? 'grpc' : 'http';
   const graphql = tab === 'graphql';
-  const data = all && tab ? all.filter((o) => isGql(o) === graphql) : all;
-  // With GraphQL present, each tab charts only its own requests (the Overview's charts cover both).
-  const split = !isJob && gqlCount > 0;
+  const grpc = tab === 'grpc';
+  const data = all && tab ? all.filter((o) => protocolOf(o) === tab) : all;
+  // With GraphQL or gRPC present, each tab charts only its own requests (the Overview's charts cover all of them).
+  const split = !isJob && gqlCount + grpcCount > 0;
   const own = useApi<any>(split ? `/api/operations/series${win.q({ protocol: tab! })}` : null, [win.tick, tab, split]);
   // Filters live in the URL, so a filtered list can be shared and survives a reload.
   const methods = (sp.get('method') || '').split(',').filter(Boolean);
@@ -57,7 +61,9 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
   const pageServices = new Set((data || []).map((o) => o.service));
   const markers = (win.meta?.versions || []).filter((v) => (win.service ? v.service === win.service : pageServices.has(v.service)) && v.first > win.from && v.first < win.to)
     .map((v) => ({ t: v.first, label: win.service ? v.version : `${v.service}@${v.version}` }));
-  const thr: any[] = graphql
+  const thr: any[] = grpc
+    ? [{ key: 's2xx', label: 'OK', color: SERIES[0], type: 'bar' as const, stack: 's' }, { key: 's4xx', label: 'Rejected (NOT_FOUND, INVALID_ARGUMENT…)', color: STATUS.warn, type: 'bar' as const, stack: 's' }, { key: 's5xx', label: 'Failed (UNAVAILABLE, INTERNAL…)', color: STATUS.crit, type: 'bar' as const, stack: 's' }]
+    : graphql
     ? [{ key: 'ok', label: 'Succeeded', color: SERIES[0], type: 'bar' as const, stack: 'g' }, { key: 'failed', label: 'Failed (resolver errors)', color: STATUS.crit, type: 'bar' as const, stack: 'g' }]
     : isJob
     ? [{ key: 'count', label: 'Runs', color: SERIES[2], type: 'bar' as const, stack: 'a' }, { key: 'failed', label: 'Failed', color: STATUS.crit, type: 'bar' as const, stack: 'a' }]
@@ -72,11 +78,12 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
       <PageHeader icon={isJob ? <Workflow size={18} className="text-brand" /> : <Activity size={18} className="text-brand" />} title={isJob ? 'Jobs' : 'Requests'}
         sub={isJob ? 'Queue consumers (BullMQ) and cron runs, with queue wait, attempts and failures.'
           : graphql ? 'Every GraphQL operation, by its name (anonymous ones by their root fields). A resolver that throws fails the request even when HTTP says 200.'
+          : grpc ? 'Every gRPC method the app serves, by service and method, all four call styles. NOT_FOUND, INVALID_ARGUMENT and the like are rejections; UNAVAILABLE, INTERNAL and the like are failures.'
           : 'Every HTTP route, by its route template. Click a route to see its executions.'} />
       {tab && (
         // Closer to the title than the page's usual gap, with a little space kept.
         <div className="flex gap-2 -mt-3" role="tablist" aria-label="Request type">
-          {([['http', 'HTTP', Globe, all ? all.length - gqlCount : null], ['graphql', 'GraphQL', Braces, all ? gqlCount : null]] as const).map(([k, label, Icon, n]) => (
+          {([['http', 'HTTP', Globe, all ? all.length - gqlCount - grpcCount : null], ['graphql', 'GraphQL', Braces, all ? gqlCount : null], ['grpc', 'gRPC', Network, all ? grpcCount : null]] as const).map(([k, label, Icon, n]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setParams({ tab: k === 'http' ? null : k, method: null })}
               className={`group flex items-center gap-2 h-9 px-3 rounded-lg border text-[13px] font-semibold transition-colors ${tab === k ? 'border-brand/60 bg-[rgba(255,61,127,.08)] text-ink cursor-default' : 'border-line text-ink2 cursor-pointer hover:bg-[#1b1b25] hover:border-line2 hover:text-ink'}`}>
               <Icon size={14} className={tab === k ? 'text-brand' : 'text-mute'} />{label}
@@ -86,18 +93,18 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
         </div>
       )}
       {(data?.[0] as any)?.fromHistory && <HistoryNote note="This window reaches past the raw data, so routes come from hourly summaries (latency within ~5%). Executions and traces are only kept for the raw-data period." />}
-      {series.length > 0 && !(graphql && !gqlCount) && (
+      {series.length > 0 && !(graphql && !gqlCount) && !(grpc && !grpcCount) && (
         <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">
           <ChartCard title={isJob ? 'Runs' : 'Throughput'} series={thr}><TimeChart data={series} series={thr} height={150} fmt={(v) => num(v)} markers={markers} /></ChartCard>
           <ChartCard title={isJob ? 'Duration & queue wait' : 'Latency'} series={lat}><TimeChart data={series} series={lat} height={150} fmt={(v) => ms(v)} markers={markers} /></ChartCard>
         </div>
       )}
-      <Card pad={false} title={`${rows.length}${filtering && data ? ` of ${data.length}` : ''} ${isJob ? 'job' : graphql ? 'operation' : 'route'}${(filtering ? data?.length : rows.length) === 1 ? '' : 's'}`} right={
-        <RouteSearch q={q} setQ={setQ} ops={data || []} label={isJob ? 'jobs' : graphql ? 'operations' : 'routes'} onPick={(o) => nav(link(opLink(kind, o.service, o.name)))} />
+      <Card pad={false} title={`${rows.length}${filtering && data ? ` of ${data.length}` : ''} ${isJob ? 'job' : graphql ? 'operation' : grpc ? 'method' : 'route'}${(filtering ? data?.length : rows.length) === 1 ? '' : 's'}`} right={
+        <RouteSearch q={q} setQ={setQ} ops={data || []} label={isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : 'routes'} onPick={(o) => nav(link(opLink(kind, o.service, o.name)))} />
       }>
         {/* Two parts on one row: the method filter at the start, the number filters at the end. */}
         <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 pt-3 pb-1 text-[12px]">
-          {!isJob && allMethods.length > 0 && (
+          {!isJob && !grpc && allMethods.length > 0 && (
             <div className="flex items-center gap-2">
               <span className="text-mute">{graphql ? 'Type' : 'Method'}</span>
               <div className="seg">
@@ -117,14 +124,16 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
              <DataTable key={initialSort} rows={rows} paged resetKey={`${tab}|${q}|${sp.get('method')}|${sp.get('avgMin')}|${sp.get('avgMax')}|${sp.get('callsMin')}|${sp.get('callsMax')}|${win.service}|${win.env}`} initialSort={initialSort} initialDir={initialSort === 'name' || initialSort === 'service' ? 'asc' : 'desc'} onRow={(o) => nav(link(opLink(kind, o.service, o.name)))} rowKey={(o) => o.service + o.name}
-              noun={isJob ? 'jobs' : graphql ? 'operations' : 'routes'}
+              noun={isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : 'routes'}
               empty={data.length > 0
-                ? <Empty title={`No ${isJob ? 'jobs' : graphql ? 'operations' : 'routes'} match the filters`}>Change or clear the filters above to see more.</Empty>
+                ? <Empty title={`No ${isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : 'routes'} match the filters`}>Change or clear the filters above to see more.</Empty>
+                : grpc
+                ? <Empty title="No gRPC calls in this window">Nothing to set up: every method served with @grpc/grpc-js is recorded, and so are OpenTelemetry gRPC server spans.</Empty>
                 : graphql
                 ? <Empty title="No GraphQL operations in this window">Nothing to set up: the SDK names each request after its operation with Apollo Server, Mercurius, graphql-yoga or graphql-http (graphql-js 16 or 17).</Empty>
                 : <Empty title={isJob ? 'No jobs in this window' : 'No requests in this window'}>{isJob ? 'Wrap processors with obzerver.bullmq(), obzerver.job() or obzerver.cron().' : 'Send some traffic to an instrumented app.'}</Empty>}
               cols={[
-                { key: 'name', label: isJob ? 'Job' : graphql ? 'Operation' : 'Route', sort: (o) => o.name, render: (o) => <div className="min-w-0"><OpName name={o.name} /></div> },
+                { key: 'name', label: isJob ? 'Job' : graphql ? 'Operation' : grpc ? 'Method' : 'Route', sort: (o) => o.name, render: (o) => <div className="min-w-0"><OpName name={o.name} /></div> },
                 { key: 'service', label: 'Application', sort: (o) => o.service, render: (o) => <span className="text-ink2">{o.service}</span> },
                 ...(isJob ? [{ key: 'queue', label: 'Queue', sort: (o: any) => o.queue || '', render: (o: any) => <span className="pill">{o.queue || 'default'}</span> }] : []),
                 { key: 'spark', label: 'Volume', render: (o) => <Spark data={o.spark} color={SERIES[0]} w={64} h={18} /> },

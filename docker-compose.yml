@@ -3,7 +3,7 @@
 #   curl -O https://raw.githubusercontent.com/kfiross/obzerver/main/docker-compose.yml
 #   OBZERVER_PASSWORD=change-me docker compose up -d   → dashboard + collector on http://localhost:4319
 #
-# Pin a version with OBZERVER_VERSION (default: the newest 0.19.x). To build from a checkout instead:
+# Pin a version with OBZERVER_VERSION (default: the newest 0.20.x). To build from a checkout instead:
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 #
 # Point your apps' SDK at http://<this-host>:4319 (or http://obzerver:4319 from
@@ -14,7 +14,7 @@
 
 services:
   obzerver:
-    image: ${OBZERVER_IMAGE:-ghcr.io/kfiross/obzerver}:${OBZERVER_VERSION:-0.19}
+    image: ${OBZERVER_IMAGE:-ghcr.io/kfiross/obzerver}:${OBZERVER_VERSION:-0.20}
     restart: unless-stopped
     ports:
       - "${OBZERVER_PORT:-4319}:4319"

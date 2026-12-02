@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.19.4",
+  "version": "0.20.0",
   "description": "Zero-config observability SDK for Express and Fastify",
   "repository": {
     "type": "git",
@@ -40,7 +40,7 @@
   ],
   "scripts": {
     "build": "tsc -p .",
-    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts test/cli.test.mts test/loggers.test.mts",
+    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts test/cli.test.mts test/loggers.test.mts test/grpc.test.mts test/mongo.test.mts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
@@ -58,11 +58,14 @@
   },
   "devDependencies": {
     "@apollo/server": "^5.5.2",
+    "@grpc/grpc-js": "^1.14.7",
     "bullmq": "^5.81.5",
     "cron": "^4.4.0",
     "graphql": "^16.15.0",
     "graphql-http": "^1.23.1",
     "mercurius": "^16.12.2",
+    "mongodb": "^6.22.0",
+    "mongoose": "^8.24.12",
     "node-cron": "^4.6.0",
     "winston": "^3.19.0"
   },

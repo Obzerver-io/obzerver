@@ -29,6 +29,17 @@ export interface WireSpan {
 export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'http' | 'graphql' | 'resolver';
 
 /** A GraphQL request: the operation it ran and what came back. */
+/** A gRPC call: its service and method, call style, status code and messages each way. */
+export interface RpcInfo {
+  system: 'grpc';
+  service: string;
+  method: string;
+  type: 'unary' | 'serverStream' | 'clientStream' | 'bidi';
+  code: number;
+  messagesIn?: number;
+  messagesOut?: number;
+}
+
 export interface GraphqlInfo {
   type: 'query' | 'mutation' | 'subscription';
   /** The operation's name; null for an anonymous operation (it is then named by its root fields). */
@@ -95,6 +106,8 @@ export interface WireTrace {
   spans?: WireSpan[];
   /** Set for GraphQL requests: method is then QUERY, MUTATION or SUBSCRIPTION and route the operation. */
   graphql?: GraphqlInfo;
+  /** Set when the request was a gRPC call: its method is GRPC and its status the HTTP equivalent of `rpc.code`. */
+  rpc?: RpcInfo;
 }
 
 export interface WireError {

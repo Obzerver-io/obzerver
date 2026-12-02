@@ -2,6 +2,26 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.20.0
+
+More protocols and databases: gRPC as a third kind of request, and MongoDB as a first-class database. Both with no setup.
+
+### Added
+- **gRPC, served:** every method an app serves with `@grpc/grpc-js` is traced, in all four call styles (unary, server streaming, client streaming, bidirectional). It shows on Requests in a new **gRPC** tab beside HTTP and GraphQL, named `GRPC package.Service/Method`, with its own charts (OK, rejected, failed).
+  - The **status code** is the one the call ended with: the callback's error, an error emitted on the stream, or CANCELLED when the client goes away. Codes are shown by name. `NOT_FOUND`, `INVALID_ARGUMENT`, `ALREADY_EXISTS`, `FAILED_PRECONDITION` and the like count as rejections; `UNAVAILABLE`, `INTERNAL`, `UNKNOWN`, `DEADLINE_EXCEEDED`, `DATA_LOSS` and `UNIMPLEMENTED` as failures. Each call keeps the HTTP equivalent gRPC's gateway uses, so alerts, SLOs and failure rates work unchanged.
+  - **Messages** received and sent are counted per call; the request message's shape is kept like a body's (and the message itself with `http.capture.body: 'always'`).
+  - A method's page shows its gRPC status codes by name; a call's page shows its service, call style, messages and code.
+- **gRPC, called:** every outbound call (all four styles) is a span to the target (`GRPC inventory:50051`), ended by the call's final status, and shows on Outbound HTTP like any host: endpoints by method path, gRPC codes by name, callers, slowest calls, grouped errors. A traceparent goes in the call's metadata, so a call between two apps is one trace. The SDK adds its interceptor in front of the client's own, which keep working.
+- **MongoDB:** the official driver (6) and Mongoose (on its own copy of the driver) are recorded with no setup, from CommonJS and ESM. Each command is a query named like `find orders`, its statement the command's shape with values as `?`: `orders.find({ status: ?, total: { $gt: ? } }).sort({ createdAt: -1 }).limit(?)`, `orders.aggregate([{ $match: … }, { $group: { _id: $customerId, … } }])`. Sort orders and `$field` references are kept; the driver's handshake and session housekeeping are left out.
+  - Everything the query pages have: callers, slowest calls, documents returned per call, failures grouped by kind (E11000 duplicate key as unique, timeouts, connection), and N+1 callouts that suggest `$in` or `$lookup`.
+  - Statements are laid out to read: chained calls on their own lines, a pipeline one stage per line, operators and field references coloured.
+- **OpenTelemetry:** gRPC server spans (`rpc.system=grpc`) land on the gRPC tab with their status code; gRPC client spans are outbound calls; MongoDB spans are named by command and collection.
+- `instrument: { grpc: false }` / `{ mongodb: false }` turn either off.
+
+### Changed
+- The HTTP tab and its charts leave out gRPC calls, as they leave out GraphQL operations; the Overview still counts every request.
+- The demo has an inventory service: gRPC on MongoDB, called by the shop's product pages (GetStock) and checkout (ReserveStock, with out-of-stock rejections, duplicate reservations and the occasional database timeout), and watched by a server stream. The shop keeps its reviews in MongoDB.
+
 ## v0.19.4
 
 Finishing the query pages: what failed and why, how much each query returns, loops called out in words, and how database-bound each route is.

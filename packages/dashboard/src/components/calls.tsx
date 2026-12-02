@@ -2,7 +2,7 @@ import { useNavigate } from 'react-router-dom';
 import { Globe, Workflow, Repeat } from 'lucide-react';
 import { useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc } from '../lib/format';
-import { Card, DataTable, OpName, Empty, ShareBar, StatusBadge, StateTag, Ago } from './ui';
+import { Card, DataTable, OpName, Empty, ShareBar, StatusBadge, StateTag, Ago, RpcCode } from './ui';
 import { SERIES, STATUS } from './charts';
 
 export function CallerName({ kind, name }: { kind: string; name: string }) {
@@ -60,7 +60,7 @@ export function SlowestCard({ rows, endpoint }: { rows: any[]; endpoint?: boolea
             <span className="inline-flex items-center gap-2"><span className="inline-block min-w-[58px] tabular-nums">{ms(r.duration)}</span><ShareBar value={r.duration} max={max} color={SERIES[1]} w={70} /></span>
           ) },
           ...(endpoint ? [{ key: 'e', label: 'Endpoint', render: (r: any) => <span className="mono text-[11.5px] text-ink2">{r.detail}</span> },
-            { key: 's', label: 'Status', render: (r: any) => r.status != null ? <StatusBadge status={r.status} /> : r.failed ? <StateTag kind="crit">no answer</StateTag> : <span className="text-mute">—</span> }] : []),
+            { key: 's', label: 'Status', render: (r: any) => r.rpcCode != null ? <RpcCode code={r.rpcCode} /> : r.status != null ? <StatusBadge status={r.status} /> : r.failed ? <StateTag kind="crit">no answer</StateTag> : <span className="text-mute">—</span> }] : []),
           ...(rows.some((r) => r.rows != null) ? [{ key: 'rows', label: 'Rows', num: true, render: (r: any) => r.rows != null ? num(r.rows) : <span className="text-mute">—</span> }] : []),
           { key: 'c', label: 'In request or job', render: (r: any) => <CallerName kind={r.kind} name={r.caller} /> },
           { key: 'x', label: 'Whole execution', num: true, render: (r: any) => <span className="text-ink2">{ms(r.executionDuration)}</span> },
@@ -98,6 +98,7 @@ export function ErrorsCard({ errors }: { errors: any[] }) {
 export function batchingHint(system: string | null | undefined, statement: string): string {
   const sys = String(system || '').toLowerCase();
   if (sys === 'redis') return 'Fetch the keys together with MGET, or send the commands in one pipeline.';
+  if (sys === 'mongodb') { const f = /\.find\(\{ (\w+): \?/.exec(statement)?.[1]; return `Load them in one query with ${f ? `{ ${f}: { $in: [ … ] } }` : '$in'}, or a $lookup, instead of one query per item.`; }
   if (sys === 'http') return 'Use the API\'s batch or list endpoint, or cache the answers for the request.';
   if (/WHERE[\s\S]*?\b([\w.]+)\s*=\s*\?/i.test(statement)) {
     const col = /WHERE[\s\S]*?\b([\w.]+)\s*=\s*\?/i.exec(statement)![1];
