@@ -28,3 +28,30 @@ jobs:
       - run: npm test
         env:
           REDIS_URL: redis://127.0.0.1:6379
+
+  # The image is otherwise only built when a release is tagged; build it on every push so a broken Dockerfile
+  # (such as a dependency that needs a compiler Alpine doesn't have) is caught before the release.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: obzerver:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test
+        run: |
+          docker run -d --name obz -p 4319:4319 -e OBZERVER_DEFAULT_KEY=obz_ci obzerver:ci
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' obz)" = healthy ] && break
+            sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' obz | grep -q healthy || { docker logs obz; exit 1; }
+          curl -fsS localhost:4319/healthz
+          curl -fsS localhost:4319/ | grep -q '<title>Obzerver'
+          docker rm -f obz >/dev/null
