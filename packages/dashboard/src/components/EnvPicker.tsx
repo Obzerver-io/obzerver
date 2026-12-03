@@ -1,4 +1,5 @@
 import { useWin } from '../lib/ctx';
+import { Select } from './form';
 
 /** A colour per kind of environment, so production is never mistaken for staging. */
 export function envColor(env: string): string {
@@ -17,11 +18,11 @@ export function EnvPicker({ className = '', tall, short }: { className?: string;
   return (
     <div className={`relative shrink-0 ${className}`}>
       <span className="absolute left-2.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full pointer-events-none" style={{ background: win.env ? envColor(win.env) : 'transparent', border: win.env ? 'none' : '1.5px solid #5c5c70' }} />
-      <select className={`select !pl-6 ${tall ? 'h-8' : ''}`} value={win.env} onChange={(e) => win.setEnv(e.target.value)} aria-label="Environment" title="Environment">
+      <Select className={`select !pl-6 ${tall ? 'h-8' : ''}`} value={win.env} onChange={(e) => win.setEnv(e.target.value)} aria-label="Environment" title="Environment">
         <option value="">{short ? 'All envs' : 'All environments'}</option>
         {envs.map((e) => <option key={e.id} value={e.id}>{e.id}</option>)}
         {win.env && !envs.some((e) => e.id === win.env) && <option value={win.env}>{win.env}</option>}
-      </select>
+      </Select>
     </div>
   );
 }

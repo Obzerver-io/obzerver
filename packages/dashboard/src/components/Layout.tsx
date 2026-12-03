@@ -11,6 +11,7 @@ import { AppFrameworks, webFrameworkText } from './Frameworks';
 import { UsageBanner, pctText } from './Plan';
 import type { PlanFeature } from '../lib/ctx';
 import { useEffect, useId, useState } from 'react';
+import { Input, Select } from './form';
 
 const NAV = [
   { items: [{ to: '/', label: 'Overview', Icon: LayoutDashboard, end: true }] },
@@ -199,17 +200,17 @@ function SimpleLayout() {
           <div className="flex-1" />
           <EnvPicker tall />
           {(apps.length > 1 || win.service) && (
-            <select className="select h-8" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="App">
+            <Select className="select h-8" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="App">
               <option value="">All apps</option>
               {apps.map((s) => <option key={s.id} value={s.id}>{s.id}{webFrameworkText(s.frameworks) ? ` · ${webFrameworkText(s.frameworks)}` : ''}</option>)}
-            </select>
+            </Select>
           )}
           {win.service && <AppFrameworks app={win.service} web />}
           {askOpen ? (
-            <select className="select h-8" value={SIMPLE_RANGES.some((r) => r.id === win.range) ? win.range : ''} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
+            <Select className="select h-8" value={SIMPLE_RANGES.some((r) => r.id === win.range) ? win.range : ''} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
               {!SIMPLE_RANGES.some((r) => r.id === win.range) && <option value="">{win.range === 'custom' ? 'Custom' : win.range}</option>}
               {SIMPLE_RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
-            </select>
+            </Select>
           ) : (
             <div className="seg seg-lg">
               {SIMPLE_RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
@@ -254,7 +255,7 @@ function AdvancedLayout() {
             <Wordmark size={18} />
             {/* One line: a pre-release's longer version takes the place of the frameworks. */}
             <div className="text-[10.5px] leading-[14px] text-mute whitespace-nowrap">
-              {win.meta?.version?.includes('-') ? `v${win.meta.version}` : `Express · Fastify${win.meta?.version ? ` · v${win.meta.version}` : ''}`}
+              {win.meta?.version?.includes('-') ? `v${win.meta.version}` : 'Express · Fastify'}{win.meta?.version && !win.meta.version.includes('-') ? <span data-version> · v{win.meta.version}</span> : null}
             </div>
           </div>
         </div>
@@ -296,8 +297,8 @@ function AdvancedLayout() {
             <ModeToggle />
             <form className="relative flex-1 min-w-[200px] max-w-[560px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
               <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
-              <input id="global-search" className="input pl-8 pr-7 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
-              <span className="kbd absolute right-2 top-1/2 -translate-y-1/2">/</span>
+              <Input id="global-search" className="input pl-8 pr-7 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
+              {!traceQ && <span className="kbd absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">/</span>}
             </form>
             <div className="flex-1" />
             {/* With the panel open the bar is narrower: the button keeps only its icon (the panel says what it is). */}
@@ -313,18 +314,18 @@ function AdvancedLayout() {
           <div className="h-[42px] flex items-center gap-2.5 px-5 border-t border-[#1b1b24] bg-[#0c0c11]">
             <span className="text-[11px] uppercase tracking-wider text-mute font-semibold mr-1">Showing</span>
             <EnvPicker />
-            <select className="select" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
+            <Select className="select" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
               <option value="">All applications</option>
               {apps.map((s) => <option key={s.id} value={s.id}>{s.id}{webFrameworkText(s.frameworks) ? ` · ${webFrameworkText(s.frameworks)}` : ''}</option>)}
-            </select>
+            </Select>
             {win.service && <AppFrameworks app={win.service} />}
             <div className="flex-1" />
             {askOpen ? (
               // Narrow bar while the assistant is open: the same ranges as a compact list.
-              <select className="select w-[74px]" value={win.range === 'custom' ? '' : win.range} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
+              <Select className="select w-[74px]" value={win.range === 'custom' ? '' : win.range} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
                 {win.range === 'custom' && <option value="">custom</option>}
                 {RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
-              </select>
+              </Select>
             ) : (
               <div className="seg">
                 {RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}

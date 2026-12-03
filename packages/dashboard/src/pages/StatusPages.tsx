@@ -5,6 +5,8 @@ import { api, useApi } from '../lib/api';
 import { useWin } from '../lib/ctx';
 import { time, ms, pct } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, Empty, StateTag, Modal, Field, CopyButton, Seg, Ago } from '../components/ui';
+import { Input, Select, Textarea } from '../components/form';
+import { confirm } from '../components/feedback';
 
 type CStatus = 'operational' | 'degraded' | 'partial_outage' | 'major_outage' | 'no_data';
 type IStatus = 'investigating' | 'identified' | 'monitoring' | 'resolved';
@@ -81,7 +83,7 @@ function PageAdmin({ id, onEdit, onDeleted, onChanged }: { id: number; onEdit: (
           <a className="btn h-7" href={`${import.meta.env.BASE_URL}status/${p.slug}`} target="_blank" rel="noreferrer"><ExternalLink size={13} />Open public page</a>
           <CopyButton text={url} label="Copy link" className="btn h-7" />
           <button className="btn h-7" onClick={() => onEdit(p)}><Pencil size={13} />Edit</button>
-          <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (window.confirm(`Delete status page "${p.title}" and its incidents?`)) { await api(`/api/status-pages/${p.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button>
+          <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (await confirm(`Delete status page "${p.title}" and its incidents?`)) { await api(`/api/status-pages/${p.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button>
         </div>}>
         <div className="flex flex-wrap gap-x-5 gap-y-1 text-[12.5px] text-ink2">
           <span>{p.published ? 'Public at ' : 'Unpublished · '}<span className="mono">{url}</span></span>
@@ -136,7 +138,7 @@ function IncidentRow({ inc, name, onChanged }: { inc: Incident; name: (id: strin
         </div>
         <div className="flex items-center gap-2 shrink-0 text-mute text-[11.5px]">
           {time(inc.created, true)}{inc.resolvedAt && ` → ${time(inc.resolvedAt, true)}`}
-          <button className="btn btn-ghost h-6 px-1.5" title="Delete" onClick={async () => { if (window.confirm('Delete this incident? It disappears from the public page.')) { await api(`/api/incidents/${inc.id}`, { method: 'DELETE' }); onChanged(); } }}><X size={12} /></button>
+          <button className="btn btn-ghost h-6 px-1.5" title="Delete" onClick={async () => { if (await confirm('Delete this incident? It disappears from the public page.')) { await api(`/api/incidents/${inc.id}`, { method: 'DELETE' }); onChanged(); } }}><X size={12} /></button>
         </div>
       </div>
       <div className="text-mute text-[11.5px]">Affects: {inc.components.map(name).join(', ') || '—'}</div>
@@ -147,8 +149,8 @@ function IncidentRow({ inc, name, onChanged }: { inc: Incident; name: (id: strin
       </div>
       {open && (
         <div className="flex gap-2 items-center">
-          <select className="select" value={status} onChange={(e) => setStatus(e.target.value as IStatus)}>{I_STATUS.map((s) => <option key={s} value={s}>{cap(s)}</option>)}</select>
-          <input className="input flex-1" placeholder={status === 'resolved' ? 'What fixed it (optional)' : 'Post an update for customers'} value={msg} onChange={(e) => setMsg(e.target.value)} />
+          <Select className="select" value={status} onChange={(e) => setStatus(e.target.value as IStatus)}>{I_STATUS.map((s) => <option key={s} value={s}>{cap(s)}</option>)}</Select>
+          <Input className="input flex-1" placeholder={status === 'resolved' ? 'What fixed it (optional)' : 'Post an update for customers'} value={msg} onChange={(e) => setMsg(e.target.value)} />
           <button className="btn" disabled={!msg && status === inc.status} onClick={post}>{status === 'resolved' ? 'Resolve' : 'Post update'}</button>
         </div>
       )}
@@ -163,19 +165,19 @@ function IncidentEditor({ page, inc, onClose, onSaved }: { page: Page; inc: Part
   return (
     <Modal open onClose={onClose} title="Post incident">
       <div className="flex flex-col gap-3">
-        <Field label="Title"><input className="input" autoFocus placeholder="Checkout errors for some customers" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
+        <Field label="Title"><Input className="input" autoFocus placeholder="Checkout errors for some customers" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Impact" hint="minor = degraded, major = partial outage, critical = major outage">
             <Seg value={f.impact} onChange={(v) => setF({ ...f, impact: v as Impact })} options={[{ id: 'minor', label: 'Minor' }, { id: 'major', label: 'Major' }, { id: 'critical', label: 'Critical' }]} />
           </Field>
-          <Field label="Status"><select className="select" value={f.status} onChange={(e) => setF({ ...f, status: e.target.value as IStatus })}>{I_STATUS.filter((s) => s !== 'resolved').map((s) => <option key={s} value={s}>{cap(s)}</option>)}</select></Field>
+          <Field label="Status"><Select className="select" value={f.status} onChange={(e) => setF({ ...f, status: e.target.value as IStatus })}>{I_STATUS.filter((s) => s !== 'resolved').map((s) => <option key={s} value={s}>{cap(s)}</option>)}</Select></Field>
         </div>
         <Field label="Affected components">
           <div className="flex flex-wrap gap-2">{page.components.map((c) => (
             <label key={c.id} className={`pill cursor-pointer !py-1 ${f.components.includes(c.id) ? '!border-[#ff3d7f] !text-white' : ''}`}><input type="checkbox" className="hidden" checked={f.components.includes(c.id)} onChange={() => toggle(c.id)} />{c.name}</label>
           ))}</div>
         </Field>
-        <Field label="First update (shown publicly)"><textarea className="input" rows={3} placeholder="We are investigating elevated error rates on checkout." value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></Field>
+        <Field label="First update (shown publicly)"><Textarea className="input" rows={3} placeholder="We are investigating elevated error rates on checkout." value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></Field>
         {err && <div className="text-[#ff8a8a]">{err}</div>}
         <div className="flex justify-end gap-2"><button className="btn" onClick={onClose}>Cancel</button>
           <button className="btn btn-primary" disabled={!f.title || !f.components.length} onClick={async () => {
@@ -201,9 +203,9 @@ function PageEditor({ page, onClose, onSaved }: { page: Partial<Page>; onClose: 
   return (
     <Modal open onClose={onClose} title={p.id ? 'Edit status page' : 'New status page'} wide>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Title"><input className="input" autoFocus placeholder="Acme Status" value={p.title || ''} onChange={(e) => setP({ ...p, title: e.target.value })} /></Field>
-        <Field label="URL slug" hint={`public at /status/${p.slug || (p.title || '').toLowerCase().replace(/[^\w]+/g, '-') || '…'}`}><input className="input mono" placeholder="from the title" value={p.slug || ''} onChange={(e) => setP({ ...p, slug: e.target.value })} /></Field>
-        <div className="col-span-2"><Field label="Description (optional)"><input className="input" placeholder="Live status of Acme's APIs and checkout" value={p.description || ''} onChange={(e) => setP({ ...p, description: e.target.value || null })} /></Field></div>
+        <Field label="Title"><Input className="input" autoFocus placeholder="Acme Status" value={p.title || ''} onChange={(e) => setP({ ...p, title: e.target.value })} /></Field>
+        <Field label="URL slug" hint={`public at /status/${p.slug || (p.title || '').toLowerCase().replace(/[^\w]+/g, '-') || '…'}`}><Input className="input mono" placeholder="from the title" value={p.slug || ''} onChange={(e) => setP({ ...p, slug: e.target.value })} /></Field>
+        <div className="col-span-2"><Field label="Description (optional)"><Input className="input" placeholder="Live status of Acme's APIs and checkout" value={p.description || ''} onChange={(e) => setP({ ...p, description: e.target.value || null })} /></Field></div>
         <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={p.published !== false} onChange={(e) => setP({ ...p, published: e.target.checked })} />Published (anyone with the link can view it)</label>
         <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={p.autoIncidents !== false} onChange={(e) => setP({ ...p, autoIncidents: e.target.checked })} />Open and resolve incidents automatically on outages</label>
       </div>
@@ -214,12 +216,12 @@ function PageEditor({ page, onClose, onSaved }: { page: Partial<Page>; onClose: 
         {comps.length === 0 && <div className="text-mute text-[12.5px] py-2">No components yet.</div>}
         {comps.map((c, i) => (
           <div key={i} className="grid grid-cols-[1.2fr_1fr_1.2fr_110px_auto] gap-2 items-center">
-            <input className="input" placeholder="Name, e.g. Checkout" value={c.name} onChange={(e) => setComp(i, { name: e.target.value })} />
-            <select className="select" value={c.service} onChange={(e) => setComp(i, { service: e.target.value })}>
+            <Input className="input" placeholder="Name, e.g. Checkout" value={c.name} onChange={(e) => setComp(i, { name: e.target.value })} />
+            <Select className="select" value={c.service} onChange={(e) => setComp(i, { service: e.target.value })}>
               <option value="">Application…</option>{win.meta?.services.map((s) => <option key={s.id}>{s.id}</option>)}
-            </select>
-            <input className="input mono" placeholder="Route (optional)" value={c.operation || ''} onChange={(e) => setComp(i, { operation: e.target.value || null })} />
-            <input className="input" type="number" placeholder="p95 ms" title="Degraded when p95 is above this (optional)" value={c.latencyMs ?? ''} onChange={(e) => setComp(i, { latencyMs: e.target.value === '' ? null : Number(e.target.value) })} />
+            </Select>
+            <Input className="input mono" placeholder="Route (optional)" value={c.operation || ''} onChange={(e) => setComp(i, { operation: e.target.value || null })} />
+            <Input className="input" type="number" placeholder="p95 ms" title="Degraded when p95 is above this (optional)" value={c.latencyMs ?? ''} onChange={(e) => setComp(i, { latencyMs: e.target.value === '' ? null : Number(e.target.value) })} />
             <button className="btn btn-ghost h-7 px-2" onClick={() => setP({ ...p, components: comps.filter((_, k) => k !== i) })}><Trash2 size={13} /></button>
           </div>
         ))}

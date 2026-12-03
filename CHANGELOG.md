@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.20.2
+
+### Changed
+- **New form controls (shadcn/ui):** every dropdown is a shadcn Select (keyboard and type-ahead, grouped options, a check on the chosen one) instead of the browser's own, and dates are picked from a calendar: the custom time window (date and time; future days can't be picked) and an issue's due date.
+- **Toasts and dialogs instead of browser popups:** messages show as toasts at the bottom center (shadcn's Sonner): a test notification's result, an issue whose ticket couldn't be made. Every "are you sure?" is a dialog in the dashboard's style, with the action named on its button (Delete, Revoke, Rotate, Disconnect…) and in red when it destroys something. Deleting a project asks for its slug to be typed in the dialog.
+- **Clear button on every field:** text, number, password and search fields and text areas show an × once they hold something. In searches applied with Enter (Logs, Traces, simple Logs), clearing also drops the applied search.
+
+### Fixed
+- Runtime page: with several instances, the legend no longer runs over the card title; it wraps under it.
+- Demo data: a checkout that fails because the inventory service is down now carries its error (`14 UNAVAILABLE`), like every other failed request.
+
 ## v0.20.1
 
 .NET and other OpenTelemetry apps get the rest of the picture: logs, metrics, the Runtime page, and SQL Server queries grouped like Node's.

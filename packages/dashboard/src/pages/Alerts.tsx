@@ -5,6 +5,8 @@ import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { time, num } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Modal, Field, Ago } from '../components/ui';
+import { Input, Select } from '../components/form';
+import { confirm, toast } from '../components/feedback';
 
 type Channel = { type: string; url?: string; to?: string };
 type Rule = { id?: number; name: string; type: string; params: any; channels: Channel[]; enabled: boolean; create_issue: boolean; state?: string; last_value?: number; last_eval?: number; last_change?: number; builtin?: number };
@@ -64,7 +66,7 @@ export default function Alerts() {
               <div className="flex justify-end gap-1">
                 <button className="btn btn-ghost h-7 px-2" title="Send test notification" onClick={async () => { const res = await api<any>(`/api/alerts/${r.id}/test`, { method: 'POST' }); alertResult(res.deliveries); }}><Send size={13} /></button>
                 {r.type !== 'slo_burn' && (
-                  <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (confirmDelete(r.name)) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); reload(); } }}><Trash2 size={13} /></button>
+                  <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (await confirmDelete(r.name)) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); reload(); } }}><Trash2 size={13} /></button>
                 )}
               </div>
             ) },
@@ -110,7 +112,7 @@ export function EmailChips({ value, onChange, placeholder }: { value: string; on
           </span>
         );
       })}
-      <input className="flex-1 min-w-[140px] bg-transparent outline-none text-[13px] py-0.5" value={text} placeholder={list.length ? '' : placeholder}
+      <Input className="flex-1 min-w-[140px] bg-transparent outline-none text-[13px] py-0.5" value={text} placeholder={list.length ? '' : placeholder}
         onChange={(e) => { const v = e.target.value; if (/[,;\s]$/.test(v)) commit(v); else setText(v); }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') { e.preventDefault(); commit(text); }
@@ -137,9 +139,11 @@ export function EmailField({ value, onChange }: { value: string; onChange: (v: s
 
 function alertResult(d: any[]) {
   const msg = d.length ? d.map((x) => `${x.type}: ${x.ok ? 'delivered' : `failed ${x.error || x.status || ''}`}`).join('\n') : 'No external channels configured (in-app only).';
-  window.alert(msg);
+  if (!d.length) return toast.info(msg);
+  const failed = d.filter((x) => !x.ok).length;
+  (failed ? toast.error : toast.success)(failed ? 'Test notification failed' : 'Test notification sent', { description: <span className="whitespace-pre-line">{msg}</span> });
 }
-function confirmDelete(name: string) { return window.confirm(`Delete rule "${name}"?`); }
+function confirmDelete(name: string) { return confirm(`Delete rule "${name}"?`); }
 
 type Step = 'definition' | 'condition' | 'notify' | 'silence';
 
@@ -211,19 +215,19 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
     <Modal open onClose={onClose} title={r.id ? 'Edit alert rule' : 'New alert rule'} wide>
       <div className="flex flex-col">
         <StepItem n={1} title="Definition" summary={defSummary} open={step === 'definition'} onOpen={() => setStep('definition')}>
-          <Field label="Name"><input className="input" value={r.name} placeholder={t.label} onChange={(e) => setR({ ...r, name: e.target.value })} /></Field>
+          <Field label="Name"><Input className="input" value={r.name} placeholder={t.label} onChange={(e) => setR({ ...r, name: e.target.value })} /></Field>
           <Field label="What to watch">
-            <select className="select" value={r.type} onChange={(e) => setR({ ...r, type: e.target.value, params: { windowMin: 10 } })}>
+            <Select className="select" value={r.type} onChange={(e) => setR({ ...r, type: e.target.value, params: { windowMin: 10 } })}>
               {Object.entries(families).map(([fam, list]) => <optgroup key={fam} label={fam}>{list.map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</optgroup>)}
-            </select>
+            </Select>
           </Field>
           {SCOPED.has(r.type) && (<>
             <Field label="Application" hint="Leave on All to watch every application">
-              <select className="select" value={r.params.service || ''} onChange={(e) => setP('service', e.target.value || undefined)}>
+              <Select className="select" value={r.params.service || ''} onChange={(e) => setP('service', e.target.value || undefined)}>
                 <option value="">All applications</option>{win.meta?.services.map((s) => <option key={s.id}>{s.id}</option>)}
-              </select>
+              </Select>
             </Field>
-            <Field label="Route or job" hint='Optional, e.g. "POST /checkout"'><input className="input" value={r.params.route || ''} placeholder="All routes" onChange={(e) => setP('route', e.target.value || undefined)} /></Field>
+            <Field label="Route or job" hint='Optional, e.g. "POST /checkout"'><Input className="input" value={r.params.route || ''} placeholder="All routes" onChange={(e) => setP('route', e.target.value || undefined)} /></Field>
           </>)}
         </StepItem>
         <StepItem n={2} title="Condition" summary={condSummary} open={step === 'condition'} onOpen={() => setStep('condition')}>
@@ -231,30 +235,30 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
           {params.map((p) => (
             <Field key={p.key} label={p.label} hint={p.hint}>
               {p.type === 'select' ? (
-                <select className="select" value={r.params[p.key] ?? p.options![0]} onChange={(e) => setP(p.key, e.target.value)}>{p.options!.map((o) => <option key={o}>{o}</option>)}</select>
+                <Select className="select" value={r.params[p.key] ?? p.options![0]} onChange={(e) => setP(p.key, e.target.value)}>{p.options!.map((o) => <option key={o}>{o}</option>)}</Select>
               ) : p.type === 'levels' ? (
                 <div className="flex gap-3 h-[34px] items-center">{['error', 'warn', 'info', 'debug'].map((lv) => (
                   <label key={lv} className="flex items-center gap-1.5 text-[12.5px]"><input type="checkbox" checked={(r.params.levels || []).includes(lv)} onChange={(e) => setP('levels', e.target.checked ? [...(r.params.levels || []), lv] : (r.params.levels || []).filter((x: string) => x !== lv))} />{lv}</label>
                 ))}</div>
               ) : (
-                <input className="input" type={p.type === 'number' ? 'number' : 'text'} value={r.params[p.key] ?? ''} onChange={(e) => setP(p.key, p.type === 'number' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)} />
+                <Input className="input" type={p.type === 'number' ? 'number' : 'text'} value={r.params[p.key] ?? ''} onChange={(e) => setP(p.key, p.type === 'number' ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)} />
               )}
             </Field>
           ))}
         </StepItem>
         <StepItem n={3} title="Notify" summary={notifySummary} open={step === 'notify'} onOpen={() => setStep('notify')}>
           <div className="col-span-2 text-[12px] text-mute -mb-1">Always shown in-app. Add any of these:</div>
-          <Field label="Slack incoming webhook URL"><input className="input" placeholder="https://hooks.slack.com/services/…" value={slack} onChange={(e) => setChannel('slack', e.target.value)} /></Field>
-          <Field label="Webhook URL" hint="POSTs JSON { rule, state, value, message, link }"><input className="input" placeholder="https://…" value={webhook} onChange={(e) => setChannel('webhook', e.target.value)} /></Field>
+          <Field label="Slack incoming webhook URL"><Input className="input" placeholder="https://hooks.slack.com/services/…" value={slack} onChange={(e) => setChannel('slack', e.target.value)} /></Field>
+          <Field label="Webhook URL" hint="POSTs JSON { rule, state, value, message, link }"><Input className="input" placeholder="https://…" value={webhook} onChange={(e) => setChannel('webhook', e.target.value)} /></Field>
           <div className="col-span-2"><EmailField value={emailTo} onChange={(v) => setEmail(v)} /></div>
           <label className="col-span-2 flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={r.create_issue} onChange={(e) => setR({ ...r, create_issue: e.target.checked })} />Open an issue when it fires</label>
         </StepItem>
         <StepItem n={4} title="Silence window" summary={silenceSummary} open={step === 'silence'} last onOpen={() => setStep('silence')}>
           <div className="col-span-2 flex items-center gap-2 text-[12.5px] flex-wrap">
             <span className="text-ink2">Don't notify daily from</span>
-            <input className="input w-20" type="number" min={0} max={23} placeholder="22" value={mute.from ?? ''} onChange={(e) => setP('mute', { ...mute, from: e.target.value === '' ? undefined : Number(e.target.value) })} />
+            <Input className="input w-20" type="number" min={0} max={23} placeholder="22" value={mute.from ?? ''} onChange={(e) => setP('mute', { ...mute, from: e.target.value === '' ? undefined : Number(e.target.value) })} />
             <span className="text-ink2">to</span>
-            <input className="input w-20" type="number" min={0} max={24} placeholder="7" value={mute.to ?? ''} onChange={(e) => setP('mute', { ...mute, to: e.target.value === '' ? undefined : Number(e.target.value) })} />
+            <Input className="input w-20" type="number" min={0} max={24} placeholder="7" value={mute.to ?? ''} onChange={(e) => setP('mute', { ...mute, to: e.target.value === '' ? undefined : Number(e.target.value) })} />
             <span className="text-mute">o'clock, UTC</span>
           </div>
           <div className="col-span-2 text-mute text-[11.5px]">The rule still evaluates and shows in-app; only the notifications wait. Leave empty to always notify.</div>

@@ -3,6 +3,8 @@ import { PlugZap, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { Field, StateTag, CopyButton } from '../components/ui';
 import { PROVIDER_LABEL, type Provider, type TrackerSettings } from '../lib/trackers';
+import { Input, Select } from '../components/form';
+import { confirm } from '../components/feedback';
 
 type Msg = { ok: boolean; text: string } | null;
 
@@ -72,13 +74,13 @@ export function GithubForm({ settings, onSaved }: { settings: TrackerSettings; o
   }
   return (
     <ProviderHead p="github" status={g ? <span className="text-ink2 text-[12.5px]">Creating tickets in <span className="mono text-ink">{g.repo}</span></span> : null}
-      action={g && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!window.confirm('Disconnect GitHub? Linked tickets stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { github: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
+      action={g && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!await confirm('Disconnect GitHub? Linked tickets stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { github: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
       <div className="grid grid-cols-1 @lg:grid-cols-[1fr_220px_180px] gap-3">
         <Field label="Token" hint={<>Fine-grained token with <b>Issues: read and write</b> on the repository, or a classic token with <span className="mono">repo</span>.</>}>
-          <input className="input mono" type="password" autoComplete="off" placeholder="github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} />
+          <Input className="input mono" type="password" autoComplete="off" placeholder="github_pat_…" value={token} onChange={(e) => setToken(e.target.value)} />
         </Field>
-        <Field label="Repository"><input className="input mono" placeholder="owner/name" value={repo} onChange={(e) => setRepo(e.target.value)} /></Field>
-        <Field label="Labels" hint="optional, comma-separated"><input className="input" placeholder="bug, obzerver" value={labels} onChange={(e) => setLabels(e.target.value)} /></Field>
+        <Field label="Repository"><Input className="input mono" placeholder="owner/name" value={repo} onChange={(e) => setRepo(e.target.value)} /></Field>
+        <Field label="Labels" hint="optional, comma-separated"><Input className="input" placeholder="bug, obzerver" value={labels} onChange={(e) => setLabels(e.target.value)} /></Field>
       </div>
       <div className="flex items-center gap-2">
         <button className="btn" disabled={busy || !token || !repo} onClick={() => run(async () => (await api<{ detail: string }>('/api/settings/trackers/github/test', { method: 'POST', json: body })).detail)}><PlugZap size={13} />Test</button>
@@ -103,10 +105,10 @@ export function LinearForm({ settings, onSaved }: { settings: TrackerSettings; o
   const team = teams.find((t) => t.id === teamId);
   return (
     <ProviderHead p="linear" status={l ? <span className="text-ink2 text-[12.5px]">Creating tickets in team <span className="text-ink">{l.teamName || l.teamId}</span></span> : null}
-      action={l && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!window.confirm('Disconnect Linear? Linked tickets stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { linear: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
+      action={l && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!await confirm('Disconnect Linear? Linked tickets stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { linear: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
       <div className="grid grid-cols-1 @lg:grid-cols-[1fr_auto_260px] gap-3 items-end">
         <Field label="API key" hint="Linear → Settings → Security & access → Personal API keys">
-          <input className="input mono" type="password" autoComplete="off" placeholder="lin_api_…" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+          <Input className="input mono" type="password" autoComplete="off" placeholder="lin_api_…" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
         </Field>
         <button className="btn mb-[18px]" disabled={busy || !apiKey} onClick={() => run(async () => {
           const r = await api<{ detail: string; teams: Array<{ id: string; key: string; name: string }> }>('/api/settings/trackers/linear/test', { method: 'POST', json: { linear: { apiKey } } });
@@ -114,10 +116,10 @@ export function LinearForm({ settings, onSaved }: { settings: TrackerSettings; o
           return `${r.detail}. Pick the team for new tickets.`;
         })}><PlugZap size={13} />Connect</button>
         <Field label="Team" hint="new tickets are created here">
-          <select className="select" value={teamId} disabled={!teams.length} onChange={(e) => setTeamId(e.target.value)}>
+          <Select className="select" value={teamId} disabled={!teams.length} onChange={(e) => setTeamId(e.target.value)}>
             {!teams.length && <option value="">Connect first</option>}
             {teams.map((t) => <option key={t.id} value={t.id}>{t.name}{t.key ? ` (${t.key})` : ''}</option>)}
-          </select>
+          </Select>
         </Field>
       </div>
       <div className="flex items-center gap-2">
@@ -151,13 +153,13 @@ export function ClickupForm({ settings, onSaved }: { settings: TrackerSettings; 
   const body = { clickup: { token, listId: list, listName } };
   return (
     <ProviderHead p="clickup" status={c ? <span className="text-ink2 text-[12.5px]">Creating tasks in list <span className="text-ink">{c.listName || c.listId}</span></span> : null}
-      action={c && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!window.confirm('Disconnect ClickUp? Linked tasks stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { clickup: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
+      action={c && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!await confirm('Disconnect ClickUp? Linked tasks stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { clickup: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
       <div className="grid grid-cols-1 @lg:grid-cols-[1fr_1fr] gap-3">
         <Field label="API token" hint="ClickUp → avatar → Settings → Apps → API Token (starts with pk_)">
-          <input className="input mono" type="password" autoComplete="off" placeholder="pk_…" value={token} onChange={(e) => setToken(e.target.value)} />
+          <Input className="input mono" type="password" autoComplete="off" placeholder="pk_…" value={token} onChange={(e) => setToken(e.target.value)} />
         </Field>
         <Field label="List" hint="paste the list's URL (…/v/li/901234567) or its id; new tasks go here">
-          <input className="input mono" placeholder="https://app.clickup.com/…/v/li/…" value={list} onChange={(e) => { setList(e.target.value); setListName(''); }} />
+          <Input className="input mono" placeholder="https://app.clickup.com/…/v/li/…" value={list} onChange={(e) => { setList(e.target.value); setListName(''); }} />
         </Field>
       </div>
       <div className="flex items-center gap-2">
@@ -197,13 +199,13 @@ export function TrelloForm({ settings, onSaved }: { settings: TrackerSettings; o
   const name = (arr: Array<{ id: string; name: string }>, id: string) => arr.find((x) => x.id === id)?.name;
   return (
     <ProviderHead p="trello" status={t ? <span className="text-ink2 text-[12.5px]">Creating cards in <span className="text-ink">{t.boardName || 'board'} → {t.listName || 'list'}</span>, done list <span className="text-ink">{t.doneListName || '—'}</span></span> : null}
-      action={t && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!window.confirm('Disconnect Trello? Linked cards stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { trello: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
+      action={t && <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!await confirm('Disconnect Trello? Linked cards stay linked but stop syncing.')) return 'Kept.'; await api('/api/settings/trackers', { method: 'PUT', json: { trello: null } }); onSaved(); return 'Disconnected.'; })}><Trash2 size={13} />Disconnect</button>}>
       <div className="grid grid-cols-1 @lg:grid-cols-[1fr_1fr_auto] gap-3 items-end">
         <Field label="API key" hint={<>From a Power-Up at <span className="mono">trello.com/power-ups/admin</span> → API key</>}>
-          <input className="input mono" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+          <Input className="input mono" type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
         </Field>
         <Field label="Token" hint="generated from the same page (Token link next to the key)">
-          <input className="input mono" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+          <Input className="input mono" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
         </Field>
         <button className="btn mb-[18px]" disabled={busy || !apiKey || !token} onClick={() => run(async () => {
           const r = await api<{ detail: string; boards: Array<{ id: string; name: string }> }>('/api/settings/trackers/trello/test', { method: 'POST', json: { trello: { apiKey, token } } });
@@ -212,22 +214,22 @@ export function TrelloForm({ settings, onSaved }: { settings: TrackerSettings; o
       </div>
       <div className="grid grid-cols-1 @lg:grid-cols-3 gap-3">
         <Field label="Board">
-          <select className="select" value={boardId} disabled={!boards.length} onChange={(e) => { setBoardId(e.target.value); if (e.target.value) loadLists(e.target.value); }}>
+          <Select className="select" value={boardId} disabled={!boards.length} onChange={(e) => { setBoardId(e.target.value); if (e.target.value) loadLists(e.target.value); }}>
             <option value="">{boards.length ? 'Pick a board' : 'Connect first'}</option>
             {boards.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-          </select>
+          </Select>
         </Field>
         <Field label="New cards go to">
-          <select className="select" value={listId} disabled={!lists.length} onChange={(e) => setListId(e.target.value)}>
+          <Select className="select" value={listId} disabled={!lists.length} onChange={(e) => setListId(e.target.value)}>
             {!lists.length && <option value="">Pick a board first</option>}
             {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-          </select>
+          </Select>
         </Field>
         <Field label="Done list" hint="moving a card here starts verification">
-          <select className="select" value={doneListId} disabled={!lists.length} onChange={(e) => setDoneListId(e.target.value)}>
+          <Select className="select" value={doneListId} disabled={!lists.length} onChange={(e) => setDoneListId(e.target.value)}>
             {!lists.length && <option value="">Pick a board first</option>}
             {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
-          </select>
+          </Select>
         </Field>
       </div>
       <div className="flex items-center gap-2">
@@ -264,7 +266,7 @@ export function LinearWebhook({ settings, onSaved }: { settings: TrackerSettings
       <div className="text-ink2">Linear → Settings → API → Webhooks → New webhook, data change events for <b>Issues</b>. Then paste the signing secret Linear shows.</div>
       <div className="flex items-center gap-2"><span className="text-mute w-24 shrink-0">URL</span><span className="mono break-all">{url}</span><CopyButton text={url} className="btn btn-ghost h-7" label="" /></div>
       <div className="flex items-end gap-2">
-        <Field label="Signing secret"><input className="input mono w-80" type="password" placeholder={settings.webhooks.linear.secretSet ? 'saved (enter a new one to replace)' : 'lin_wh_…'} value={secret} onChange={(e) => setSecret(e.target.value)} /></Field>
+        <Field label="Signing secret"><Input className="input mono w-80" type="password" placeholder={settings.webhooks.linear.secretSet ? 'saved (enter a new one to replace)' : 'lin_wh_…'} value={secret} onChange={(e) => setSecret(e.target.value)} /></Field>
         <button className="btn mb-[18px]" disabled={busy || !secret} onClick={() => run(async () => { await api('/api/settings/trackers', { method: 'PUT', json: { linearWebhookSecret: secret } }); setSecret(''); onSaved(); return 'Signing secret saved.'; })}>Save</button>
       </div>
       <Note msg={msg} />

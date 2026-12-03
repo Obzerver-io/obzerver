@@ -4,6 +4,10 @@
 // Needs Playwright with Chromium (not a dependency of the project):
 //   npm i -g playwright && npx playwright install chromium
 //
+// To keep the repository small, each image is quantized to a 256-color palette (sharp), and an image that looks the
+// same as the one already committed (under 0.5% of pixels visibly different) is left alone, so git gets no new copy.
+// OBZERVER_SHOTS_FORCE=1 writes every image regardless. The sidebar's version number is hidden for the same reason.
+//
 // The "Ask Obzeri" shot needs a model. A tiny stand-in model server is started here: it calls the real
 // read-only tools (list_operations, list_slow_executions) and words an answer from what they return, so every
 // number and link in that screenshot comes from the demo's actual data, checked by the server as usual.
@@ -16,6 +20,26 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
+
+/** Writes a screenshot compressed, unless it looks the same as the file already there. Returns what it did. */
+async function keep(file: string, png: Buffer): Promise<string> {
+  const sharp = (await import('sharp')).default;
+  const small = await sharp(png).png({ palette: true, quality: 90, effort: 10, compressionLevel: 9 }).toBuffer();
+  if (fs.existsSync(file) && !process.env.OBZERVER_SHOTS_FORCE) {
+    const raw = (b: Buffer) => sharp(b).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const [a, b] = await Promise.all([raw(fs.readFileSync(file)), raw(small)]);
+    if (a.info.width === b.info.width && a.info.height === b.info.height) {
+      let diff = 0;
+      for (let i = 0; i < a.data.length; i += 4) {
+        if (Math.abs(a.data[i] - b.data[i]) + Math.abs(a.data[i + 1] - b.data[i + 1]) + Math.abs(a.data[i + 2] - b.data[i + 2]) > 48) diff++;
+      }
+      const share = diff / (a.data.length / 4);
+      if (share < 0.005) return `unchanged (${(share * 100).toFixed(2)}% differs)`;
+    }
+  }
+  fs.writeFileSync(file, small);
+  return `${Math.round(png.length / 1024)} → ${Math.round(small.length / 1024)} KB`;
+}
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'docs/screenshots');
@@ -116,8 +140,9 @@ async function main() {
     await wait(1200);
     if (prepare) await prepare();
     await page.mouse.move(0, 0);
-    await page.screenshot({ path: path.join(out, `${name}.png`) });
-    console.log(`  ${name}.png`);
+    // The version is left out, so an image that didn't change doesn't need a new copy each release.
+    await page.addStyleTag({ content: '[data-version]{display:none!important}' });
+    console.log(`  ${name}.png ${await keep(path.join(out, `${name}.png`), await page.screenshot())}`);
   };
 
   // Simple mode (the default for new visitors)

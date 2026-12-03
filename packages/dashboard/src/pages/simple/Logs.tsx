@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ScrollText, Search, ChevronRight, X } from 'lucide-react';
+import { ScrollText, Search, ChevronRight } from 'lucide-react';
 import { useApi } from '../../lib/api';
 import { useWin, useLinkQS } from '../../lib/ctx';
 import { num, time } from '../../lib/format';
 import { Spinner, ErrorBox } from '../../components/ui';
 import { AskButton, RANGE_WORDS, agoText } from './shared';
+import { Input } from '../../components/form';
 
 const FILTERS = [
   { id: 'all', label: 'Everything', levels: '' },
@@ -41,8 +42,7 @@ export default function SimpleLogs() {
         <div className="flex flex-wrap items-center gap-3">
           <form className="relative flex-1 min-w-[240px]" onSubmit={(e) => { e.preventDefault(); set('q', q.trim()); }}>
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-mute" />
-            <input className="input w-full h-10 pl-9 pr-9 text-[13.5px] rounded-xl" placeholder="Search your logs, then press Enter" value={q} onChange={(e) => setQ(e.target.value)} />
-            {sp.get('q') && <button type="button" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-mute hover:text-ink" title="Clear" onClick={() => { setQ(''); set('q', ''); }}><X size={15} /></button>}
+            <Input className="input w-full h-10 pl-9 pr-9 text-[13.5px] rounded-xl" placeholder="Search your logs, then press Enter" value={q} onChange={(e) => setQ(e.target.value)} onClear={() => set('q', '')} clearClassName="right-3" />
           </form>
           <div className="seg seg-lg">{FILTERS.map((f) => <button key={f.id} className={filter.id === f.id ? 'on' : ''} onClick={() => set('show', f.id === 'all' ? '' : f.id)}>{f.label}</button>)}</div>
         </div>

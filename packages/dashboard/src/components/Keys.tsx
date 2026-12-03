@@ -3,6 +3,8 @@ import { KeyRound, Plus, Trash2, RotateCw, TriangleAlert, X } from 'lucide-react
 import { api } from '../lib/api';
 import { time } from '../lib/format';
 import { Card, CopyButton, DataTable, Seg, Ago } from './ui';
+import { Input, Select } from './form';
+import { confirm } from './feedback';
 
 export interface KeyInfo {
   id: number; name: string; kind: 'ingest' | 'read'; prefix: string; environment: string | null; expires: number | null;
@@ -52,9 +54,9 @@ export function KeysCard({ keys, endpoint, ingestRate, reload }: { keys: KeyInfo
       <div className="px-4 pt-3 flex flex-col gap-3">
         <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void create(); }}>
           <Seg value={kind} onChange={setKind} options={[{ id: 'ingest', label: 'Ingest' }, { id: 'read', label: 'Read' }]} />
-          <input className="input h-7 w-36" placeholder={kind === 'read' ? 'Name, e.g. ci' : 'Name, e.g. prod api'} value={name} onChange={(e) => setName(e.target.value)} />
-          {kind === 'ingest' && <input className="input h-7 w-40" placeholder="Any environment" title="Only accept telemetry from apps reporting this environment (OBZERVER_ENV or NODE_ENV)" value={env} onChange={(e) => setEnv(e.target.value)} />}
-          <select className="select h-7" value={days} onChange={(e) => setDays(e.target.value)} aria-label="Expiry">{EXPIRY.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select>
+          <Input className="input h-7 w-36" placeholder={kind === 'read' ? 'Name, e.g. ci' : 'Name, e.g. prod api'} value={name} onChange={(e) => setName(e.target.value)} />
+          {kind === 'ingest' && <Input className="input h-7 w-40" placeholder="Any environment" title="Only accept telemetry from apps reporting this environment (OBZERVER_ENV or NODE_ENV)" value={env} onChange={(e) => setEnv(e.target.value)} />}
+          <Select className="select h-7" value={days} onChange={(e) => setDays(e.target.value)} aria-label="Expiry">{EXPIRY.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</Select>
           <button className="btn btn-primary h-7"><Plus size={13} />Create key</button>
           {err && <span className="text-[12px] text-[#ff8a8a]">{err}</span>}
         </form>
@@ -71,10 +73,10 @@ export function KeysCard({ keys, endpoint, ingestRate, reload }: { keys: KeyInfo
           { key: 'a', label: '', render: (k: KeyInfo) => k.revoked ? <span className="text-mute">revoked</span> : (
             <div className="flex justify-end gap-1">
               <button className="btn btn-ghost h-7 px-2" title="Rotate: a new key with the same settings; this one stops working" onClick={async () => {
-                if (!window.confirm(`Rotate "${k.name}"? You get a new key, and apps using the old one stop reporting until they get it.`)) return;
+                if (!await confirm(`Rotate "${k.name}"? You get a new key, and apps using the old one stop reporting until they get it.`)) return;
                 setFresh(await api(`/api/keys/${k.id}/rotate`, { method: 'POST' })); reload();
               }}><RotateCw size={13} /></button>
-              <button className="btn btn-ghost h-7 px-2" title="Revoke" onClick={async () => { if (window.confirm(`Revoke "${k.name}"? ${k.kind === 'read' ? 'Scripts' : 'Apps'} using it stop working.`)) { await api(`/api/keys/${k.id}`, { method: 'DELETE' }); reload(); } }}><Trash2 size={13} /></button>
+              <button className="btn btn-ghost h-7 px-2" title="Revoke" onClick={async () => { if (await confirm(`Revoke "${k.name}"? ${k.kind === 'read' ? 'Scripts' : 'Apps'} using it stop working.`)) { await api(`/api/keys/${k.id}`, { method: 'DELETE' }); reload(); } }}><Trash2 size={13} /></button>
             </div>
           ) },
         ]} />

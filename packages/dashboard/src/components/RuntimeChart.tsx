@@ -70,9 +70,9 @@ export function AvgBadge({ value, color, fmt }: { value: number | null | undefin
 export function RtCard({ title, trend, right, children }: { title: string; trend?: ReactNode; right?: ReactNode; children: ReactNode }) {
   return (
     <div className="rounded-xl border border-line overflow-hidden" style={{ background: 'linear-gradient(180deg, #17171d 0%, #121217 100%)' }}>
-      <div className="flex items-center justify-between gap-3 px-5 h-[52px] border-b border-line">
-        <div className="flex items-center gap-3 min-w-0"><span className="font-medium text-[14px] whitespace-nowrap">{title}</span>{trend}</div>
-        <div className="flex items-center gap-4 shrink-0">{right}</div>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-5 py-2 min-h-[52px] border-b border-line">
+        <div className="flex items-center gap-3 shrink-0"><span className="font-medium text-[14px] whitespace-nowrap">{title}</span>{trend}</div>
+        <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1 min-w-0 ml-auto">{right}</div>
       </div>
       <div className="px-3 pt-4 pb-2">{children}</div>
     </div>

@@ -7,6 +7,7 @@ import { ms, num, pct } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, OpName, Spark, PageHeader, Empty, ShareBar, METHOD_COLORS, GRAPHQL_METHODS, Ago } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { opLink, HistoryNote } from './Overview';
+import { Input } from '../components/form';
 
 export default function Operations({ kind }: { kind: 'http' | 'job' }) {
   const win = useWin();
@@ -180,7 +181,7 @@ function RouteSearch({ q, setQ, ops, label, onPick }: { q: string; setQ: (v: str
   return (
     <div className="relative">
       <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
-      <input className="input pl-8 w-[240px] h-7" placeholder="Filter…" value={q} role="combobox" aria-expanded={show} aria-controls="route-suggestions" aria-autocomplete="list"
+      <Input className="input pl-8 w-[240px] h-7" placeholder="Filter…" value={q} role="combobox" aria-expanded={show} aria-controls="route-suggestions" aria-autocomplete="list"
         aria-activedescendant={show && at >= 0 ? `route-suggestion-${at}` : undefined}
         onChange={(e) => { setQ(e.target.value); setOpen(true); setAt(-1); }}
         onFocus={() => setOpen(true)}
@@ -213,7 +214,7 @@ function RouteSearch({ q, setQ, ops, label, onPick }: { q: string; setQ: (v: str
 /** "Mean duration ≥ [ ] ≤ [ ] ms": both ends optional, applied as you type. */
 function RangeFilter({ label, unit, min, max, onChange }: { label: string; unit?: string; min: number | null; max: number | null; onChange: (min: string | null, max: string | null) => void }) {
   const box = (v: number | null, which: 'min' | 'max') => (
-    <input className="input h-7 w-[76px] mono text-[12px] px-2" type="number" min={0} inputMode="numeric" placeholder={which === 'min' ? 'min' : 'max'} aria-label={`${label} ${which}`}
+    <Input className="input h-7 w-[76px] mono text-[12px] px-2" type="number" min={0} inputMode="numeric" placeholder={which === 'min' ? 'min' : 'max'} aria-label={`${label} ${which}`}
       value={v ?? ''} onChange={(e) => (which === 'min' ? onChange(e.target.value || null, max == null ? null : String(max)) : onChange(min == null ? null : String(min), e.target.value || null))} />
   );
   return (

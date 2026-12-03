@@ -11,6 +11,7 @@ import { num, time } from '../../lib/format';
 import { Spinner, ErrorBox, CopyButton } from '../../components/ui';
 import { Onboarding } from '../Overview';
 import { AskButton, AllGood, Question, agoText, RANGE_WORDS, TONE_ICON, type Tone } from './shared';
+import { Input } from '../../components/form';
 
 type Health = 'healthy' | 'attention' | 'broken' | 'idle' | 'no_data';
 interface Vital { id: string; label: string; value: string; note: string; tone: Tone; usual?: string | null }
@@ -233,7 +234,7 @@ function AskCard({ suggestions }: { suggestions: string[] }) {
     <Question title="Ask Obzeri">
       <form className="relative" onSubmit={(e) => { e.preventDefault(); if (q.trim()) { askObzeri(q.trim()); setQ(''); } }}>
         <Sparkles size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-brand" />
-        <input dir="auto" className="input w-full h-11 pl-9 pr-11 text-[13.5px] rounded-xl" placeholder="Ask anything about your app…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Input dir="auto" className="input w-full h-11 pl-9 pr-[72px] text-[13.5px] rounded-xl" clearClassName="right-11" placeholder="Ask anything about your app…" value={q} onChange={(e) => setQ(e.target.value)} />
         <button className="absolute right-1.5 top-1/2 -translate-y-1/2 btn btn-primary h-8 w-8 !p-0 justify-center rounded-lg" disabled={!q.trim()} title="Ask"><ArrowUp size={15} /></button>
       </form>
       <div className="flex flex-wrap gap-1.5">

@@ -5,6 +5,7 @@ import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc, tenantLink } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, Ago } from '../components/ui';
+import { Input } from '../components/form';
 
 /** A code name in running text. */
 const C = ({ children }: { children: string }) => <code className="mono text-[11.5px] text-ink2 bg-[#1b1b24] border border-line rounded px-1 py-[1px]">{children}</code>;
@@ -45,7 +46,7 @@ export default function Users() {
         </span>} />
       <Card pad={false} title={
         <div className="flex items-center gap-2">
-          <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><input className="input pl-8 w-[260px] h-7" placeholder={group === 'user' ? 'Filter users or tenants' : 'Filter tenants'} value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><Input className="input pl-8 w-[260px] h-7" placeholder={group === 'user' ? 'Filter users or tenants' : 'Filter tenants'} value={q} onChange={(e) => setQ(e.target.value)} /></div>
           <Seg value={group} onChange={setGroup} options={[{ id: 'user', label: 'By user' }, { id: 'tenant', label: 'By tenant' }]} />
         </div>
       }>

@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { CalendarRange, X } from 'lucide-react';
 import { useWin } from '../lib/ctx';
 import { time } from '../lib/format';
+import { DateTimePicker } from './form';
 
 const HOUR = 3600e3;
 const DAY = 24 * HOUR;
-/** "YYYY-MM-DDTHH:mm" in local time, for <input type="datetime-local">. */
+/** "YYYY-MM-DDTHH:mm" in local time, as the date-time pickers take it. */
 const toInput = (t: number) => { const d = new Date(t - new Date(t).getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); };
 const fromInput = (v: string) => (v ? new Date(v).getTime() : NaN);
 const startOfDay = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -21,8 +22,8 @@ export function RangePicker() {
   useEffect(() => {
     if (!open) return;
     setFrom(toInput(win.from)); setTo(toInput(win.to)); setErr('');
-    const onDown = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    const onDown = (e: MouseEvent) => { const t = e.target as HTMLElement; if (box.current && !box.current.contains(t) && !t.closest?.('[data-radix-popper-content-wrapper]')) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('[data-radix-popper-content-wrapper]')) setOpen(false); };
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
@@ -65,9 +66,9 @@ export function RangePicker() {
           </div>
           <div className="grid grid-cols-[40px_1fr] items-center gap-x-2 gap-y-1.5 text-[12px]">
             <label className="text-mute" htmlFor="rp-from">From</label>
-            <input id="rp-from" className="input h-8 mono text-[12px]" type="datetime-local" value={from} max={toInput(now)} onChange={(e) => setFrom(e.target.value)} />
+            <DateTimePicker id="rp-from" className="w-full" value={from} max={toInput(now)} onChange={setFrom} />
             <label className="text-mute" htmlFor="rp-to">To</label>
-            <input id="rp-to" className="input h-8 mono text-[12px]" type="datetime-local" value={to} max={toInput(now)} onChange={(e) => setTo(e.target.value)} />
+            <DateTimePicker id="rp-to" className="w-full" value={to} max={toInput(now)} onChange={setTo} />
           </div>
           {err && <div className="text-[12px]" style={{ color: '#ff8a8a' }}>{err}</div>}
           <div className="flex items-center justify-between gap-2">

@@ -5,6 +5,7 @@ import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, OpName, StatusBadge, Empty, Seg, Ago } from '../components/ui';
+import { Input } from '../components/form';
 
 export default function Traces() {
   const win = useWin();
@@ -20,7 +21,7 @@ export default function Traces() {
       <PageHeader icon={<GitBranch size={18} className="text-brand" />} title="Traces" sub="Recent requests and jobs. Distributed traces follow the traceparent header across services." />
       <Card pad={false} title={
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); const n = new URLSearchParams(sp); if (q) n.set('q', q); else n.delete('q'); setSp(n, { replace: true }); }}>
-          <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><input className="input pl-8 w-[360px] h-7" placeholder="Trace id, route, path, user id or error text" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><Input className="input pl-8 w-[360px] h-7" placeholder="Trace id, route, path, user id or error text" value={q} onChange={(e) => setQ(e.target.value)} onClear={() => { const n = new URLSearchParams(sp); n.delete('q'); setSp(n, { replace: true }); }} /></div>
           <Seg value={mode} onChange={setMode} options={[{ id: 'all', label: 'All' }, { id: 'failed', label: 'Failed' }, { id: 'slow', label: '> 1s' }, { id: 'distributed', label: 'Multi-service' }]} />
         </form>
       }>

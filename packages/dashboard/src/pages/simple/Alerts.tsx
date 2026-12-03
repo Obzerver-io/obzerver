@@ -7,6 +7,7 @@ import { Spinner, ErrorBox } from '../../components/ui';
 import { AllGood, Question, agoText } from './shared';
 import { useNavigate } from 'react-router-dom';
 import { useLinkQS } from '../../lib/ctx';
+import { Input } from '../../components/form';
 
 interface Preset { id: string; label: string; description: string; enabled: boolean; firing: boolean; lastFired: number | null }
 interface SimpleAlerts {
@@ -118,12 +119,12 @@ function Channels({ data, onSave }: { data: SimpleAlerts; onSave: (c: { email: s
       }}>
         <label className="flex flex-col gap-1.5">
           <span className="flex items-center gap-2 text-[13px]"><Mail size={15} className="text-mute" />Email</span>
-          <input className="input h-9" type="text" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} disabled={!data.emailReady && !email} />
+          <Input className="input h-9" type="text" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} disabled={!data.emailReady && !email} />
           {!data.emailReady && <span className="text-[11.5px] text-mute">Email needs a mail server first. <button type="button" className="link" onClick={() => openAdvanced('/integrations/email')}>Set one up</button></span>}
         </label>
         <label className="flex flex-col gap-1.5">
           <span className="flex items-center gap-2 text-[13px]"><Slack size={15} className="text-mute" />Slack</span>
-          <input className="input h-9" type="url" placeholder="https://hooks.slack.com/services/…" value={slack} onChange={(e) => setSlack(e.target.value)} />
+          <Input className="input h-9" type="url" placeholder="https://hooks.slack.com/services/…" value={slack} onChange={(e) => setSlack(e.target.value)} />
           <a className="text-[11.5px] link inline-flex items-center gap-1 self-start" href="https://api.slack.com/messaging/webhooks" target="_blank" rel="noreferrer">How to get a Slack webhook<ExternalLink size={11} /></a>
         </label>
         <div className="flex items-center gap-2">

@@ -5,6 +5,8 @@ import { api, useApi } from '../lib/api';
 
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Modal, Field, CopyButton, StateTag, Ago } from '../components/ui';
 import { projectHref, type ProjectInfo } from '../components/ProjectSwitcher';
+import { Input } from '../components/form';
+import { confirmTyped } from '../components/feedback';
 
 export default function Projects() {
   const [sp, setSp] = useSearchParams();
@@ -38,8 +40,7 @@ export default function Projects() {
               {p.slug !== current && <button className="btn h-7" onClick={() => nav(projectHref(p.slug, '/', sp))}>Open<ArrowRight size={12} /></button>}
               <button className="btn btn-ghost h-7 px-2" title="Rename" onClick={() => setRenaming(p)}><Pencil size={13} /></button>
               {!p.isDefault && <button className="btn btn-ghost h-7 px-2 text-[#ff8a8a]" title="Delete" onClick={async () => {
-                const typed = window.prompt(`Delete "${p.name}" and all of its data (apps, alerts, issues, status pages, keys)? This cannot be undone.\n\nType the slug "${p.slug}" to confirm.`);
-                if (typed !== p.slug) return;
+                if (!(await confirmTyped(`Delete "${p.name}"? All of its data goes with it: apps, alerts, issues, status pages and keys. This cannot be undone.`, p.slug, { confirmLabel: 'Delete project' }))) return;
                 await api(`/api/projects/${p.slug}`, { method: 'DELETE' });
                 if (p.slug === current) nav(projectHref('default', '/projects', sp)); else reload();
               }}><Trash2 size={13} /></button>}
@@ -62,7 +63,7 @@ function NewProject({ onClose, onCreated }: { onClose: () => void; onCreated: (p
         e.preventDefault();
         try { onCreated(await api('/api/projects', { method: 'POST', json: { name } })); } catch (x) { setErr((x as Error).message); }
       }}>
-        <Field label="Name" hint="a product, a client or a team"><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme Shop" /></Field>
+        <Field label="Name" hint="a product, a client or a team"><Input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme Shop" /></Field>
         {err && <div className="text-[12.5px] text-[#ff8a8a]">{err}</div>}
         <div className="flex justify-end gap-2"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!name.trim()}>Create</button></div>
       </form>
@@ -99,7 +100,7 @@ function Rename({ project, onClose, onSaved }: { project: ProjectInfo; onClose: 
         e.preventDefault();
         try { await api(`/api/projects/${project.slug}`, { method: 'PATCH', json: { name } }); onSaved(); } catch (x) { setErr((x as Error).message); }
       }}>
-        <Field label="Name" hint={<>the slug <span className="mono">{project.slug}</span> stays, so links and keys keep working</>}><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        <Field label="Name" hint={<>the slug <span className="mono">{project.slug}</span> stays, so links and keys keep working</>}><Input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>
         {err && <div className="text-[12.5px] text-[#ff8a8a]">{err}</div>}
         <div className="flex justify-end gap-2"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={!name.trim()}>Save</button></div>
       </form>

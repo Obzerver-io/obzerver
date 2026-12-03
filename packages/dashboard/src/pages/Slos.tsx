@@ -7,6 +7,8 @@ import { num, pct, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, Empty, StateTag, Modal, Field, KV, Seg, OpName, DataTable, Ago } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { EmailField } from './Alerts';
+import { Input, Select } from '../components/form';
+import { confirm } from '../components/feedback';
 
 type State = 'healthy' | 'at_risk' | 'burning' | 'exhausted' | 'no_data';
 interface Channel { type: string; url?: string; to?: string }
@@ -95,7 +97,7 @@ function SloView({ id, onEdit, onDeleted }: { id: number; onEdit: (s: Slo) => vo
       <Card title={<span className="flex items-center gap-2">{s.name}<StateTag kind={STATE[data.state].kind}>{STATE[data.state].label}</StateTag></span>}
         right={<div className="flex gap-1">
           <button className="btn h-7" onClick={() => onEdit(s)}><Pencil size={13} />Edit</button>
-          <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (window.confirm(`Delete SLO "${s.name}" and its burn alerts?`)) { await api(`/api/slos/${s.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button>
+          <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (await confirm(`Delete SLO "${s.name}" and its burn alerts?`)) { await api(`/api/slos/${s.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button>
         </div>}>
         <div className="flex flex-col gap-3">
           {s.description && <div className="text-ink2">{s.description}</div>}
@@ -186,22 +188,22 @@ function SloEditor({ slo, onClose, onSaved }: { slo: Partial<Slo>; onClose: () =
   return (
     <Modal open onClose={onClose} title={s.id ? 'Edit SLO' : 'New SLO'} wide>
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Name"><input className="input" autoFocus placeholder="Checkout availability" value={s.name || ''} onChange={(e) => setS({ ...s, name: e.target.value })} /></Field>
+        <Field label="Name"><Input className="input" autoFocus placeholder="Checkout availability" value={s.name || ''} onChange={(e) => setS({ ...s, name: e.target.value })} /></Field>
         <Field label="Measures">
           <Seg value={s.kind || 'http'} onChange={(v) => setS({ ...s, kind: v, operation: null })} options={[{ id: 'http', label: 'HTTP requests' }, { id: 'job', label: 'Job runs' }]} />
         </Field>
         <Field label="Application">
-          <select className="select" value={s.service || ''} onChange={(e) => setS({ ...s, service: e.target.value || null, operation: null })}>
+          <Select className="select" value={s.service || ''} onChange={(e) => setS({ ...s, service: e.target.value || null, operation: null })}>
             <option value="">All applications</option>{win.meta?.services.map((x) => <option key={x.id}>{x.id}</option>)}
-          </select>
+          </Select>
         </Field>
         <Field label={s.kind === 'job' ? 'Job (optional)' : 'Route (optional)'} hint="leave empty to cover everything in the application">
-          <input className="input mono" list="slo-ops" placeholder={s.kind === 'job' ? 'send-email' : 'POST /checkout'} value={s.operation || ''} onChange={(e) => setS({ ...s, operation: e.target.value || null })} />
+          <Input className="input mono" list="slo-ops" placeholder={s.kind === 'job' ? 'send-email' : 'POST /checkout'} value={s.operation || ''} onChange={(e) => setS({ ...s, operation: e.target.value || null })} />
           <datalist id="slo-ops">{[...new Set((ops.data || []).map((o) => o.name))].map((n) => <option key={n} value={n} />)}</datalist>
         </Field>
         <Field label="Target (% good)" hint={allowedBadPct != null ? `allows ${allowedBadPct.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')}% bad events` : undefined}>
           <div className="flex gap-2 items-center">
-            <input className="input w-28" type="number" step="0.01" min="1" max="99.999" value={s.target ?? ''} onChange={(e) => setS({ ...s, target: e.target.value === '' ? undefined : Number(e.target.value) })} />
+            <Input className="input w-28" type="number" step="0.01" min="1" max="99.999" value={s.target ?? ''} onChange={(e) => setS({ ...s, target: e.target.value === '' ? undefined : Number(e.target.value) })} />
             {[99, 99.5, 99.9, 99.95].map((t) => <button key={t} type="button" className={`btn h-7 px-2 ${s.target === t ? 'btn-primary' : ''}`} onClick={() => setS({ ...s, target: t })}>{t}</button>)}
           </div>
         </Field>
@@ -209,14 +211,14 @@ function SloEditor({ slo, onClose, onSaved }: { slo: Partial<Slo>; onClose: () =
           <Seg value={String(s.windowDays ?? 7)} onChange={(v) => setS({ ...s, windowDays: Number(v) })} options={['1', '7', '14', '28', '30'].map((d) => ({ id: d, label: `${d}d` }))} />
         </Field>
         <Field label="Latency threshold (optional)" hint="if set, a successful event slower than this also counts as bad">
-          <div className="flex items-center gap-2"><input className="input w-32" type="number" min="1" placeholder="e.g. 800" value={s.latencyMs ?? ''} onChange={(e) => setS({ ...s, latencyMs: e.target.value === '' ? null : Number(e.target.value) })} /><span className="text-mute">ms</span></div>
+          <div className="flex items-center gap-2"><Input className="input w-32" type="number" min="1" placeholder="e.g. 800" value={s.latencyMs ?? ''} onChange={(e) => setS({ ...s, latencyMs: e.target.value === '' ? null : Number(e.target.value) })} /><span className="text-mute">ms</span></div>
         </Field>
-        <Field label="Description (optional)"><input className="input" value={s.description || ''} onChange={(e) => setS({ ...s, description: e.target.value || null })} /></Field>
+        <Field label="Description (optional)"><Input className="input" value={s.description || ''} onChange={(e) => setS({ ...s, description: e.target.value || null })} /></Field>
       </div>
       <div className="mt-4 pt-4 border-t border-line grid grid-cols-2 gap-3">
         <div className="col-span-2 text-[12px] font-semibold">Burn-rate alerts notify</div>
-        <Field label="Slack incoming webhook URL"><input className="input" placeholder="https://hooks.slack.com/services/…" value={channel('slack')?.url || ''} onChange={(e) => setChannel('slack', e.target.value ? { url: e.target.value } : null)} /></Field>
-        <Field label="Generic webhook URL"><input className="input" placeholder="https://…" value={channel('webhook')?.url || ''} onChange={(e) => setChannel('webhook', e.target.value ? { url: e.target.value } : null)} /></Field>
+        <Field label="Slack incoming webhook URL"><Input className="input" placeholder="https://hooks.slack.com/services/…" value={channel('slack')?.url || ''} onChange={(e) => setChannel('slack', e.target.value ? { url: e.target.value } : null)} /></Field>
+        <Field label="Generic webhook URL"><Input className="input" placeholder="https://…" value={channel('webhook')?.url || ''} onChange={(e) => setChannel('webhook', e.target.value ? { url: e.target.value } : null)} /></Field>
         <div className="col-span-2"><EmailField value={channel('email')?.to || ''} onChange={(v) => setChannel('email', v.trim() ? { to: v } : null)} /></div>
       </div>
       {err && <div className="text-[#ff8a8a] mt-3">{err}</div>}

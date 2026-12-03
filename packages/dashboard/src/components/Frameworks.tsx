@@ -1,4 +1,5 @@
 import { useWin } from '../lib/ctx';
+import { Select } from './form';
 
 /** What the SDK detected an app runs on: "express@5" → Express 5, "pg" → PostgreSQL. */
 const LIB: Record<string, string> = { pg: 'PostgreSQL', mysql2: 'MySQL', ioredis: 'Redis', bullmq: 'BullMQ', 'node-cron': 'cron', cron: 'cron', pino: 'pino', winston: 'Winston', grpc: 'gRPC', mongodb: 'MongoDB' };
@@ -14,7 +15,7 @@ export function frameworkLabel(f: string): { label: string; web: boolean } {
   return { label: LIB[name] ?? name, web: false };
 }
 
-/** The web framework(s) as text, for places that can't hold a badge (a <select> option). */
+/** The web framework(s) as text, for places that can't hold a badge (a <Select> option). */
 export function webFrameworkText(frameworks: string[]): string {
   return frameworks.filter((f) => WEB[f.split('@')[0]]).map((f) => frameworkLabel(f).label).join(', ');
 }

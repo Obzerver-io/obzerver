@@ -47,6 +47,8 @@ import SimpleMetrics from './pages/simple/Metrics';
 import SimpleLogs from './pages/simple/Logs';
 import SimpleSettings from './pages/simple/Settings';
 import SimpleReleases from './pages/simple/Releases';
+import { Input } from './components/form';
+import { Toaster, ConfirmHost } from './components/feedback';
 
 /** The same address shows the plain-language page in Simple mode and the full page in Advanced. */
 function ByMode({ simple, advanced }: { simple: ReactNode; advanced: ReactNode }) {
@@ -78,7 +80,7 @@ function Login({ onDone }: { onDone: () => void }) {
         try { await api('/api/auth/login', { method: 'POST', json: { password: pw } }); onDone(); } catch (e) { setErr((e as Error).message || 'Wrong password'); }
       }}>
         <label className="text-[12.5px] text-ink2" htmlFor="obz-password">Dashboard password</label>
-        <input id="obz-password" type="password" autoFocus className="input h-9" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} />
+        <Input id="obz-password" type="password" autoFocus className="input h-9" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} />
         {err && <div className="text-[#ff8a8a] text-[12px]">{err}</div>}
         <button className="btn btn-primary justify-center h-9">Sign in</button>
       </form>
@@ -154,4 +156,4 @@ function App() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><App /><Toaster /><ConfirmHost /></StrictMode>);

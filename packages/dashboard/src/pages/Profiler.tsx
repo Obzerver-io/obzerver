@@ -8,6 +8,7 @@ import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, OpName } from '.
 import { RuntimeChart, RtCard, RtSection, Trend, AvgBadge, Legend, type RtSeries } from '../components/RuntimeChart';
 import { opLink } from './Overview';
 import { SERIES } from '../components/charts';
+import { Select } from '../components/form';
 
 const C = {
   heapUsed: '#f0506e', heapTotal: '#b0344d', rss: '#7c7c8a',
@@ -93,12 +94,12 @@ export default function Profiler() {
       <PageHeader icon={<Cpu size={18} className="text-brand" />} title="Profiler" sub={`Memory, CPU and ${v?.platform === 'dotnet' ? 'thread pool' : 'event-loop'} health for each app, sampled every 15 seconds.${many ? ` Across ${instNames.length} instances, memory and CPU time add up, while utilization and loop delay follow the busiest instance.` : ''}`}
         right={services.length > 0 && (
           <div className="flex items-center gap-2">
-            <select className="select" value={current} onChange={(e) => setSvc(e.target.value)} aria-label="Application">{services.map((x) => <option key={x}>{x}</option>)}</select>
+            <Select className="select" value={current} onChange={(e) => setSvc(e.target.value)} aria-label="Application">{services.map((x) => <option key={x}>{x}</option>)}</Select>
             {instNames.length > 1 && (
-              <select className="select" value={inst} onChange={(e) => setInst(e.target.value)} aria-label="Instance">
+              <Select className="select" value={inst} onChange={(e) => setInst(e.target.value)} aria-label="Instance">
                 <option value="">All instances ({instNames.length})</option>
                 {instNames.map((x) => <option key={x} value={x}>{x}</option>)}
-              </select>
+              </Select>
             )}
           </div>
         )} />

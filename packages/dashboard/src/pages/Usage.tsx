@@ -6,6 +6,7 @@ import { useWin } from '../lib/ctx';
 import { Card, PageHeader, Spinner, ErrorBox, StateTag, DataTable, ShareBar, Field, type Col } from '../components/ui';
 import { SERIES } from '../components/charts';
 import { UsageBar, STATE_TEXT, events, pctText } from '../components/Plan';
+import { Input, Select } from '../components/form';
 
 type PlanId = 'self-hosted' | 'free' | 'pro' | 'scale' | 'enterprise';
 interface Plan { id: PlanId; name: string; included: number | null; retentionDays: number | null; features: { logs: boolean; alerts: boolean; slos: boolean }; overage: 'none' | 'reduce' | 'billed' }
@@ -159,10 +160,10 @@ function PlanPicker({ report, onSave }: { report: UsageReport; onSave: (p: Parti
                 <tr key={p.id} className={active ? 'bg-[rgba(255,61,127,.06)]' : ''}>
                   <td className="px-3.5 py-2.5 border-b border-line font-medium">{p.name}{active && <span className="ml-2 text-[10.5px] font-semibold text-brand">CURRENT</span>}</td>
                   <td className="px-3.5 py-2.5 border-b border-line tabular-nums">
-                    {isEnt ? <input className="input h-7 w-[120px]" aria-label="Enterprise included events" value={ent.included} onChange={(e) => setEnt({ ...ent, included: e.target.value })} /> : p.included == null ? 'No limit' : events(p.included)}
+                    {isEnt ? <Input className="input h-7 w-[120px]" aria-label="Enterprise included events" value={ent.included} onChange={(e) => setEnt({ ...ent, included: e.target.value })} /> : p.included == null ? 'No limit' : events(p.included)}
                   </td>
                   <td className="px-3.5 py-2.5 border-b border-line tabular-nums">
-                    {isEnt ? <span className="inline-flex items-center gap-1.5"><input className="input h-7 w-[70px]" aria-label="Enterprise retention days" value={ent.retentionDays} onChange={(e) => setEnt({ ...ent, retentionDays: e.target.value })} />days</span> : p.retentionDays == null ? 'Your setting' : `${p.retentionDays} days`}
+                    {isEnt ? <span className="inline-flex items-center gap-1.5"><Input className="input h-7 w-[70px]" aria-label="Enterprise retention days" value={ent.retentionDays} onChange={(e) => setEnt({ ...ent, retentionDays: e.target.value })} />days</span> : p.retentionDays == null ? 'Your setting' : `${p.retentionDays} days`}
                   </td>
                   <td className="px-3.5 py-2.5 border-b border-line"><Have on={p.features.logs} /></td>
                   <td className="px-3.5 py-2.5 border-b border-line"><Have on={p.features.slos} /></td>
@@ -220,13 +221,13 @@ function SpendControls({ report, onSave, onPost }: { report: UsageReport; onSave
         </label>
         <Field label="Monthly overage budget (events beyond the allowance)" hint="Empty: no budget. 0: collect nothing beyond the included events.">
           <div className="flex gap-2">
-            <input className="input h-8 w-[180px]" inputMode="numeric" placeholder="No budget" value={budget} onChange={(e) => setBudget(e.target.value)} />
+            <Input className="input h-8 w-[180px]" inputMode="numeric" placeholder="No budget" value={budget} onChange={(e) => setBudget(e.target.value)} />
             <button className="btn h-8" onClick={() => onSave({ budget: budget.trim() === '' ? null : Number(budget) })}>Save</button>
           </div>
         </Field>
         <Field label="Price per million overage events (optional, USD)" hint="Shows overage as money and sizes spike protection at $50.">
           <div className="flex gap-2">
-            <input className="input h-8 w-[120px]" inputMode="decimal" placeholder="—" value={rate} onChange={(e) => setRate(e.target.value)} />
+            <Input className="input h-8 w-[120px]" inputMode="decimal" placeholder="—" value={rate} onChange={(e) => setRate(e.target.value)} />
             <button className="btn h-8" onClick={() => onSave({ overageRate: rate.trim() === '' ? null : Number(rate) })}>Save</button>
           </div>
         </Field>
@@ -256,10 +257,10 @@ function Notifications({ report, onSave }: { report: UsageReport; onSave: (p: Pa
     <Card title="Quota notifications" right={<Bell size={14} className="text-mute" />}>
       <div className="flex flex-col gap-4 text-[12.8px]">
         <Field label="Thresholds, % of the allowance (up to five)" hint="For example 50, 80, 100. Each one emails once a month.">
-          <input className="input h-8 w-full" value={list} onChange={(e) => setList(e.target.value)} placeholder="50, 80, 100" disabled={report.plan.included == null} />
+          <Input className="input h-8 w-full" value={list} onChange={(e) => setList(e.target.value)} placeholder="50, 80, 100" disabled={report.plan.included == null} />
         </Field>
         <Field label="Email to" hint={mailReady ? 'Comma-separated.' : 'Email isn’t set up on this server yet (Settings → Email), so notifications only show here.'}>
-          <input className="input h-8 w-full" value={to} onChange={(e) => setTo(e.target.value)} placeholder="you@example.com" disabled={report.plan.included == null} />
+          <Input className="input h-8 w-full" value={to} onChange={(e) => setTo(e.target.value)} placeholder="you@example.com" disabled={report.plan.included == null} />
         </Field>
         <button className="btn btn-primary h-8 self-start" disabled={report.plan.included == null}
           onClick={() => onSave({ thresholds: list.split(/[\s,%]+/).filter(Boolean).map(Number), notify: to })}>Save notifications</button>
@@ -384,38 +385,38 @@ function AskObzeriUsage() {
 
         <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-x-4 gap-y-3 text-[12.8px]">
           <Field label="Tokens per question" hint="Past this, Obzeri answers with what it has.">
-            <input className="input h-8 w-full" inputMode="numeric" value={f.perQuestion ?? ''} onChange={set('perQuestion')} />
+            <Input className="input h-8 w-full" inputMode="numeric" value={f.perQuestion ?? ''} onChange={set('perQuestion')} />
           </Field>
           <Field label="Questions per hour, per browser" hint="0 turns the limit off.">
-            <input className="input h-8 w-full" inputMode="numeric" value={f.perHour ?? ''} onChange={set('perHour')} />
+            <Input className="input h-8 w-full" inputMode="numeric" value={f.perHour ?? ''} onChange={set('perHour')} />
           </Field>
           <Field label="Earlier messages sent with a question" hint="Each one is sent again on every step.">
-            <input className="input h-8 w-full" inputMode="numeric" value={f.historyTurns ?? ''} onChange={set('historyTurns')} />
+            <Input className="input h-8 w-full" inputMode="numeric" value={f.historyTurns ?? ''} onChange={set('historyTurns')} />
           </Field>
           <Field label="Budgets in">
-            <select className="input h-8 w-full" value={f.budgetUnit ?? 'tokens'} onChange={set('budgetUnit')}>
+            <Select className="input h-8 w-full" value={f.budgetUnit ?? 'tokens'} onChange={set('budgetUnit')}>
               <option value="tokens">Tokens</option>
               <option value="usd">Dollars (needs prices)</option>
-            </select>
+            </Select>
           </Field>
           <Field label={`Daily budget${f.budgetUnit === 'usd' ? ' ($)' : ''}`} hint="Empty: none. Resets 00:00 UTC.">
-            <input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.daily ?? ''} onChange={set('daily')} />
+            <Input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.daily ?? ''} onChange={set('daily')} />
           </Field>
           <Field label={`Monthly budget${f.budgetUnit === 'usd' ? ' ($)' : ''}`} hint="Empty: none. Resets on the 1st.">
-            <input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.monthly ?? ''} onChange={set('monthly')} />
+            <Input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.monthly ?? ''} onChange={set('monthly')} />
           </Field>
           <Field label="Price per million input tokens ($)" hint="From your provider's price list for this model.">
-            <input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceIn ?? ''} onChange={set('priceIn')} />
+            <Input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceIn ?? ''} onChange={set('priceIn')} />
           </Field>
           <Field label="Price per million output tokens ($)">
-            <input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceOut ?? ''} onChange={set('priceOut')} />
+            <Input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceOut ?? ''} onChange={set('priceOut')} />
           </Field>
           <div />
           <Field label="Notify at, % of the monthly budget (up to five)">
-            <input className="input h-8 w-full" placeholder="50, 80, 100" value={f.thresholds ?? ''} onChange={set('thresholds')} />
+            <Input className="input h-8 w-full" placeholder="50, 80, 100" value={f.thresholds ?? ''} onChange={set('thresholds')} />
           </Field>
           <Field label="Email to" hint="Needs email set up in Integrations → Email.">
-            <input className="input h-8 w-full" placeholder="you@example.com" value={f.notify ?? ''} onChange={set('notify')} />
+            <Input className="input h-8 w-full" placeholder="you@example.com" value={f.notify ?? ''} onChange={set('notify')} />
           </Field>
           <div className="flex items-end gap-2">
             <button className="btn btn-primary h-8" onClick={save}>Save limits</button>

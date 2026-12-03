@@ -6,6 +6,8 @@ import { useLinkQS } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Field, StateTag, DataTable, Empty } from '../components/ui';
 import { useTrackers, type TrackerSettings, type Provider } from '../lib/trackers';
 import { GithubForm, LinearForm, ClickupForm, TrelloForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
+import { Input } from '../components/form';
+import { confirm } from '../components/feedback';
 
 type Id = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp' | 'ai';
 type Kind = 'good' | 'neutral' | 'warn';
@@ -276,17 +278,17 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
         ) : (
           <div className="grid grid-cols-1 @lg:grid-cols-[1fr_280px_auto] gap-3 items-end">
             <Field label="SMTP URL" hint="smtp://user:pass@host:587 (STARTTLS) or smtps://user:pass@host:465. Works with Gmail, SES, Resend, Postmark, Mailgun.">
-              <input className="input mono" placeholder="smtps://apikey:secret@smtp.example.com:465" value={smtpUrl} onChange={(e) => setSmtpUrl(e.target.value)} />
+              <Input className="input mono" placeholder="smtps://apikey:secret@smtp.example.com:465" value={smtpUrl} onChange={(e) => setSmtpUrl(e.target.value)} />
             </Field>
             <Field label="From" hint="optional">
-              <input className="input" placeholder="Obzerver <alerts@company.com>" value={from} onChange={(e) => setFrom(e.target.value)} />
+              <Input className="input" placeholder="Obzerver <alerts@company.com>" value={from} onChange={(e) => setFrom(e.target.value)} />
             </Field>
             <button className="btn btn-primary mb-[18px]" disabled={busy} onClick={save}>Save</button>
           </div>
         )}
         {email.configured && (
           <div className="flex items-end gap-2">
-            <Field label="Send a test email to"><input className="input w-72" placeholder="you@company.com" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+            <Field label="Send a test email to"><Input className="input w-72" placeholder="you@company.com" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
             <button className="btn" disabled={busy || !to} onClick={test}><Send size={13} />Send test</button>
           </div>
         )}
@@ -310,7 +312,7 @@ function McpDetail({ ctx }: { ctx: Ctx }) {
     <>
       <Card title="Connect an agent" sub="read-only: nothing can be changed over MCP"
         right={<button className="btn h-7" onClick={async () => {
-          if (m.tokenPrefix && !window.confirm('Make a new MCP token? The current one stops working, so agents using it need the new one.')) return;
+          if (m.tokenPrefix && !await confirm('Make a new MCP token? The current one stops working, so agents using it need the new one.')) return;
           setFresh((await api<{ token: string }>('/api/settings/mcp-token', { method: 'POST' })).token); ctx.reload();
         }}>{m.tokenPrefix ? 'New token' : 'Create token'}</button>}>
         <div className="flex flex-col gap-3">
@@ -358,7 +360,7 @@ function AiDetail({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <Card title="Model" sub="one model for every project on this server"
-        right={cur.configured ? <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!window.confirm('Turn off Ask Obzeri?')) return 'Kept.'; await api('/api/settings/ai', { method: 'PUT', json: null }); ctx.reload(); return 'Turned off.'; })}>Turn off</button> : undefined}>
+        right={cur.configured ? <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!await confirm('Turn off Ask Obzeri?')) return 'Kept.'; await api('/api/settings/ai', { method: 'PUT', json: null }); ctx.reload(); return 'Turned off.'; })}>Turn off</button> : undefined}>
         <div className="flex flex-col gap-3">
           <div className="seg w-fit">
             <button className={provider === 'anthropic' ? 'on' : ''} onClick={() => { setProvider('anthropic'); setModel(''); setBaseUrl(''); }}>Anthropic (Claude)</button>
@@ -366,14 +368,14 @@ function AiDetail({ ctx }: { ctx: Ctx }) {
           </div>
           <div className="grid grid-cols-1 @lg:grid-cols-2 gap-3">
             <Field label="API key" hint={provider === 'anthropic' ? 'from console.anthropic.com → API keys' : 'leave empty for a local server such as Ollama'}>
-              <input className="input mono" type="password" autoComplete="off" placeholder={provider === 'anthropic' ? 'sk-ant-…' : 'sk-…'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+              <Input className="input mono" type="password" autoComplete="off" placeholder={provider === 'anthropic' ? 'sk-ant-…' : 'sk-…'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
             </Field>
             <Field label="Model" hint={provider === 'anthropic' ? 'default: claude-sonnet-5-5' : 'the model id your endpoint serves'}>
-              <input className="input mono" placeholder={provider === 'anthropic' ? 'claude-sonnet-5-5' : 'e.g. llama3.1, gpt-…'} value={model} onChange={(e) => setModel(e.target.value)} />
+              <Input className="input mono" placeholder={provider === 'anthropic' ? 'claude-sonnet-5-5' : 'e.g. llama3.1, gpt-…'} value={model} onChange={(e) => setModel(e.target.value)} />
             </Field>
           </div>
           <Field label={provider === 'anthropic' ? 'Base URL (optional)' : 'Base URL'} hint={provider === 'anthropic' ? 'only for a proxy or gateway' : 'https://api.openai.com/v1 · https://openrouter.ai/api/v1 · http://localhost:11434/v1 (Ollama)'}>
-            <input className="input mono" placeholder={provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+            <Input className="input mono" placeholder={provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
           </Field>
           <div className="flex items-center gap-2">
             <button className="btn" disabled={busy} onClick={() => run(async () => (await api<{ detail: string }>('/api/settings/ai/test', { method: 'POST', json: body })).detail)}><Sparkles size={13} />Test</button>

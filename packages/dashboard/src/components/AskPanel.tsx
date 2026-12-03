@@ -8,6 +8,7 @@ import { useApi, currentProject } from '../lib/api';
 import { useLinkQS, useWin } from '../lib/ctx';
 import { events as fmtTokens } from './Plan';
 import { Markdown } from '../lib/markdown';
+import { Textarea } from './form';
 
 // ---------------------------------------------------------------- types (mirror the server's ai.ts)
 
@@ -196,7 +197,7 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
         <div className="shrink-0 border-t border-line p-3">
           {blocked && <div className="mb-2 rounded-lg border border-[#5a4320] bg-[#1d1810] px-3 py-2 text-[12px] text-[#f5c04e]">{blocked}</div>}
           <form className="relative" onSubmit={(e) => { e.preventDefault(); askQuestion(q); }}>
-            <textarea ref={input} dir="auto" rows={Math.min(6, Math.max(2, q.split('\n').length))} className="input w-full resize-none !h-auto py-2 pe-11 leading-snug"
+            <Textarea ref={input} dir="auto" rows={Math.min(6, Math.max(2, q.split('\n').length))} className="input w-full resize-none !h-auto py-2 pe-11 leading-snug"
               placeholder={blocked ? 'Paused: budget used' : 'Ask about errors, latency, releases, jobs…'} disabled={!!blocked} value={q} onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); askQuestion(q); } }} />
             {running

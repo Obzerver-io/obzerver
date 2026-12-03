@@ -6,6 +6,7 @@ import { useWin, useLinkQS } from '../lib/ctx';
 import { time, ms, num, exactTime } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, Empty, HoverTip } from '../components/ui';
 import { TimeChart, ChartCard, STATUS } from '../components/charts';
+import { Input } from '../components/form';
 
 const LEVEL_COLOR: Record<string, string> = { error: STATUS.crit, fatal: STATUS.crit, warn: STATUS.warn, info: '#5aa2f0', debug: '#82829a', trace: '#82829a' };
 
@@ -60,7 +61,7 @@ export default function Logs() {
       {data && <div className="-mt-4"><ChartCard title="Volume by level" series={series}><TimeChart data={data.series} series={series} height={180} fmt={(v) => num(v)} /></ChartCard></div>}
       <Card pad={false} title={
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); const n = new URLSearchParams(sp); if (q) n.set('q', q); else n.delete('q'); setSp(n, { replace: true }); }}>
-          <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><input className="input pl-8 w-[320px] h-7" placeholder="Search messages… (Enter)" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><Input className="input pl-8 w-[320px] h-7" placeholder="Search messages… (Enter)" value={q} onChange={(e) => setQ(e.target.value)} onClear={() => { const n = new URLSearchParams(sp); n.delete('q'); setSp(n, { replace: true }); }} /></div>
           <div className="seg">{['error', 'warn', 'info', 'debug'].map((lv) => <button type="button" key={lv} className={levels.includes(lv) ? 'on' : ''} onClick={() => toggle(lv)}><span style={{ color: LEVEL_COLOR[lv] }}>●</span> {lv}</button>)}</div>
           {sp.get('traceId') && <span className="pill">trace {sp.get('traceId')!.slice(0, 8)}… <button type="button" onClick={() => { const n = new URLSearchParams(sp); n.delete('traceId'); setSp(n); }}>✕</button></span>}
         </form>

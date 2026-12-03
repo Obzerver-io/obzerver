@@ -7,6 +7,8 @@ import { time, tenantLink } from '../lib/format';
 import { Card, Spinner, ErrorBox, StateTag, KV, CopyButton, Field, Ago } from '../components/ui';
 import { ISSUE_STATUS, SEVERITY } from './Issues';
 import { TicketBadge, useTrackers, PROVIDER_LABEL, type Provider } from '../lib/trackers';
+import { DatePicker, Input, Select } from '../components/form';
+import { confirm } from '../components/feedback';
 
 const VERDICT: Record<string, { kind: 'good' | 'crit' | 'neutral' | 'warn'; label: string }> = {
   fixed: { kind: 'good', label: 'Fixed' }, not_fixed: { kind: 'crit', label: 'Not fixed' }, too_early: { kind: 'warn', label: 'Too early to tell' }, not_enough_data: { kind: 'neutral', label: 'Not enough data' },
@@ -69,7 +71,7 @@ export default function IssueDetail() {
           )}
           <Card title={<span className="inline-flex items-center gap-2"><ShieldCheck size={14} />Did a release fix this?</span>}>
             <div className="flex items-end gap-2">
-              <Field label="Release"><select className="select w-48" value={ver} onChange={(e) => setVer(e.target.value)}><option value="">{data.fixVersion ? `Fix version (${data.fixVersion})` : 'Since resolution'}</option>{[...new Set(versions)].map((v) => <option key={v}>{v}</option>)}</select></Field>
+              <Field label="Release"><Select className="select w-48" value={ver} onChange={(e) => setVer(e.target.value)}><option value="">{data.fixVersion ? `Fix version (${data.fixVersion})` : 'Since resolution'}</option>{[...new Set(versions)].map((v) => <option key={v}>{v}</option>)}</Select></Field>
               <button className="btn" onClick={async () => setVerify(await api(`/api/issues/${id}/verify${ver ? `?version=${encodeURIComponent(ver)}` : ''}`))}>Check</button>
               {ver && ver !== data.fixVersion && <button className="btn btn-ghost" onClick={() => patch({ fixVersion: ver })}>Set as fix version</button>}
             </div>
@@ -88,7 +90,7 @@ export default function IssueDetail() {
               ))}
             </div>
             <form className="flex gap-2 mt-3" onSubmit={(e) => { e.preventDefault(); if (comment) { patch({ comment }); setComment(''); } }}>
-              <input className="input flex-1" placeholder="Add a comment" value={comment} onChange={(e) => setComment(e.target.value)} /><button className="btn">Comment</button>
+              <Input className="input flex-1" placeholder="Add a comment" value={comment} onChange={(e) => setComment(e.target.value)} /><button className="btn">Comment</button>
             </form>
           </Card>
         </div>
@@ -100,7 +102,7 @@ export default function IssueDetail() {
               <div className="text-mute text-[11.5px]">{data.ticket.syncedAt ? <>Checked <Ago ts={data.ticket.syncedAt} />. </> : ''}Closing it starts verification here; the result is posted on the ticket.</div>
               <div className="flex gap-2">
                 <button className="btn h-7" disabled={ticketBusy} onClick={() => ticketAction(async () => { await api(`/api/issues/${id}/ticket/sync`, { method: 'POST' }); return 'Synced.'; })}><RefreshCw size={12} />Sync now</button>
-                <button className="btn btn-ghost h-7" disabled={ticketBusy} onClick={() => ticketAction(async () => { if (!window.confirm('Unlink the ticket? It is not deleted.')) return 'Kept.'; await api(`/api/issues/${id}/ticket`, { method: 'DELETE' }); return 'Unlinked.'; })}><Unlink size={12} />Unlink</button>
+                <button className="btn btn-ghost h-7" disabled={ticketBusy} onClick={() => ticketAction(async () => { if (!await confirm('Unlink the ticket? It is not deleted.')) return 'Kept.'; await api(`/api/issues/${id}/ticket`, { method: 'DELETE' }); return 'Unlinked.'; })}><Unlink size={12} />Unlink</button>
               </div>
             </div>
           ) : connected.length ? (
@@ -116,12 +118,12 @@ export default function IssueDetail() {
         </Card>
         <Card title="Details">
           <div className="flex flex-col gap-3">
-            <Field label="Status"><select className="select" value={data.status} onChange={(e) => patch({ status: e.target.value })}>{Object.entries(ISSUE_STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select></Field>
-            <Field label="Severity"><select className="select" value={data.severity} onChange={(e) => patch({ severity: e.target.value })}>{Object.keys(SEVERITY).map((s) => <option key={s}>{s}</option>)}</select></Field>
-            <Field label="Owner"><input className="input" defaultValue={data.owner || ''} onBlur={(e) => e.target.value !== (data.owner || '') && patch({ owner: e.target.value })} placeholder="name or email" /></Field>
-            <Field label="Due date"><input className="input" type="date" defaultValue={data.due ? new Date(data.due).toISOString().slice(0, 10) : ''} onChange={(e) => patch({ due: e.target.value ? new Date(e.target.value).getTime() : null })} /></Field>
+            <Field label="Status"><Select className="select" value={data.status} onChange={(e) => patch({ status: e.target.value })}>{Object.entries(ISSUE_STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</Select></Field>
+            <Field label="Severity"><Select className="select" value={data.severity} onChange={(e) => patch({ severity: e.target.value })}>{Object.keys(SEVERITY).map((s) => <option key={s}>{s}</option>)}</Select></Field>
+            <Field label="Owner"><Input className="input" defaultValue={data.owner || ''} onBlur={(e) => e.target.value !== (data.owner || '') && patch({ owner: e.target.value })} placeholder="name or email" /></Field>
+            <Field label="Due date"><DatePicker className="w-full" value={data.due ? new Date(data.due).toISOString().slice(0, 10) : ''} placeholder="No due date" onChange={(v) => patch({ due: v ? new Date(v).getTime() : null })} /></Field>
             <KV items={[['Application', data.service || '—'], ['Created', time(data.created, true)], ['Updated', <Ago ts={data.updated} />]]} />
-            <button className="btn btn-ghost justify-center text-[#ff8a8a]" onClick={async () => { if (window.confirm('Delete this issue?')) { await api(`/api/issues/${id}`, { method: 'DELETE' }); nav(link('/issues')); } }}>Delete issue</button>
+            <button className="btn btn-ghost justify-center text-[#ff8a8a]" onClick={async () => { if (await confirm('Delete this issue?')) { await api(`/api/issues/${id}`, { method: 'DELETE' }); nav(link('/issues')); } }}>Delete issue</button>
           </div>
         </Card>
         </div>

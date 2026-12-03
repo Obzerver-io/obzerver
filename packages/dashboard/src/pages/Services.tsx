@@ -8,6 +8,7 @@ import { KIND_STYLE } from '../components/Waterfall';
 import { SERIES } from '../components/charts';
 import { AppFrameworks, FrameworkBadges } from '../components/Frameworks';
 import { ago } from '../lib/format';
+import { Input } from '../components/form';
 
 export default function Services() {
   const win = useWin();
@@ -23,7 +24,7 @@ export default function Services() {
       <Apps />
       <Card pad={false} title={
         <div className="flex items-center gap-2">
-          <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><input className="input pl-8 w-[260px] h-7" placeholder="Filter by name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+          <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><Input className="input pl-8 w-[260px] h-7" placeholder="Filter by name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
           <Seg value={kind} onChange={setKind} options={[{ id: 'all', label: 'All' }, { id: 'function', label: 'Class methods' }, { id: 'handler', label: 'Handlers' }, { id: 'middleware', label: 'Middleware' }, { id: 'custom', label: 'Custom spans' }]} />
         </div>
       }>

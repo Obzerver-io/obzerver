@@ -121,7 +121,7 @@ function frames(file: string, fn: string, line: number, src: string[]): StackFra
 
 interface SeedError { class: string; message: string; fingerprint: string; status: number | null; frames: StackFrame[] }
 
-const ERR: Record<'coupon' | 'declined' | 'notFound' | 'timeout' | 'pdf' | 'smtp' | 'upstream', SeedError> = {
+const ERR: Record<'coupon' | 'declined' | 'notFound' | 'timeout' | 'pdf' | 'smtp' | 'upstream' | 'inventory', SeedError> = {
   coupon: {
     class: 'TypeError', message: "Cannot read properties of undefined (reading 'percentOff')", fingerprint: 'a1c0ffee00000001', status: 500,
     frames: frames('services/checkout.service.ts', 'CheckoutService.applyCoupon', 58, [
@@ -133,6 +133,7 @@ const ERR: Record<'coupon' | 'declined' | 'notFound' | 'timeout' | 'pdf' | 'smtp
   timeout: { class: 'Error', message: 'connect ETIMEDOUT 10.0.3.14:5432', fingerprint: 'd4c0ffee00000004', status: 503, frames: frames('db/pool.ts', 'Pool.connect', 12, ['  const client = await pool.connect();', '  // pool exhausted during traffic spikes', '  return client;', '']) },
   pdf: { class: 'RangeError', message: 'Invalid array length while rendering invoice PDF', fingerprint: 'e5c0ffee00000005', status: null, frames: frames('jobs/invoice.job.ts', 'renderInvoicePdf', 71, ['  const rows = new Array(items.length * pageFactor);', '  for (const item of items) {', '    rows.push(renderRow(item));', '  }', '']) },
   smtp: { class: 'SMTPError', message: '421 4.7.0 Try again later, closing connection', fingerprint: 'f6c0ffee00000006', status: null, frames: frames('jobs/email.job.ts', 'sendEmail', 19, ['  await transport.sendMail({ to, subject, html });', '']) },
+  inventory: { class: 'Error', message: '14 UNAVAILABLE: No connection established. Last error: connect ECONNREFUSED 10.0.4.21:50051', fingerprint: '0ac0ffee0000000a', status: 503, frames: frames('services/inventory.client.ts', 'InventoryClient.reserveStock', 27, ['  return new Promise((resolve, reject) =>', '    this.client.reserveStock(req, (err, res) => (err ? reject(err) : resolve(res))));', '']) },
   upstream: { class: 'UpstreamError', message: 'Tax provider unavailable (HTTP 503)', fingerprint: '07c0ffee00000007', status: 502, frames: frames('services/invoice.service.ts', 'InvoiceService.create', 44, ['  const tax = await taxjar.calculate(order);', '  if (!tax.ok) throw new UpstreamError(`Tax provider unavailable (HTTP ${tax.status})`);', '']) },
 };
 
@@ -396,7 +397,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         // Reserve the stock first (gRPC to the inventory service): out of stock is a rejection, the service down a failure.
         const reserved = grpcOut(t, s, ts, traceId, 'ReserveStock', userId);
         if (reserved === 9 || reserved === 6) { status = 409; t.close(s); break; }
-        if (reserved === 14) { status = 503; t.close(s); break; }
+        if (reserved === 14) { status = 503; err = ERR.inventory; t.close(s); break; }
         const pay = t.add(s, 'PaymentsService.charge', 'function', 0, undefined, { advance: false });
         t.cursor = pay.start + 0.2;
         // Create the payment intent, then confirm it: the confirm URL carries its id, so the endpoint reads /v1/payment_intents/:id/confirm.
