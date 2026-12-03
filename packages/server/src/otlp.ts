@@ -349,7 +349,7 @@ function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
     }
     if (system === 'redis') return { kind: 'db', name: statement ? `redis ${statement.split(' ')[0].toUpperCase()}` : s.name, attrs: { system, statement: statement?.split(' ')[0].toUpperCase(), table } };
     // SQL: values taken out, named like the Node SDK names queries (SELECT orders).
-    const shape = statement ? sqlShape(statement) : null;
+    const shape = statement ? sqlShape(statement, system) : null;
     const sqlSystem = system === 'microsoft.sql_server' || system === 'sqlserver' ? 'mssql' : system;
     return { kind: 'db', name: shape ? sqlName(shape) : s.name, attrs: { system: sqlSystem, statement: shape ?? undefined, table, ...(num(a['db.response.returned_rows']) != null ? { rows: num(a['db.response.returned_rows']) } : {}) } };
   }

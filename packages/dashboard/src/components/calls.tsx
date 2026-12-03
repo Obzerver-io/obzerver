@@ -95,8 +95,18 @@ export function ErrorsCard({ errors }: { errors: any[] }) {
 }
 
 /** How to batch a call that runs in a loop, by what it is. */
-export function batchingHint(system: string | null | undefined, statement: string): string {
+export function batchingHint(system: string | null | undefined, statement: string, orm?: string | null): string {
   const sys = String(system || '').toLowerCase();
+  if (orm === 'prisma' && /^\w+\.\w+$/.test(statement)) {
+    const [model, method] = statement.split('.');
+    const m = model.charAt(0).toLowerCase() + model.slice(1);
+    return /^find(Unique|First)/.test(method)
+      ? `Load them in one call with prisma.${m}.findMany({ where: { id: { in: ids } } }), or include the relation in the query that loads the parents.`
+      : /^(create|update|upsert|delete)$/.test(method)
+        ? `Write them in one call with prisma.${m}.${method === 'create' ? 'createMany' : method === 'delete' ? 'deleteMany' : 'updateMany'}(), or inside one $transaction([...]).`
+        : `Call it once for all the items (a where … in, or include) instead of once per item.`;
+  }
+  if (orm === 'drizzle' && /WHERE[\s\S]*?=\s*\?/i.test(statement)) return 'Load them in one query with inArray(column, ids), or with the relational query API\'s with: { … }, instead of one query per item.';
   if (sys === 'redis') return 'Fetch the keys together with MGET, or send the commands in one pipeline.';
   if (sys === 'mongodb') { const f = /\.find\(\{ (\w+): \?/.exec(statement)?.[1]; return `Load them in one query with ${f ? `{ ${f}: { $in: [ … ] } }` : '$in'}, or a $lookup, instead of one query per item.`; }
   if (sys === 'http') return 'Use the API\'s batch or list endpoint, or cache the answers for the request.';

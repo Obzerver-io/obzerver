@@ -322,6 +322,8 @@ test('SQL over OpenTelemetry: values taken out, named like the Node SDK, T-SQL i
   assert.equal(sqlName('UPDATE [sales].[Invoices] SET [Paid] = 1'), 'UPDATE Invoices');
   assert.equal(sqlName('EXEC dbo.GetOrders @CustomerId = 5'), 'EXEC dbo.GetOrders');
   assert.equal(sqlName('select * from public.users'), 'SELECT users');
+  assert.equal(sqlShape('SELECT "id", "email" FROM "public"."User" WHERE "email" = $1', 'postgresql'), 'SELECT "id", "email" FROM "public"."User" WHERE "email" = ?', 'double quotes name things in Postgres');
+  assert.equal(sqlShape('SELECT * FROM users WHERE name = "ann"', 'mysql'), 'SELECT * FROM users WHERE name = ?', 'and hold values in MySQL');
   assert.equal(mssqlErrorText(1205), 'SQL Server: deadlock: the transaction was chosen as the deadlock victim');
   assert.deepEqual(['Transaction (Process ID 54) was deadlocked on lock resources with another process', 'Violation of PRIMARY KEY constraint \'PK_Orders\'. Cannot insert duplicate key in object \'dbo.Orders\'.',
     'Execution Timeout Expired.', 'Lock request time out period exceeded.', 'Cannot insert the value NULL into column \'Total\'', 'Login failed for user \'shop\'.',

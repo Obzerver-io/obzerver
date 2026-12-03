@@ -16,6 +16,7 @@ export const KIND_STYLE: Record<string, { color: string; label: string; Icon: an
   function: { color: '#d55181', label: 'Function', Icon: Box },
   custom: { color: '#c98500', label: 'Custom span', Icon: Code2 },
   db: { color: '#d95926', label: 'Database', Icon: Database },
+  orm: { color: '#e08a3c', label: 'Prisma call', Icon: Database },
   http: { color: '#e66767', label: 'Outbound HTTP', Icon: Globe },
   graphql: { color: '#e86fc4', label: 'GraphQL operation', Icon: Braces },
   resolver: { color: '#b48af0', label: 'Resolver', Icon: Network },
@@ -154,7 +155,7 @@ export function Waterfall({ spans, logs = [], highlightSelf = true }: { spans: W
                   </button>
                 ) : <span className="w-[13px] shrink-0" />}
                 <st.Icon size={12} style={{ color: st.color }} className="shrink-0" />
-                <span className={`truncate ${s.kind === 'db' ? 'mono text-[11.5px]' : ''}`} title={s.name}>{s.name}</span>
+                <span className={`truncate ${s.kind === 'db' || s.kind === 'orm' ? 'mono text-[11.5px]' : ''}`} title={s.name}>{s.name}</span>
                 {s.count && s.count > 1 && <span className="pill !text-[10px] !py-0" style={{ color: '#ffc85a', borderColor: '#5a4512' }}>×{s.count}</span>}
                 {multiService && s.root && s.service && <span className="pill !text-[10px] !py-0">{s.service}</span>}
                 {s.error && <AlertTriangle size={12} className="shrink-0" style={{ color: '#ff7070' }} />}

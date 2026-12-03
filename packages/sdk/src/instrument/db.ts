@@ -1,4 +1,4 @@
-import { startSpan, isThenable, type Span } from '../context';
+import { als, startSpan, isThenable, type Span } from '../context';
 
 const kPatched = Symbol.for('obzerver.db.patched');
 
@@ -6,11 +6,14 @@ type AnyFn = ((...a: any[]) => any) & { [kPatched]?: boolean };
 type Emitterish = { once(ev: string, fn: (...a: any[]) => void): unknown };
 const isEmitter = (v: unknown): v is Emitterish => !!v && typeof (v as Emitterish).once === 'function';
 
-/** Strip literal values from a statement so nothing sensitive leaves the process. */
-export function normalizeSql(sql: string): string {
-  return String(sql)
-    .replace(/'(?:[^'\\]|\\.|'')*'/g, '?')
-    .replace(/"(?:[^"\\]|\\.)*"(?=\s*(?:=|,|\)|$))/g, '?')
+/**
+ * Strip literal values from a statement so nothing sensitive leaves the process. Double quotes hold a value only in
+ * MySQL; elsewhere ("User"."email" in Postgres, SQLite, SQL Server) they quote names, which stay.
+ */
+export function normalizeSql(sql: string, system?: string): string {
+  let s = String(sql).replace(/'(?:[^'\\]|\\.|'')*'/g, '?');
+  if (system === 'mysql') s = s.replace(/"(?:[^"\\]|\\.)*"(?=\s*(?:=|,|\)|$))/g, '?');
+  return s
     .replace(/\$\d+/g, '?')
     .replace(/\b\d+(?:\.\d+)?\b/g, '?')
     .replace(/\(\s*\?(?:\s*,\s*\?)+\s*\)/g, '(?)')
@@ -23,14 +26,55 @@ export function normalizeSql(sql: string): string {
 export function summarizeSql(sql: string): string {
   const s = String(sql).trim();
   const verb = (/^\s*(\w+)/.exec(s)?.[1] ?? 'QUERY').toUpperCase();
-  const table = /\b(?:from|into|update|join|table)\s+[`"[]?([\w.]+)/i.exec(s)?.[1];
-  return table ? `${verb} ${table.replace(/^public\./, '')}` : verb;
+  // The table's own name: quoted or not, without its schema (`main`.`User`, "public"."orders", [dbo].[Orders]).
+  const ref = /\b(?:from|into|update|join|table)\s+((?:[`"[]?[\w$-]+[`"\]]?\s*\.\s*)*[`"[]?[\w$-]+[`"\]]?)/i.exec(s)?.[1];
+  const table = ref?.split('.').pop()?.replace(/[`"[\]\s]/g, '');
+  return table ? `${verb} ${table}` : verb;
+}
+
+/** True while a span that already stands for this database call is open (Prisma's db_query), so a driver patch adds none. */
+export function insideDbSpan(): boolean {
+  const s = als.getStore()?.span;
+  return !!s && s.kind === 'db' && s.end === null;
+}
+
+/** ORMs and query builders told apart by where a driver call comes from (their package in the call stack). */
+const ORMS: Array<[string, RegExp]> = [
+  ['drizzle', /[\\/]node_modules[\\/]drizzle-orm[\\/]/], ['typeorm', /[\\/]node_modules[\\/]typeorm[\\/]/], ['sequelize', /[\\/]node_modules[\\/]sequelize[\\/]/],
+  ['mikro-orm', /[\\/]node_modules[\\/]@mikro-orm[\\/]/], ['kysely', /[\\/]node_modules[\\/]kysely[\\/]/], ['knex', /[\\/]node_modules[\\/]knex[\\/]/],
+];
+/** One stack per statement shape, not per call: the same statement always comes from the same place. */
+const ormByStatement = new Map<string, string | null>();
+
+function ormFromStack(statement: string): string | null {
+  const hit = ormByStatement.get(statement);
+  if (hit !== undefined) return hit;
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 40;
+  const stack = new Error().stack ?? '';
+  Error.stackTraceLimit = limit;
+  const orm = ORMS.find(([, re]) => re.test(stack))?.[0] ?? null;
+  if (ormByStatement.size > 2000) ormByStatement.clear();
+  ormByStatement.set(statement, orm);
+  return orm;
+}
+
+/**
+ * Which ORM a driver's query came from. Inside a Prisma operation it belongs to that call (BEGIN and COMMIT run outside
+ * Prisma's db_query); otherwise the call stack says whether Drizzle, TypeORM, Sequelize… sent it.
+ */
+export function ormOf(statement?: string): Record<string, unknown> {
+  const s = als.getStore()?.span;
+  if (s && s.kind === 'orm' && s.end === null) return { orm: s.attrs.orm, via: s.name };
+  const orm = statement ? ormFromStack(statement) : null;
+  return orm ? { orm } : {};
 }
 
 function dbSpan(system: 'postgres' | 'mysql' | 'redis', statement: string, extra: Record<string, unknown>): Span | null {
+  if (insideDbSpan()) return null;
   if (system === 'redis') return startSpan(`redis ${statement}`, 'db', { system, statement, ...extra });
-  const norm = normalizeSql(statement);
-  return startSpan(summarizeSql(norm), 'db', { system, statement: norm, ...extra });
+  const norm = normalizeSql(statement, system);
+  return startSpan(summarizeSql(norm), 'db', { system, statement: norm, ...extra, ...ormOf(norm) });
 }
 
 /** Wrap the trailing callback of a driver call so it finishes the span. */

@@ -689,7 +689,7 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
 
   // Where the time goes for this operation (own time per span name)
   const breakdown = spanBreakdown(db, w, name, service);
-  const links = breakdown.some((b) => b.kind === 'db' || b.kind === 'http') ? breakdownLinks(db, w, name, service) : new Map();
+  const links = breakdown.some((b) => b.kind === 'db' || b.kind === 'orm' || b.kind === 'http') ? breakdownLinks(db, w, name, service) : new Map();
   const sampled = db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces INDEXED BY traces_window WHERE kind = ? AND name = ? AND sampled = 1 AND ${s.sql}${svcCond}`, kind, name, ...s.args, ...svcArgs)!.n || 1;
   const errors = db.all(`SELECT fingerprint, class, MAX(message) message, COUNT(*) n, MIN(handled) handled FROM errors WHERE operation = ? AND ${s.sql}${svcCond} GROUP BY fingerprint ORDER BY n DESC LIMIT 10`, name, ...s.args, ...svcArgs);
   const hf = { series: 'op' as const, kind, service, name };
@@ -1047,14 +1047,15 @@ function slowestOf(rows: CallRow[], detail?: (r: CallRow) => string | null, n = 
 
 const ERROR_KINDS: Array<[string, RegExp]> = [
   ['deadlock', /deadlock/i],
-  ['lock wait', /lock wait|could not obtain lock|lock_timeout|lock timeout|lock request time ?out/i],
+  ['lock wait', /lock wait|could not obtain lock|lock_timeout|lock timeout|lock request time ?out|database is locked|SQLITE_BUSY/i],
   ['timeout', /time(?:d)?\s?out|ETIMEDOUT|statement timeout|canceling statement|DEADLINE_EXCEEDED|MaxTimeMSExpired|exceeded time limit/i],
   ['unique', /unique|duplicate (?:key|entry)|ER_DUP_ENTRY|E11000|violation of primary key/i],
   ['foreign key', /foreign key/i],
-  ['not null', /not-null|null value in column|cannot be null|cannot insert the value null/i],
-  ['connection', /ECONNREFUSED|ECONNRESET|EPIPE|ENOTFOUND|EAI_AGAIN|connection (?:terminated|refused|reset|closed)|too many (?:clients|connections)|socket hang up|getaddrinfo|network-related|instance-specific error|transport-level error/i],
-  ['syntax', /syntax error|ER_PARSE_ERROR/i],
-  ['permission', /permission denied|access denied|not authorized|NOAUTH|WRONGPASS|login failed|cannot open (?:the )?database/i],
+  ['not null', /not-null|null value in column|cannot be null|cannot insert the value null|NOT NULL constraint|null constraint violation|^P2011\b/i],
+  ['not found', /^P20(?:01|15|25)\b|No record was found|records? (?:that were )?required but not found/i],
+  ['connection', /ECONNREFUSED|ECONNRESET|EPIPE|ENOTFOUND|EAI_AGAIN|connection (?:terminated|refused|reset|closed)|too many (?:clients|connections)|socket hang up|getaddrinfo|network-related|instance-specific error|transport-level error|^P10(?:01|02|17)\b|can't reach database server/i],
+  ['syntax', /syntax error|ER_PARSE_ERROR|no such (?:table|column)/i],
+  ['permission', /permission denied|access denied|not authorized|NOAUTH|WRONGPASS|login failed|cannot open (?:the )?database|^P1000\b|authentication failed against/i],
   ['server error', /^HTTP 5\d\d$|^gRPC (UNAVAILABLE|INTERNAL|UNKNOWN|DATA_LOSS|UNIMPLEMENTED)\b/],
 ];
 /** What kind of failure a message describes: deadlock, timeout, unique violation, connection… */
@@ -1095,20 +1096,34 @@ function rowStats(rows: CallRow[]) {
  * One query's page: its numbers over the window, latency and calls over time, the requests and jobs that run it,
  * and its slowest calls (from the spans kept for sampled, slow and failed executions, like the Queries list).
  */
+/** The SQL a Prisma call runs, each statement with its calls per Prisma call and its share of the time. */
+function sqlOfOrm(db: Db, w: Window, service: string, op: string) {
+  const s = scope(w);
+  const rows = db.all<{ system: string | null; statement: string | null; name: string; n: number; t: number; e: number; per: number }>(
+    `SELECT system, statement, name, SUM(MAX(count, 1)) n, SUM(duration) t, SUM(error) e, COUNT(DISTINCT trace_row) per FROM spans
+     WHERE kind = 'db' AND via = ? AND service = ? AND ${s.sql} GROUP BY system, statement, name ORDER BY t DESC LIMIT 30`, op, service, ...s.args);
+  const total = rows.reduce((n, r) => n + r.t, 0) || 1;
+  return rows.map((r) => ({
+    id: queryId(service, r.system, r.statement || r.name), name: r.name, statement: r.statement || r.name, system: r.system,
+    calls: r.n, avg: round(r.t / Math.max(r.n, 1)), total: round0(r.t, 0), share: round((r.t / total) * 100, 1), errors: r.e,
+  }));
+}
+
 export function queryDetail(db: Db, w: Window, id: string) {
   const s = scope(w, 's');
-  const keys = db.all<{ service: string; system: string | null; statement: string | null; name: string }>(
-    `SELECT DISTINCT s.service, s.system, s.statement, s.name FROM spans s WHERE s.kind = 'db' AND ${s.sql}`, ...s.args);
+  const keys = db.all<{ service: string; system: string | null; statement: string | null; name: string; kind: string; orm: string | null }>(
+    `SELECT DISTINCT s.service, s.system, s.statement, s.name, s.kind, s.orm FROM spans s WHERE s.kind IN ('db', 'orm') AND ${s.sql}`, ...s.args);
   const key = keys.find((k) => queryId(k.service, k.system, k.statement || k.name) === id);
   if (!key) return { found: false as const, id };
   const rows = db.all<CallRow>(
     `SELECT s.service, s.name, s.count, s.duration, s.error, s.error_text, s.rows, s.ts, s.trace_row, s.operation, t.kind tkind, t.duration tdur
      FROM spans s LEFT JOIN traces t ON t.id = s.trace_row
-     WHERE s.kind = 'db' AND ${s.sql} AND s.service = ? AND COALESCE(s.system, '') = ? AND ${key.statement === null ? 's.statement IS NULL AND s.name = ?' : 's.statement = ?'}`,
-    ...s.args, key.service, key.system || '', key.statement ?? key.name);
+     WHERE s.kind = ? AND ${s.sql} AND s.service = ? AND COALESCE(s.system, '') = ? AND ${key.statement === null ? 's.statement IS NULL AND s.name = ?' : 's.statement = ?'}`,
+    key.kind, ...s.args, key.service, key.system || '', key.statement ?? key.name);
   const p = perCall(rows);
   return {
-    found: true as const, id, service: key.service, system: key.system, name: key.name, statement: key.statement || key.name,
+    found: true as const, id, service: key.service, system: key.system, kind: key.kind, orm: key.orm, name: key.name, statement: key.statement || key.name,
+    sql: key.kind === 'orm' ? sqlOfOrm(db, w, key.service, key.statement || key.name) : undefined,
     stats: callStats(w, p),
     nPlusOne: maxOf(p.perList) >= 10,
     series: series(p.timed, w),
@@ -1198,9 +1213,9 @@ function breakdownLinks(db: Db, w: Window, operation: string, service?: string):
   const extra = service ? ' AND service = ?' : '';
   const out = new Map<string, { to: 'query' | 'outbound'; id: string; t: number }>();
   const keep = (k: string, v: { to: 'query' | 'outbound'; id: string; t: number }) => { const x = out.get(k); if (!x || v.t > x.t) out.set(k, v); };
-  for (const r of db.all<{ service: string; system: string | null; statement: string | null; name: string; t: number }>(
-    `SELECT service, system, statement, name, SUM(duration) t FROM spans WHERE kind = 'db' AND operation = ? AND ${s.sql}${extra} GROUP BY service, system, statement, name`,
-    operation, ...s.args, ...(service ? [service] : []))) keep(`${r.name}\u0000db`, { to: 'query', id: queryId(r.service, r.system, r.statement || r.name), t: r.t });
+  for (const r of db.all<{ service: string; system: string | null; statement: string | null; name: string; kind: string; t: number }>(
+    `SELECT service, system, statement, name, kind, SUM(duration) t FROM spans WHERE kind IN ('db', 'orm') AND operation = ? AND ${s.sql}${extra} GROUP BY service, system, statement, name, kind`,
+    operation, ...s.args, ...(service ? [service] : []))) keep(`${r.name}\u0000${r.kind}`, { to: 'query', id: queryId(r.service, r.system, r.statement || r.name), t: r.t });
   for (const r of db.all<{ service: string; host: string | null; name: string; t: number }>(
     `SELECT service, host, name, SUM(duration) t FROM spans WHERE kind = 'http' AND operation = ? AND ${s.sql}${extra} GROUP BY service, host, name`,
     operation, ...s.args, ...(service ? [service] : []))) keep(`${r.name}\u0000http`, { to: 'outbound', id: outboundId(r.service, r.host || r.name), t: r.t });
@@ -1209,9 +1224,10 @@ function breakdownLinks(db: Db, w: Window, operation: string, service?: string):
 
 export function queries(db: Db, w: Window) {
   const s = scope(w);
-  const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number; error: number }>(
-    `SELECT service, system, name, statement, count, duration, trace_row, error FROM spans WHERE kind = 'db' AND ${s.sql}`, ...s.args);
-  return [...group(rows, (r) => `${r.service}\u0000${r.system}\u0000${r.statement || r.name}`).values()].map((g) => {
+  // Prisma calls ("orm" spans) are queries of their own; the SQL a Prisma call ran is listed on its page, not here again.
+  const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number; error: number; orm: string | null; kind: string }>(
+    `SELECT service, system, name, statement, count, duration, trace_row, error, orm, kind FROM spans WHERE ((kind = 'db' AND via IS NULL) OR kind = 'orm') AND ${s.sql}`, ...s.args);
+  return [...group(rows, (r) => `${r.kind}\u0000${r.service}\u0000${r.system}\u0000${r.statement || r.name}`).values()].map((g) => {
     const per = new Map<number, number>();
     let calls = 0, errors = 0;
     const d: number[] = [];
@@ -1227,7 +1243,7 @@ export function queries(db: Db, w: Window) {
     const first = g[0];
     return {
       id: queryId(first.service, first.system, first.statement || first.name),
-      service: first.service, system: first.system, name: first.name, statement: first.statement || first.name, calls, avg: round(avg(d)), p95: round(percentile(d, 95)),
+      service: first.service, system: first.system, orm: g.find((r) => r.orm)?.orm ?? null, kind: first.kind, name: first.name, statement: first.statement || first.name, calls, avg: round(avg(d)), p95: round(percentile(d, 95)),
       total: round0(sum(d) * (calls / d.length), 0), traces: perList.length, perRequest: round(avg(perList), 1), maxPerRequest: maxOf(perList),
       nPlusOne: maxOf(perList) >= 10, errors, failureRate: calls ? round((errors / calls) * 100, 2) : 0,
     };

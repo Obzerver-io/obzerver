@@ -160,6 +160,13 @@ async function main() {
   if (distributed) await shot('execution-distributed', `/executions/${distributed.id}`);
   if (failed) await shot('execution-error', `/executions/${failed.id}`, async () => { await page.locator('text=/source|Stack/i').first().scrollIntoViewIfNeeded().catch(() => {}); });
   await shot('operation', `/operations/http/shop-api/${encodeURIComponent('POST /checkout')}?range=24h`);
+  // Queries: Prisma calls beside plain SQL (with the ORM that sent it), and a Prisma call in a loop with the SQL it runs.
+  await shot('queries', '/queries?range=24h');
+  await shot('query-prisma', '/queries?range=24h&service=accounts-api', async () => {
+    await page.locator('tbody tr', { hasText: 'Payment.findFirst' }).first().click();
+    await page.locator('text=SQL it runs').first().waitFor();
+    await wait(600);
+  });
   await shot('releases', '/releases?range=24h&service=shop-api&version=1.5.0');
   await shot('profiler', '/profiler?range=24h', async () => { await page.locator('h2', { hasText: 'Memory' }).first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' })); await wait(300); });
   await shot('secrets', `/secrets?range=24h${secret ? `&fp=${secret.fingerprint}` : ''}`);

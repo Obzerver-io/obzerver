@@ -1,3 +1,5 @@
+import { subscribePostgresJs, patchPostgresJs, patchBetterSqlite3, patchLibsql, patchPlanetscale } from './instrument/drivers';
+import { installPrisma } from './instrument/prisma';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -61,13 +63,19 @@ export function shapeOf(v: unknown, depth = 0, indent = ''): string {
 }
 
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
-const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston', '@grpc/grpc-js', 'mongodb'] as const;
+const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database'] as const;
 /** Packages that ship separate ESM builds: ESM imports are routed to the patched CommonJS copy. */
 // Packages whose ESM imports are routed through the resolve hook so they get patched
 // (dual packages would otherwise load an unpatched ESM copy, and CJS-only ones can
 // bypass Module._load when imported from ESM).
-const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston', '@grpc/grpc-js', 'mongodb']);
+const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database']);
 type ModuleName = typeof MODULE_NAMES[number];
+/** Packages whose patch needs the path of the file that was loaded (to reach files next to it, or to tell builds apart). */
+const NEEDS_FILE = new Set<string>(['graphql', 'pino', 'postgres', '@libsql/client']);
+/** The `instrument` option that turns each package on or off, where it isn't the package's own name. */
+const OPTION_OF: Partial<Record<ModuleName, string>> = {
+  'node-cron': 'nodeCron', '@grpc/grpc-js': 'grpc', 'better-sqlite3': 'betterSqlite3', '@libsql/client': 'libsql', '@neondatabase/serverless': 'neon', '@planetscale/database': 'planetscale',
+};
 
 interface PackageJson { name?: string; version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
 
@@ -135,7 +143,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, ...(options.instrument || {}) },
   };
 }
 
@@ -253,6 +261,8 @@ export class Agent implements AgentHooks {
     if (o.instrument.fetch) patchFetch(this);
     if (o.forwardLogs && o.instrument.console) patchConsole(this);
     this.hookModules();
+    if (o.instrument.prisma && installPrisma(() => this.frameworks.add('prisma'))) this.debug('prisma: tracing helper registered');
+    if (o.instrument.postgres) subscribePostgresJs();
     this.runtime = new RuntimeSampler(this, o.runtimeMetricsInterval);
     this.metrics = new Metrics(this, 10000);
     this.installProcessHooks();
@@ -278,6 +288,12 @@ export class Agent implements AgentHooks {
       else if (name === 'winston' && ins.winston && this.options.forwardLogs && patchWinston(exportsObj, this)) this.frameworks.add('winston');
       else if (name === '@grpc/grpc-js' && ins.grpc && patchGrpc(exportsObj, this)) this.frameworks.add('grpc');
       else if (name === 'mongodb' && ins.mongodb && patchMongo(exportsObj, this)) this.frameworks.add('mongodb');
+      // postgres.js 3 ships a CommonJS build to patch; 4 reports through its diagnostics channel (subscribed at start).
+      else if (name === 'postgres' && ins.postgres && file && /[\\/]cjs[\\/]/.test(file) && patchPostgresJs(file)) this.frameworks.add('postgres');
+      else if (name === 'better-sqlite3' && ins.betterSqlite3 && patchBetterSqlite3(exportsObj)) this.frameworks.add('better-sqlite3');
+      else if (name === '@libsql/client' && ins.libsql && patchLibsql(file)) this.frameworks.add('libsql');
+      else if (name === '@neondatabase/serverless' && ins.neon && patchPg(exportsObj)) this.frameworks.add('neon');
+      else if (name === '@planetscale/database' && ins.planetscale && patchPlanetscale(exportsObj)) this.frameworks.add('planetscale');
       this.patched.add(exportsObj);
     } catch (e) { this.debug(`failed to instrument ${name}`, e); }
     return exportsObj;
@@ -326,7 +342,7 @@ export class Agent implements AgentHooks {
       const load = function (this: unknown, request: string, ...rest: unknown[]) {
         // App files (relative or absolute paths) may hold classes to auto-instrument.
         let file: string | null = null;
-        if (request === 'graphql' || request === 'pino' || (agent.autoMatch && (request.startsWith('.') || path.isAbsolute(request)))) {
+        if (NEEDS_FILE.has(request) || (agent.autoMatch && (request.startsWith('.') || path.isAbsolute(request)))) {
           try { file = Module._resolveFilename(request, rest[0], rest[1] as boolean | undefined); } catch { /* let load throw */ }
         }
         const out = origLoad.call(this, request, ...rest);
@@ -393,8 +409,8 @@ export class Agent implements AgentHooks {
   }
 
   private isEnabled(name: ModuleName): boolean {
-    const ins = this.options.instrument;
-    return name === 'node-cron' ? ins.nodeCron : (ins as Record<string, boolean>)[name] ?? false;
+    const ins = this.options.instrument as Record<string, boolean>;
+    return ins[OPTION_OF[name] ?? name] ?? false;
   }
 
   // ---------------------------------------------------------------- http

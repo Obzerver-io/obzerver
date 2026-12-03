@@ -2,6 +2,32 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.20.3
+
+ORMs and the drivers under them: Prisma, Drizzle, and five more database drivers, with no setup.
+
+### Added
+- **Prisma, any version, no setup.** Obzerver registers itself as Prisma's tracing helper (the hook `@prisma/instrumentation` uses), so nothing is installed or configured:
+  - each Prisma call is a query of its own, named `User.findMany`, with the SQL it ran under it in the waterfall;
+  - Prisma 7 (and 6.16+ with driver adapters) and older versions on the Rust engine are both covered; before this release, Prisma ≤6.15 showed no queries at all;
+  - with an adapter (`@prisma/adapter-pg`, `-better-sqlite3`…), the driver underneath doesn't record the same query a second time.
+- **Prisma on the Queries page:** one row per Prisma call, pilled `Prisma · PostgreSQL`, with calls, p95, failures, rows and N+1 as for any query. Its page has a **SQL it runs** card: each statement behind the call, how often per call and its share of the time, each opening its own page. The SQL a Prisma call ran is counted under the call, not again on the list, and "In database" counts the SQL's time only once.
+- **N+1 in Prisma calls:** `Payment.findFirst` 12 times in one request is called out, with the fix in Prisma's terms (`findMany({ where: { id: { in: ids } } })`, `include`, `createMany`).
+- **Prisma errors explained:** `P2002 Unique constraint failed on the fields: (`email`)` instead of Prisma's multi-line message, and Prisma's codes sort into the error kinds (unique, not found, connection, timeout…).
+- **Five more drivers**, each query with its values taken out, rows and errors:
+  - **postgres.js** (`postgres`): version 4 through its diagnostics channel, version 3 patched;
+  - **better-sqlite3**: prepared statements (`run`, `get`, `all`, `iterate`) and `exec`;
+  - **@libsql/client** (Turso): `execute` and `batch`, on files, HTTP and WebSockets;
+  - **@neondatabase/serverless**: `Pool`/`Client`, and `neon()` over HTTP, recorded as the query it carries rather than an outbound call;
+  - **@planetscale/database**: `execute`.
+- **Drizzle** (and Knex, Kysely, TypeORM, Sequelize, MikroORM): their queries are the drivers' queries, now labelled with the ORM that sent them (`Drizzle · SQLite`), from where the call came from (one look per statement shape). Drizzle's N+1 hint points at `inArray()` and `with: { … }`.
+- **Demo data:** an Express app on Prisma (with an N+1 loop and duplicate sign-ups) and a Fastify app on Drizzle and Turso.
+
+### Fixed
+- **Double-quoted names kept in SQL:** `"User"."email"` was taken for a value and turned into `?` (in the SDK and for OpenTelemetry statements), which hid table names in Drizzle's and Prisma's SQL. Double quotes are values only in MySQL now.
+- **Queries named by their table when quoted with a schema:** `` `main`.`User` `` and `"public"."orders"` are named `SELECT User` and `INSERT orders`.
+- **gRPC in ESM apps:** `import` of `@grpc/grpc-js` wasn't routed to the instrumented copy, so ESM apps recorded no gRPC calls.
+
 ## v0.20.2
 
 ### Changed

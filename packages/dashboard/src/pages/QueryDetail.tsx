@@ -1,9 +1,9 @@
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ChevronLeft, Database } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc } from '../lib/format';
-import { SYSTEM_LABELS as SYSTEMS } from '../components/ui';
+import { dbLabel } from '../components/ui';
 import { CallersCard, SlowestCard, ErrorsCard, NPlusOneCallout, batchingHint } from '../components/calls';
 import { Card, Spinner, ErrorBox, PageHeader, Stat, Empty, StateTag, CopyButton } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
@@ -36,19 +36,22 @@ export default function QueryDetail() {
     { key: 'avg', label: 'Average', color: SERIES[0], type: 'line' as const },
     { key: 'p50', label: 'Median', color: SERIES[2], type: 'line' as const, dashed: true },
   ];
-  const system = SYSTEMS[String(data.system || '').toLowerCase()] || data.system || 'database';
+  const system = dbLabel(data.system, data.orm);
+  const prisma = data.kind === 'orm';
   return (
     <div className="flex flex-col gap-4">
       {back}
       <PageHeader icon={<Database size={18} className="text-brand" />}
         title={<span className="inline-flex items-center gap-2.5"><span className="mono">{data.name}</span>{data.nPlusOne && <StateTag kind="serious">N+1 suspect</StateTag>}</span>}
-        sub={<span>{data.service} · {system} query</span>} />
+        sub={<span>{data.service} · {prisma ? `${system} call` : `${system} query`}</span>} />
 
-      <NPlusOneCallout callers={data.callers} what="query" hint={batchingHint(data.system, data.statement)} />
+      <NPlusOneCallout callers={data.callers} what={prisma ? 'Prisma call' : 'query'} hint={batchingHint(data.system, data.statement, data.orm)} />
 
-      <Card title="Statement" sub="literal values replaced with ? before it's stored" right={<CopyButton text={data.statement} className="btn btn-ghost h-6 px-1.5 text-[11.5px]" label="" />}>
-        <Sql text={data.statement} />
-      </Card>
+      {prisma
+        ? <OrmSqlCard rows={data.sql || []} calls={s.calls} />
+        : <Card title="Statement" sub="literal values replaced with ? before it's stored" right={<CopyButton text={data.statement} className="btn btn-ghost h-6 px-1.5 text-[11.5px]" label="" />}>
+            <Sql text={data.statement} />
+          </Card>}
 
       <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
         <Stat label="Calls" value={num(s.calls)} sub={`${num(s.rpm)} per min`} spark={pts.map((p: any) => p.count)} />
@@ -71,5 +74,32 @@ export default function QueryDetail() {
       <SlowestCard rows={data.slowest || []} />
       <div className="text-mute text-[11.5px] -mt-2">Counted from the spans kept for sampled, slow and failed executions.</div>
     </div>
+  );
+}
+
+/** A Prisma call's SQL: each statement it runs, how often per call, and its share of the call's database time. */
+function OrmSqlCard({ rows, calls }: { rows: any[]; calls: number }) {
+  const nav = useNavigate();
+  const link = useLinkQS();
+  return (
+    <Card title="SQL it runs" sub="the statements behind this Prisma call, values replaced with ?; open one for its own numbers">
+      {!rows.length ? <div className="text-mute text-[12.5px] py-2">No SQL recorded for this call in the selected range.</div> : (
+        <div className="flex flex-col divide-y divide-line">
+          {rows.map((r) => (
+            <button key={r.id} type="button" onClick={() => nav(link(`/queries/${r.id}`))} className="text-left py-2.5 flex flex-col gap-1.5 hover:bg-[#15151c] -mx-2 px-2 rounded-md">
+              <div className="flex items-center gap-3 text-[12.5px]">
+                <span className="mono font-medium">{r.name}</span>
+                <span className="text-mute">{num(calls ? r.calls / calls : 0)}× per call · avg {ms(r.avg)}{r.errors ? <span style={{ color: '#ff8a8a' }}> · {num(r.errors)} failed</span> : null}</span>
+                <span className="ml-auto flex items-center gap-2 shrink-0">
+                  <span className="w-[120px] h-1.5 rounded-full bg-[#22222b] overflow-hidden"><span className="block h-full rounded-full" style={{ width: `${Math.max(2, r.share)}%`, background: '#d95926' }} /></span>
+                  <span className="w-12 text-right tabular-nums text-ink2">{pct(r.share)}</span>
+                </span>
+              </div>
+              <span className="mono text-[11.5px] text-ink2 truncate">{r.statement}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 }

@@ -240,6 +240,54 @@ test('a query\'s page: numbers per call (collapsed spans counted by call), its c
   assert.equal(Q.queryDetail(db, { from: now - 100 * 86400e3, to: now - 99 * 86400e3, service: null }, row.id).found, false, 'not in that window');
 });
 
+test('Prisma calls are queries of their own: their SQL is listed on their page, not again on the list; nothing is counted twice', () => {
+  const at = now - 20 * 60e3;
+  const FIND = 'SELECT "public"."User"."id" FROM "public"."User" WHERE "public"."User"."id" = ? LIMIT ?';
+  const POSTS = 'SELECT "public"."Post"."id" FROM "public"."Post" WHERE "public"."Post"."userId" IN (?)';
+  const RAW = 'SELECT count(*) FROM "Order"';
+  const orm = (id: string, name: string, start: number, duration: number, more: Json = {}) => ({ id, parentId: 'r', name, kind: 'orm', start, duration, self: 1, attrs: { orm: 'prisma', statement: name, system: 'postgres' }, ...more });
+  const sql = (id: string, parent: string, via: string, statement: string, start: number, duration: number, more: Json = {}) =>
+    ({ id, parentId: parent, name: statement.includes('Post') ? 'SELECT Post' : 'SELECT User', kind: 'db', start, duration, self: duration, attrs: { system: 'postgres', statement, orm: 'prisma', via }, ...more });
+  const req = (i: number, spans: Json[]) => one({ name: 'GET /users', kind: 'http', method: 'GET', route: '/users', ts: at + i * 60e3, duration: 100, sampled: true,
+    spans: [{ id: 'r', parentId: null, name: 'root', kind: 'http', start: 0, duration: 100, self: 10 }, ...spans] });
+  ingest({ sdk: { name: 't', version: '0' }, service: { id: 'psvc', instance: 'p', environment: 'production' }, traces: [
+    req(0, [orm('o1', 'User.findMany', 1, 30), sql('s1', 'o1', 'User.findMany', FIND, 2, 12), sql('s2', 'o1', 'User.findMany', POSTS, 15, 14),
+      { id: 'raw', parentId: 'r', name: 'SELECT Order', kind: 'db', start: 40, duration: 6, self: 6, attrs: { system: 'postgres', statement: RAW } }]),
+    req(1, [orm('o2', 'User.findMany', 1, 20), sql('s3', 'o2', 'User.findMany', FIND, 2, 8), sql('s4', 'o2', 'User.findMany', POSTS, 11, 8),
+      ...Array.from({ length: 12 }, (_, k) => orm(`f${k}`, 'Post.findUnique', 30 + k * 3, 2)),
+      { ...orm('bad', 'User.create', 80, 5), error: 'P2002 Unique constraint failed on the fields: (`email`)' }]),
+    req(2, [{ id: 'dz', parentId: 'r', name: 'SELECT orders', kind: 'db', start: 1, duration: 4, self: 4, attrs: { system: 'postgres', statement: 'select "id" from "orders" where "id" = $1', orm: 'drizzle' } }]),
+  ] } as never);
+  const w: Q.Window = { from: now - 3600e3, to: now, service: 'psvc' };
+  const list = Q.queries(db, w) as Json[];
+  assert.deepEqual(list.map((r) => [r.name, r.kind, r.orm, r.calls]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))), [
+    ['Post.findUnique', 'orm', 'prisma', 12], ['SELECT Order', 'db', null, 1], ['SELECT orders', 'db', 'drizzle', 1], ['User.create', 'orm', 'prisma', 1], ['User.findMany', 'orm', 'prisma', 2],
+  ], 'Prisma calls and the SQL nothing above ran; the Prisma calls\' own SQL is not listed again');
+  const loop = list.find((r) => r.name === 'Post.findUnique')!;
+  assert.equal(loop.nPlusOne, true, 'a Prisma call in a loop is an N+1');
+  assert.equal(list.find((r) => r.name === 'User.create')!.errors, 1);
+
+  const d = Q.queryDetail(db, w, list.find((r) => r.name === 'User.findMany')!.id) as Json;
+  assert.deepEqual([d.found, d.kind, d.orm, d.statement, d.stats.calls], [true, 'orm', 'prisma', 'User.findMany', 2]);
+  assert.deepEqual(d.sql.map((x: Json) => [x.name, x.statement, x.calls, x.total, x.share]), [
+    ['SELECT Post', POSTS, 2, 22, 52.4], ['SELECT User', FIND, 2, 20, 47.6],
+  ], 'the SQL it runs, costliest first, with its share');
+  assert.equal(d.sql[0].id, Q.queryId('psvc', 'postgres', POSTS));
+  assert.equal((Q.queryDetail(db, w, d.sql[0].id) as Json).found, true, 'each statement still has a page');
+  const create = Q.queryDetail(db, w, list.find((r) => r.name === 'User.create')!.id) as Json;
+  assert.deepEqual(create.errors.map((e: Json) => [e.kind, e.message]), [['unique', 'P2002 Unique constraint failed on the fields: (`email`)']], 'Prisma\'s code survives grouping');
+  assert.equal(Q.errorKind('P2025 An operation failed because it depends on one or more records that were required but not found.'), 'not found');
+  assert.equal(Q.errorKind("P1001 Can't reach database server at `db:5432`"), 'connection');
+  assert.equal(Q.errorKind('SQLITE_BUSY: database is locked'), 'lock wait');
+  assert.equal(Q.errorKind('NOT NULL constraint failed: User.email'), 'not null');
+
+  // In database: the SQL's time, not the Prisma call's on top of it.
+  const share = Q.dbShares(db, w).get('psvc\u0000GET /users');
+  assert.equal(share, Math.round(((12 + 14 + 6 + 8 + 8 + 4) / 300) * 1000) / 10, "the SQL's 52ms over three requests");
+  const op = Q.operation(db, w, { kind: 'http', name: 'GET /users', service: 'psvc' }) as Json;
+  assert.deepEqual(op.breakdown.find((b: Json) => b.name === 'User.findMany').link, { to: 'query', id: list.find((r) => r.name === 'User.findMany')!.id }, 'the route links to the Prisma call');
+});
+
 test('outbound: endpoints with ids replaced, status classes, a page per host with callers and slowest calls', () => {
   assert.equal(Q.endpointTemplate('https://api.stripe.com/v1/payment_intents/pi_3NxA9bC2eZvKYlo2abcd/confirm'), '/v1/payment_intents/:id/confirm');
   assert.equal(Q.endpointTemplate('https://x.io/users/42/orders/7c9e6679-7425-40de-944b-e07fc1f90ae7?expand=1'), '/users/:id/orders/:id');

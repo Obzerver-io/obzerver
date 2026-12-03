@@ -3,12 +3,13 @@
 // "query". Here a statement gets the shape the Node SDK gives it before it leaves the process: literals as ?, long
 // IN lists as one ?, whitespace collapsed. T-SQL is covered too: N'…' strings, @p0 parameters, [bracketed] names.
 
-/** The statement with its values taken out. */
-export function sqlShape(sql: string): string {
-  return String(sql)
+/** The statement with its values taken out. Double quotes hold a value only in MySQL; elsewhere they quote names. */
+export function sqlShape(sql: string, system?: string | null): string {
+  let s = String(sql)
     .replace(/\bN'(?:[^']|'')*'/g, '?')
-    .replace(/'(?:[^'\\]|\\.|'')*'/g, '?')
-    .replace(/"(?:[^"\\]|\\.)*"(?=\s*(?:=|,|\)|$))/g, '?')
+    .replace(/'(?:[^'\\]|\\.|'')*'/g, '?');
+  if (system === 'mysql' || system === 'mariadb') s = s.replace(/"(?:[^"\\]|\\.)*"(?=\s*(?:=|,|\)|$))/g, '?');
+  return s
     .replace(/(?<![\w\]])@[A-Za-z_][\w]*/g, '?')
     .replace(/\$\d+/g, '?')
     .replace(/(?<![\w\].])-?\b\d+(?:\.\d+)?\b/g, '?')

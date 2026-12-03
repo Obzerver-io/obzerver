@@ -149,7 +149,7 @@ function UsualStrip({ usual, current, windowMin }: { usual: any; current: any; w
 function LoopCallout({ breakdown, isJob }: { breakdown: any[]; isJob: boolean }) {
   const nav = useNavigate();
   const link = useLinkQS();
-  const loops = breakdown.filter((b) => (b.kind === 'db' || b.kind === 'http') && b.perExec >= 10).slice(0, 3);
+  const loops = breakdown.filter((b) => (b.kind === 'db' || b.kind === 'orm' || b.kind === 'http') && b.perExec >= 10).slice(0, 3);
   if (!loops.length) return null;
   return (
     <div className="rounded-[10px] border px-4 py-3 flex gap-3" style={{ borderColor: '#5a3a22', background: '#1d1510' }}>

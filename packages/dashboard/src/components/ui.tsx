@@ -360,4 +360,17 @@ export function RpcCode({ code, name }: { code?: number | null; name?: string })
 export const SYSTEM_LABELS: Record<string, string> = {
   postgres: 'PostgreSQL', postgresql: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', redis: 'Redis', mongodb: 'MongoDB',
   mssql: 'SQL Server', 'microsoft.sql_server': 'SQL Server', sqlserver: 'SQL Server', oracle: 'Oracle', sqlite: 'SQLite', cosmosdb: 'Cosmos DB',
+  libsql: 'Turso (libSQL)', cockroachdb: 'CockroachDB',
 };
+
+/** ORMs and query builders by display name. */
+export const ORM_LABELS: Record<string, string> = {
+  prisma: 'Prisma', drizzle: 'Drizzle', typeorm: 'TypeORM', sequelize: 'Sequelize', 'mikro-orm': 'MikroORM', kysely: 'Kysely', knex: 'Knex',
+};
+
+/** "Prisma · PostgreSQL", or just the database when no ORM sent the query. */
+export function dbLabel(system: string | null | undefined, orm?: string | null): string {
+  const db = system ? SYSTEM_LABELS[String(system).toLowerCase()] ?? system : null;
+  const o = orm ? ORM_LABELS[orm] ?? orm : null;
+  return [o, db].filter(Boolean).join(' · ') || 'database';
+}

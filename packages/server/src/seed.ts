@@ -204,7 +204,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     const k = `${service}|${version}|${instance}`;
     let b = batches.get(k);
     if (!b) {
-      const frameworks = service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
+      const frameworks = service === 'accounts-api' ? ['express@5', 'prisma', 'pg'] : service === 'blog-api' ? ['fastify@5', 'drizzle', 'libsql'] : service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
       b = service === 'reports-api'
         ? { sdk: { name: 'opentelemetry-dotnet', version: '1.10.0' }, service: { id: service, version, instance, environment: 'production', node: '.NET 9.0.4', frameworks: ['aspnetcore'] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] }
         : { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
@@ -272,6 +272,77 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     if (deadlock) tr.errorMessage = 'SqlException: Transaction was deadlocked';
     batch.traces.push(tr);
     if (chance(0.25) || deadlock) log(batch, ts + total, deadlock ? 'error' : 'info', deadlock ? 'Export failed for report: deadlocked on lock resources' : `Report ${route.includes('sales') ? 'sales' : 'definition'} served in ${Math.round(total)} ms`, traceId, h.id, 'Reports.Controllers.ReportsController');
+  }
+
+  /** The accounts service: Prisma on PostgreSQL. Each Prisma call is an "orm" span with the SQL it ran under it. */
+  const PRISMA_SQL: Record<string, string[]> = {
+    'User.findUnique': ['SELECT "public"."User"."id", "public"."User"."email", "public"."User"."name", "public"."User"."plan" FROM "public"."User" WHERE "public"."User"."id" = $1 LIMIT $2 OFFSET $3',
+      'SELECT "public"."Invoice"."id", "public"."Invoice"."total", "public"."Invoice"."status", "public"."Invoice"."userId" FROM "public"."Invoice" WHERE "public"."Invoice"."userId" IN ($1) OFFSET $2'],
+    'Invoice.findMany': ['SELECT "public"."Invoice"."id", "public"."Invoice"."total", "public"."Invoice"."status" FROM "public"."Invoice" WHERE "public"."Invoice"."userId" = $1 ORDER BY "public"."Invoice"."createdAt" DESC LIMIT $2 OFFSET $3'],
+    'Payment.findFirst': ['SELECT "public"."Payment"."id", "public"."Payment"."amount", "public"."Payment"."status" FROM "public"."Payment" WHERE "public"."Payment"."invoiceId" = $1 LIMIT $2 OFFSET $3'],
+    'User.create': ['BEGIN', 'INSERT INTO "public"."User" ("email","name","plan") VALUES ($1,$2,$3) RETURNING "public"."User"."id", "public"."User"."email"', 'COMMIT'],
+  };
+  const sqlNameOf = (q: string) => (/^\w+$/.test(q) ? q : `${q.split(' ')[0]} ${/(?:FROM|INTO)\s+"public"\."(\w+)"/.exec(q)?.[1] ?? ''}`.trim());
+  function prismaCall(t: TraceBuilder, parent: WireSpan, op: string, perQuery: number, error?: string): void {
+    const o = t.add(parent, op, 'orm', 0, { orm: 'prisma', statement: op, system: 'postgres', model: op.split('.')[0], method: op.split('.')[1] }, { advance: false });
+    t.cursor = o.start + 0.4;
+    const list = PRISMA_SQL[op];
+    list.forEach((q, i) => {
+      const fails = !!error && /^INSERT/.test(q);
+      if (fails || !(error && i > list.findIndex((x) => /^INSERT/.test(x))))
+        t.add(o, sqlNameOf(q), 'db', /^(BEGIN|COMMIT)$/.test(q) ? 0.3 : logn(perQuery, 0.4), { system: 'postgres', statement: q.replace(/\$\d+/g, '?'), orm: 'prisma', via: op }, fails ? { error } : {});
+      t.cursor += 0.15;
+    });
+    t.close(o, 0.5);
+    if (error) o.error = error;
+  }
+  function accountsCall(ts: number, userId: string | null): void {
+    const traceId = hex(16);
+    const r = rnd();
+    const route = r < 0.5 ? 'GET /accounts/:id' : r < 0.85 ? 'GET /accounts/:id/invoices' : 'POST /accounts';
+    const t = new TraceBuilder(route);
+    const h = t.add(t.root, route.startsWith('POST') ? 'AccountsController.create' : route.endsWith('invoices') ? 'InvoicesController.list' : 'AccountsController.get', 'handler', 0, undefined, { advance: false });
+    t.cursor = h.start + 0.3;
+    let status = route.startsWith('POST') ? 201 : 200;
+    let error: string | undefined;
+    if (route === 'GET /accounts/:id') prismaCall(t, h, 'User.findUnique', 2.4);
+    else if (route.endsWith('invoices')) {
+      prismaCall(t, h, 'Invoice.findMany', 4);
+      // v2.3.0 looks up each invoice's payment one by one: an N+1 in Prisma calls.
+      for (let i = 0; i < 12; i++) prismaCall(t, h, 'Payment.findFirst', 1.6);
+    } else if (chance(0.12)) {
+      error = 'P2002 Unique constraint failed on the fields: (`email`)';
+      prismaCall(t, h, 'User.create', 3, error);
+      status = 409;
+    } else prismaCall(t, h, 'User.create', 3);
+    t.close(h, 0.3);
+    const total = t.finish(t.cursor + 0.4);
+    const [method, path] = route.split(' ');
+    const batch = batchFor('accounts-api', '2.3.0', 'accounts-api-7d2f:1');
+    const tr = baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method, route: path, path: path.replace(':id', String(100 + Math.floor(rnd() * 900))), status, userId, failed: false });
+    batch.traces.push(tr);
+    if (error) log(batch, ts + total, 'warn', `Signup rejected: ${error}`, traceId, h.id, 'AccountsService');
+  }
+
+  /** The blog service: Drizzle on Turso (libSQL). Its queries are plain SQL, labelled with the ORM that sent them. */
+  const BLOG: Array<[string, string, string, number]> = [
+    ['GET /posts', 'SELECT posts', 'select "id", "title", "slug", "published_at" from "posts" where "posts"."published" = ? order by "posts"."published_at" desc limit ?', 3.5],
+    ['GET /posts/:slug', 'SELECT posts', 'select "id", "title", "body", "author_id" from "posts" where "posts"."slug" = ? limit ?', 1.8],
+    ['POST /posts/:slug/comments', 'INSERT comments', 'insert into "comments" ("post_id", "author", "body", "created_at") values (?, ?, ?, ?)', 2.6],
+  ];
+  function blogCall(ts: number, userId: string | null): void {
+    const traceId = hex(16);
+    const [route, name, sql, dur] = pick(BLOG);
+    const t = new TraceBuilder(route);
+    const h = t.add(t.root, route.startsWith('POST') ? 'CommentsHandler.create' : 'PostsHandler.list', 'handler', 0, undefined, { advance: false });
+    t.cursor = h.start + 0.2;
+    t.add(h, name, 'db', logn(dur, 0.4), { system: 'libsql', statement: sql, orm: 'drizzle' });
+    if (route === 'GET /posts/:slug') t.add(h, 'SELECT comments', 'db', logn(2.2, 0.4), { system: 'libsql', statement: 'select "id", "author", "body" from "comments" where "comments"."post_id" = ? order by "comments"."created_at"', orm: 'drizzle' });
+    t.close(h, 0.2);
+    const total = t.finish(t.cursor + 0.3);
+    const [method, path] = route.split(' ');
+    batchFor('blog-api', '1.4.0', 'blog-api-1:1').traces.push(baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method, route: path,
+      path: path.replace(':slug', pick(['hello-world', 'shipping-0-20', 'n-plus-one'])), status: route.startsWith('POST') ? 201 : 200, userId, failed: false }));
   }
 
   /** The inventory service: gRPC on MongoDB, called by the shop (GetStock, ReserveStock) and watched by the worker (WatchStock). */
@@ -572,6 +643,8 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     for (let i = 0; i < Math.round(n * 0.3); i++) graphqlRequest(m + rnd() * 60000);
     for (let i = 0; i < Math.round(n * 0.15); i++) billingCall(null, m + rnd() * 60000, hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false);
     for (let i = 0; i < Math.round(n * 0.08); i++) reportsCall(m + rnd() * 60000, chance(0.9) ? pick(USERS) : null);
+    for (let i = 0; i < Math.round(n * 0.07); i++) accountsCall(m + rnd() * 60000, chance(0.8) ? pick(USERS) : null);
+    for (let i = 0; i < Math.round(n * 0.05); i++) blogCall(m + rnd() * 60000, chance(0.3) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');
     for (let i = 0; i < Math.round(n * 0.05); i++) job(m + rnd() * 60000, 'generate-invoice', 'invoices');
     const minute = new Date(m).getUTCMinutes();

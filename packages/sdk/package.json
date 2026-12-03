@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.20.2",
+  "version": "0.20.3",
   "description": "Zero-config observability SDK for Express and Fastify",
   "repository": {
     "type": "git",
@@ -40,7 +40,7 @@
   ],
   "scripts": {
     "build": "tsc -p .",
-    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts test/cli.test.mts test/loggers.test.mts test/grpc.test.mts test/mongo.test.mts",
+    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts test/cli.test.mts test/loggers.test.mts test/grpc.test.mts test/mongo.test.mts test/orm.test.mts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
@@ -59,14 +59,24 @@
   "devDependencies": {
     "@apollo/server": "^5.5.2",
     "@grpc/grpc-js": "^1.14.7",
+    "@libsql/client": "^0.18.0",
+    "@neondatabase/serverless": "^1.2.2",
+    "@planetscale/database": "^2.0.0",
+    "@prisma/adapter-better-sqlite3": "7.10.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "better-sqlite3": "^13.2.0",
     "bullmq": "^5.81.5",
     "cron": "^4.4.0",
+    "drizzle-orm": "^0.45.4",
     "graphql": "^16.15.0",
     "graphql-http": "^1.23.1",
     "mercurius": "^16.12.2",
     "mongodb": "^6.22.0",
     "mongoose": "^8.24.12",
     "node-cron": "^4.6.0",
+    "postgres": "^4.2.0",
+    "postgres3": "npm:postgres@^3.4.10",
     "winston": "^3.19.0"
   },
   "publishConfig": {

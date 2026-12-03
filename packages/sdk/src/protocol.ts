@@ -26,7 +26,7 @@ export interface WireSpan {
   error?: string;
 }
 
-export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'http' | 'graphql' | 'resolver';
+export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'orm' | 'http' | 'graphql' | 'resolver';
 
 /** A GraphQL request: the operation it ran and what came back. */
 /** A gRPC call: its service and method, call style, status code and messages each way. */

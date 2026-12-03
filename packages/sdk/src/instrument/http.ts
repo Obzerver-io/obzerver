@@ -3,6 +3,8 @@ import * as https from 'node:https';
 import type { ClientRequest, IncomingMessage, ServerResponse } from 'node:http';
 import { als, runSpan, startSpan, traceparentFor } from '../context';
 import { kTrace, type AgentHooks, type TracedRequest } from '../agent-types';
+import { normalizeSql, summarizeSql, insideDbSpan } from './db';
+import { neonQueryOf } from './drivers';
 
 const kPatched = Symbol.for('obzerver.patched');
 type Patchable = Function & { [kPatched]?: boolean };
@@ -108,6 +110,24 @@ export function patchFetch(agent: AgentHooks): void {
     try { url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url); } catch { return orig.call(this, input, init); }
     const method = String(init?.method || (typeof input === 'object' && 'method' in input ? input.method : 'GET')).toUpperCase();
     const host = url.host;
+    // Neon's serverless driver over HTTP: the call is a SQL query, recorded as one.
+    const neon = agent.options.instrument.neon ? neonQueryOf(init?.headers, init?.body) : null;
+    if (neon) {
+      if (insideDbSpan()) return orig.call(this, input, init);
+      const norm = normalizeSql(neon.sql, 'postgres');
+      return runSpan(neon.batch > 1 ? `BATCH ${neon.batch} · ${summarizeSql(norm)}` : summarizeSql(norm), 'db', () => {
+        const span = als.getStore()!.span!;
+        return orig.call(this, input, init).then(async (res: Response) => {
+          try {
+            const j = await res.clone().json() as { rows?: unknown[]; rowCount?: number; message?: string; results?: Array<{ rows?: unknown[] }> };
+            if (!res.ok) span.fail(j?.message || `HTTP ${res.status}`);
+            else if (Array.isArray(j?.rows)) span.attrs.rows = typeof j.rowCount === 'number' && !j.rows.length ? j.rowCount : j.rows.length;
+            else if (Array.isArray(j?.results)) span.attrs.rows = j.results.reduce((n, r) => n + (Array.isArray(r?.rows) ? r.rows.length : 0), 0);
+          } catch { if (!res.ok) span.fail(`HTTP ${res.status}`); }
+          return res;
+        });
+      }, { system: 'postgres', statement: norm, host, driver: 'neon', ...(neon.batch > 1 ? { batch: neon.batch } : {}) });
+    }
     return runSpan(`${method} ${host}`, 'http', () => {
       const span = als.getStore()!.span!;
       span.attrs = { host, url: `${url.protocol}//${host}${agent.redactor.string(url.pathname)}`, method };
