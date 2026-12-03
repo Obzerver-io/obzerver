@@ -14,7 +14,7 @@ import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, type Ro
 import { createKey, listKeys, revokeKey, rotateKey, KeyError, type NewKey, type KeyMatch } from './keys.js';
 import { RateLimiter } from './ratelimit.js';
 import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
-import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
+import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, listAiModels, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
 import { createIngest, type Ingest } from './ingest.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
@@ -956,6 +956,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       if (!cfg) return reply.code(400).send({ error: 'Set up a provider first' });
       return { ok: true, detail: await testAi(cfg) };
     } catch (e) { return reply.code(e instanceof AiError ? e.status : 500).send({ error: (e as Error).message }); }
+  });
+  // The models the entered (or stored) key can use, for the settings form's model picker.
+  app.post<{ Body: AiInput }>('/api/settings/ai/models', async (req, reply) => {
+    try { return { models: await listAiModels(configFromInput(root, req.body || {}, { needModel: false })) }; }
+    catch (e) { return reply.code(e instanceof AiError ? e.status : 500).send({ error: (e as Error).message }); }
   });
   // One question → a stream of steps and a verified answer (text/event-stream). Runs in the request's project.
   app.post<{ Body: { question?: string; history?: ChatTurn[]; mode?: string } }>('/api/ai/ask', async (req, reply) => {

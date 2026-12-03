@@ -165,6 +165,69 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<H
 
 export type InputChange = ChangeEvent<HTMLInputElement>;
 
+// ---------------------------------------------------------------- Combobox
+
+export type ComboOption = { value: string; label?: string | null };
+
+/**
+ * A text input with suggestions: type anything, or pick from the list (filtered by what's typed; arrows and
+ * Enter work). The value is always the input's text, so a value that isn't listed is still allowed.
+ */
+export function Combobox({ value, onChange, options, placeholder, className, loading, empty = 'No matches. The typed value is used as is.' }: {
+  value: string; onChange: (v: string) => void; options: ComboOption[]; placeholder?: string; className?: string; loading?: boolean; empty?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState(false);
+  const [hi, setHi] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const q = value.trim().toLowerCase();
+  const shown = typed && q ? options.filter((o) => o.value.toLowerCase().includes(q) || (o.label ?? '').toLowerCase().includes(q)) : options;
+  useEffect(() => { setHi(0); }, [value, open]);
+  useEffect(() => { listRef.current?.querySelector<HTMLElement>(`[data-i="${hi}"]`)?.scrollIntoView({ block: 'nearest' }); }, [hi]);
+  const pick = (v: string) => { onChange(v); setOpen(false); setTyped(false); };
+  return (
+    <PopoverPrimitive.Root open={open && (shown.length > 0 || !!loading || (typed && !!q))} onOpenChange={setOpen}>
+      <PopoverPrimitive.Anchor asChild>
+        <span className={cn('relative block', className)}>
+          <Input className="input mono w-full !pr-12" value={value} placeholder={placeholder} autoComplete="off" spellCheck={false}
+            role="combobox" aria-expanded={open} aria-autocomplete="list"
+            onChange={(e) => { onChange(e.target.value); setTyped(true); setOpen(true); }}
+            onFocus={() => { setTyped(false); setOpen(true); }} onClick={() => setOpen(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setHi((h) => Math.min(h + 1, shown.length - 1)); }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)); }
+              else if (e.key === 'Enter' && open && shown[hi]) { e.preventDefault(); pick(shown[hi].value); }
+              else if (e.key === 'Escape') setOpen(false);
+            }}
+            clearClassName="right-7" />
+          <button type="button" tabIndex={-1} aria-label="Show models" onMouseDown={(e) => e.preventDefault()} onClick={() => { setTyped(false); setOpen((o) => !o); }}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-mute hover:text-ink"><ChevronDown size={14} /></button>
+        </span>
+      </PopoverPrimitive.Anchor>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content align="start" sideOffset={4} onOpenAutoFocus={(e) => e.preventDefault()}
+          onInteractOutside={(e) => { if ((e.target as HTMLElement).closest?.('[role=combobox]')) e.preventDefault(); }}
+          className="z-[200] rounded-lg border border-line2 shadow-2xl p-1 outline-none text-ink w-[var(--radix-popover-trigger-width)] min-w-[var(--radix-popper-anchor-width)]"
+          style={{ background: 'rgba(22,22,29,.99)' }}>
+          <div ref={listRef} role="listbox" className="max-h-64 overflow-y-auto">
+            {loading && !shown.length && <div className="px-2.5 py-2 text-[12px] text-mute">Loading models…</div>}
+            {!loading && !shown.length && <div className="px-2.5 py-2 text-[12px] text-mute">{empty}</div>}
+            {shown.map((o, i) => (
+              <div key={o.value} data-i={i} role="option" aria-selected={o.value === value}
+                onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setHi(i)} onClick={() => pick(o.value)}
+                className={cn('flex items-center gap-2 rounded-md px-2.5 py-1.5 cursor-pointer text-[12.5px]', i === hi && 'bg-[#24242e]')}>
+                <span className="w-3.5 shrink-0">{o.value === value && <Check size={13} />}</span>
+                <span className="mono truncate">{o.value}</span>
+                {o.label && o.label !== o.value && <span className="text-mute truncate ml-auto pl-3 text-[11.5px]">{o.label}</span>}
+              </div>
+            ))}
+          </div>
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
+  );
+}
+
 // ---------------------------------------------------------------- Popover, Calendar, date pickers
 
 export const Popover = PopoverPrimitive.Root;

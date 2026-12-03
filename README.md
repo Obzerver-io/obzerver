@@ -66,7 +66,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Issues** | Create an issue from an error, an execution or an alert. Each has an incident record and a **"Did a release fix this?"** check. Resolved issues go to *Verifying*, then close or reopen on their own. |
 | **Issue trackers** | Turn an issue into a **GitHub issue, Linear ticket, ClickUp task or Trello card** carrying the error, stack, affected users, release and a link back. Alert-opened issues can get one automatically. The two stay in step: closing the ticket starts verification here, verification posts **"Verified fixed"** on the ticket or **reopens it** with the evidence, and resolving here closes the ticket. Status syncs by polling (works behind a firewall), plus signed webhooks for GitHub and Linear. |
 | **Agent hand-off** | **Copy agent prompt** on failed or slow executions gives a markdown brief with the error, source lines, top spans by self time and logs. |
-| **Ask Obzeri** | A chat panel in the dashboard (**Ask Obzeri** in the top bar, ⌘I). Ask in plain language, in any language: *"Which endpoint spends the most time in the database?"*, *"Did the Redis timeouts cause the checkout errors?"*. The model answers only by calling the same read-only tools as the MCP server, and every answer shows its **data sources, time range, evidence, links to traces and executions, and a confidence level**, all checked by the server before you see them. Anthropic or any OpenAI-compatible endpoint (including a local model). |
+| **Ask Obzeri** | A chat panel in the dashboard (**Ask Obzeri** in the top bar, ⌘I). Ask in plain language, in any language: *"Which endpoint spends the most time in the database?"*, *"Did the Redis timeouts cause the checkout errors?"*. The model answers only by calling the same read-only tools as the MCP server, and every answer shows its **data sources, time range, evidence, links to traces and executions, and a confidence level**, all checked by the server before you see them. Anthropic, Google Gemini or any OpenAI-compatible endpoint (including a local model). |
 | **History & baselines** | Every hour, raw telemetry is rolled up into compact summaries kept for **13 months** (raw data is kept for days). From them Obzerver knows **what is normal for each route, job, database and host at this hour of the week**: charts show the normal range, routes and executions say "usually 180 ms at this hour", anomaly alerts stop firing on the daily 09:00 rush, and the assistant and MCP clients get `get_baseline` and `get_history` ("which version was most stable this month?"). |
 | **Secrets in logs** | When a password, token, API key, private key or card number reaches a log line or an error message, it is **redacted before it leaves your process** (and again on the server, as a safety net). Obzerver then raises a **critical alert and issue** naming the place in your code: service, route or job, and logger. The value is never stored. |
 | **Usage & plans** | Metered in **Observability Events**, the same way as NestJS Observe: one per request, job run, error, log entry or own-code span; database and outbound-HTTP spans don't count. A **Usage** page shows the month against the plan's allowance, by day, project and app, with a projection. Plans (Self-hosted, Free, Pro, Scale, Enterprise) set the allowance, the retention window and which features are on, and what happens past the allowance: Free reduces detail in stages and then refuses, paid plans run overage within **spend controls** (spike protection, a monthly overage budget, pause/resume). Up to five **quota-notification thresholds** email you. The default plan, Self-hosted, limits nothing. |
@@ -223,7 +223,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.20.5`), the minor line (`0.20`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.20.6`), the minor line (`0.20`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -241,7 +241,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.20.5`.
+- **Pinning a version:** `OBZERVER_VERSION=0.20.6`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -451,9 +451,9 @@ A chat panel for investigating with the same tools the MCP server gives coding a
 
 | Variable | |
 |---|---|
-| `OBZERVER_AI_PROVIDER` | `anthropic` (default when a key is set) or `openai` (any OpenAI-compatible endpoint) |
-| `OBZERVER_AI_API_KEY` | API key. Falls back to `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` |
-| `OBZERVER_AI_MODEL` | Model id. Default `claude-sonnet-5-5` for Anthropic; required for `openai` |
+| `OBZERVER_AI_PROVIDER` | `anthropic` (default when a key is set), `gemini`, or `openai` (any OpenAI-compatible endpoint) |
+| `OBZERVER_AI_API_KEY` | API key. Falls back to `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) / `OPENAI_API_KEY` |
+| `OBZERVER_AI_MODEL` | Model id. Default `claude-sonnet-5-5` for Anthropic and `gemini-3.8-flash` for Gemini; required for `openai` |
 | `OBZERVER_AI_BASE_URL` | Proxy, gateway, OpenRouter, or a local server such as Ollama (`http://localhost:11434/v1`, no key needed) |
 
 One model serves every project; each question only sees the project it was asked in.
@@ -606,7 +606,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.20.5`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.20.6`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

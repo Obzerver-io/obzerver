@@ -204,7 +204,7 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
               ? <button type="button" className="absolute right-2 bottom-2 btn h-7 w-7 !p-0 justify-center" title="Stop" onClick={() => abort.current?.abort()}><Square size={12} fill="currentColor" /></button>
               : <button className="absolute right-2 bottom-2 btn btn-primary h-7 w-7 !p-0 justify-center" title="Send (Enter)" disabled={!q.trim()}><ArrowUp size={14} /></button>}
           </form>
-          <div className="text-[10.5px] text-mute mt-1.5 leading-snug">Your question and the data the tools return are sent to {cfg.data?.provider === 'openai' ? 'your OpenAI-compatible endpoint' : 'Anthropic'}. Enter to send, Shift+Enter for a new line.</div>
+          <div className="text-[10.5px] text-mute mt-1.5 leading-snug">Your question and the data the tools return are sent to {cfg.data?.provider === 'openai' ? 'your OpenAI-compatible endpoint' : cfg.data?.provider === 'gemini' ? 'Google' : 'Anthropic'}. Enter to send, Shift+Enter for a new line.</div>
         </div>
       )}
     </aside>

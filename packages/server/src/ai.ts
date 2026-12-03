@@ -12,10 +12,11 @@ import { MCP_TOOLS, runTool, type McpOptions, type Tool } from './mcp.js';
 import * as Q from './queries.js';
 import { estimateTokens, HISTORY_CHARS, type Tokens } from './aiusage.js';
 
-export type AiProvider = 'anthropic' | 'openai';
+export type AiProvider = 'anthropic' | 'openai' | 'gemini';
+export const AI_PROVIDERS: readonly AiProvider[] = ['anthropic', 'openai', 'gemini'];
 export interface AiConfig { provider: AiProvider; apiKey: string; model: string; baseUrl: string | null; source: 'env' | 'settings' }
 
-export const DEFAULT_MODELS: Record<AiProvider, string> = { anthropic: 'claude-sonnet-5-5', openai: '' };
+export const DEFAULT_MODELS: Record<AiProvider, string> = { anthropic: 'claude-sonnet-5-5', openai: '', gemini: 'gemini-3.8-flash' };
 const MAX_STEPS = 10;
 const MAX_TOOL_CHARS = 12000;
 
@@ -29,8 +30,8 @@ const env = (k: string): string | undefined => process.env[k]?.trim() || undefin
 
 export function aiConfig(root: Db): AiConfig | null {
   const provider = env('OBZERVER_AI_PROVIDER') as AiProvider | undefined;
-  const envKey = env('OBZERVER_AI_API_KEY') || (provider === 'openai' ? env('OPENAI_API_KEY') : env('ANTHROPIC_API_KEY'));
-  if (provider === 'anthropic' || provider === 'openai') {
+  const envKey = env('OBZERVER_AI_API_KEY') || (provider === 'openai' ? env('OPENAI_API_KEY') : provider === 'gemini' ? env('GEMINI_API_KEY') || env('GOOGLE_API_KEY') : env('ANTHROPIC_API_KEY'));
+  if (provider && AI_PROVIDERS.includes(provider)) {
     const baseUrl = env('OBZERVER_AI_BASE_URL') || null;
     // Local OpenAI-compatible servers (Ollama, LM Studio) need no key.
     if (envKey || (provider === 'openai' && baseUrl)) {
@@ -53,14 +54,14 @@ export function publicAiConfig(root: Db) {
 export interface AiInput { provider?: AiProvider; apiKey?: string; model?: string; baseUrl?: string | null }
 
 /** Resolve form input against the stored config (a masked key means "keep the stored one"). */
-export function configFromInput(root: Db, input: AiInput): Omit<AiConfig, 'source'> {
+export function configFromInput(root: Db, input: AiInput, opts: { needModel?: boolean } = {}): Omit<AiConfig, 'source'> {
   const cur = aiConfig(root);
   const provider = input.provider ?? cur?.provider;
-  if (provider !== 'anthropic' && provider !== 'openai') throw new AiError('Pick a provider: anthropic or openai', 400);
+  if (!provider || !AI_PROVIDERS.includes(provider)) throw new AiError('Pick a provider: anthropic, openai or gemini', 400);
   const apiKey = input.apiKey === undefined || input.apiKey.includes('••••') ? (cur?.provider === provider ? cur.apiKey : '') : input.apiKey.trim();
   const baseUrl = (input.baseUrl === undefined ? (cur?.provider === provider ? cur.baseUrl : null) : input.baseUrl)?.trim().replace(/\/$/, '') || null;
   const model = (input.model ?? '').trim() || (cur?.provider === provider ? cur.model : '') || DEFAULT_MODELS[provider];
-  if (!model) throw new AiError('Enter the model name', 400);
+  if (!model && opts.needModel !== false) throw new AiError('Enter the model name', 400);
   if (!apiKey && !(provider === 'openai' && baseUrl)) throw new AiError('Enter an API key', 400);
   if (baseUrl && !/^https?:\/\//.test(baseUrl)) throw new AiError('Base URL must start with http:// or https://', 400);
   return { provider, apiKey, model, baseUrl };
@@ -73,9 +74,10 @@ export function saveAiConfig(root: Db, input: AiInput | null): void {
 
 // ---------------------------------------------------------------- provider-neutral model calls
 
+// `sig`: Gemini's thought signature, which has to go back with the part it came on (other providers ignore it).
 type Part =
-  | { type: 'text'; text: string }
-  | { type: 'tool_call'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'text'; text: string; sig?: string }
+  | { type: 'tool_call'; id: string; name: string; input: Record<string, unknown>; sig?: string }
   | { type: 'tool_result'; id: string; content: string; isError: boolean };
 interface Msg { role: 'user' | 'assistant'; content: Part[] }
 interface ToolDef { name: string; description: string; inputSchema: Record<string, unknown> }
@@ -87,13 +89,13 @@ function tokensOf(reported: { input?: number; output?: number } | null, body: un
   return { input: estimateTokens(JSON.stringify(body)), output: estimateTokens(JSON.stringify(parts)) };
 }
 
-async function post(url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal): Promise<any> {
+const post = (url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal) =>
+  send(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }, 90000, signal);
+
+async function send(url: string, init: RequestInit, timeoutMs: number, signal?: AbortSignal): Promise<any> {
   let res: Response;
   try {
-    res = await fetch(url, {
-      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
-    });
+    res = await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs) });
   } catch (e) {
     if (signal?.aborted) throw new AiError('Stopped', 499);
     throw new AiError(`Could not reach the AI provider: ${(e as Error).message}`);
@@ -155,10 +157,84 @@ async function callOpenAi(cfg: AiConfig, system: string, msgs: Msg[], tools: Too
   return { parts, stop: parts.some((p) => p.type === 'tool_call') ? 'tool' : 'end', tokens: tokensOf(u ? { input: u.prompt_tokens, output: u.completion_tokens } : null, body, parts) };
 }
 
+/**
+ * Google Gemini through generateContent. Tool calls come back as functionCall parts and their results go as
+ * functionResponse parts, matched by name (and by id where the model gives one). Gemini 3 signs its reasoning:
+ * a part's thoughtSignature is sent back unchanged with that part, or the next turn is refused.
+ */
+async function callGemini(cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal): Promise<ModelTurn> {
+  const nameOf = new Map<string, string>();
+  for (const m of msgs) for (const p of m.content) if (p.type === 'tool_call') nameOf.set(p.id, p.name);
+  const contents = msgs.map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: m.content.map((p) => {
+      if (p.type === 'text') return { text: p.text, ...(p.sig ? { thoughtSignature: p.sig } : {}) };
+      if (p.type === 'tool_call') return { functionCall: { name: p.name, args: p.input, ...(p.id.startsWith('gemini-') ? {} : { id: p.id }) }, ...(p.sig ? { thoughtSignature: p.sig } : {}) };
+      return { functionResponse: { name: nameOf.get(p.id) ?? 'tool', ...(p.id.startsWith('gemini-') ? {} : { id: p.id }), response: p.isError ? { error: p.content } : { result: p.content } } };
+    }),
+  }));
+  const body = {
+    systemInstruction: { parts: [{ text: system }] },
+    contents,
+    ...(tools.length ? { tools: [{ functionDeclarations: tools.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.inputSchema })) }] } : {}),
+    generationConfig: { maxOutputTokens: 4096 },
+  };
+  const base = cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
+  const model = cfg.model.replace(/^models\//, '');
+  const r = await post(`${base}/models/${encodeURIComponent(model)}:generateContent`, { 'x-goog-api-key': cfg.apiKey }, body, signal);
+  const cand = r.candidates?.[0];
+  if (!cand?.content && r.promptFeedback?.blockReason) throw new AiError(`Gemini declined the request: ${r.promptFeedback.blockReason}`, 502);
+  const parts: Part[] = [];
+  let n = 0;
+  for (const p of cand?.content?.parts || []) {
+    if (p.functionCall) {
+      parts.push({ type: 'tool_call', id: p.functionCall.id || `gemini-${Date.now().toString(36)}-${n++}`, name: p.functionCall.name, input: p.functionCall.args || {}, ...(p.thoughtSignature ? { sig: p.thoughtSignature } : {}) });
+    } else if (typeof p.text === 'string' && !p.thought) {
+      parts.push({ type: 'text', text: p.text, ...(p.thoughtSignature ? { sig: p.thoughtSignature } : {}) });
+    }
+  }
+  const u = r.usageMetadata;
+  const tokens = tokensOf(u ? { input: u.promptTokenCount || 0, output: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0) } : null, body, parts);
+  return { parts, stop: parts.some((p) => p.type === 'tool_call') ? 'tool' : 'end', tokens };
+}
+
+const CALLS: Record<AiProvider, typeof callAnthropic> = { anthropic: callAnthropic, openai: callOpenAi, gemini: callGemini };
 const callModel = (cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal) =>
-  (cfg.provider === 'anthropic' ? callAnthropic : callOpenAi)(cfg, system, msgs, tools, signal);
+  CALLS[cfg.provider](cfg, system, msgs, tools, signal);
 
 /** Check the key and model with a one-word reply. */
+// ---------------------------------------------------------------- the provider's own model list
+
+export interface AiModel { id: string; name: string | null }
+
+// Models that can't hold a text conversation with tools: speech, images, embeddings, moderation.
+const NOT_CHAT = /(embed|tts|whisper|transcri|dall-e|image|moderation|realtime|audio|live|veo|imagen|aqa|omni|search|babbage|davinci)/i;
+
+/**
+ * The models this key can use, asked from the provider (Anthropic /v1/models, Gemini /models, OpenAI-compatible
+ * /models, which Ollama and LM Studio serve too). The default model comes first; chat-incapable ones are left out.
+ */
+export async function listAiModels(cfg: Omit<AiConfig, 'source'>): Promise<AiModel[]> {
+  const get = (url: string, headers: Record<string, string>) => send(url, { headers }, 15000);
+  let models: AiModel[] = [];
+  if (cfg.provider === 'anthropic') {
+    const r = await get(`${cfg.baseUrl || 'https://api.anthropic.com'}/v1/models?limit=1000`, { 'x-api-key': cfg.apiKey, 'anthropic-version': '2023-06-01' });
+    models = (r?.data || []).map((m: any) => ({ id: String(m.id), name: m.display_name || null }));
+  } else if (cfg.provider === 'gemini') {
+    const r = await get(`${cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta'}/models?pageSize=1000`, { 'x-goog-api-key': cfg.apiKey });
+    models = (r?.models || [])
+      .filter((m: any) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+      .map((m: any) => ({ id: String(m.name).replace(/^models\//, ''), name: m.displayName || null }));
+  } else {
+    const r = await get(`${cfg.baseUrl || 'https://api.openai.com/v1'}/models`, cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {});
+    models = (r?.data || r?.models || []).map((m: any) => ({ id: String(m.id ?? m.name), name: null }));
+  }
+  const seen = new Set<string>();
+  models = models.filter((m) => m.id && !NOT_CHAT.test(m.id) && !seen.has(m.id) && seen.add(m.id));
+  const def = DEFAULT_MODELS[cfg.provider];
+  return [...models.filter((m) => m.id === def), ...models.filter((m) => m.id !== def)];
+}
+
 export async function testAi(cfg: AiConfig): Promise<string> {
   const turn = await callModel(cfg, 'Reply with exactly: OK', [{ role: 'user', content: [{ type: 'text', text: 'Ping' }] }], []);
   const text = turn.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('').trim();

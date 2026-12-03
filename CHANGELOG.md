@@ -2,6 +2,16 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.20.6
+
+### Added
+- **Google Gemini in Ask Obzeri:** pick **Google (Gemini)** in Integrations → Ask Obzeri and paste a key from Google AI Studio. The default model is `gemini-3.8-flash`; any Gemini model id works (e.g. `gemini-4-argon`). Tool calls, token counts and budgets work as with the other providers.
+- `OBZERVER_AI_PROVIDER=gemini`, with the key from `OBZERVER_AI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`.
+- **The model field lists your models:** once a key is entered (or a local server's URL), Ask Obzeri asks the provider which models that key can use (Anthropic, Gemini, OpenAI, OpenRouter, Ollama, LM Studio) and offers them in a searchable list, the default first; speech, image and embedding models are left out. You can still type any model id, and if the list can't be fetched the field works as before and says why.
+
+### Changed
+- The privacy note under the Ask Obzeri box names Google when Gemini is the model.
+
 ## v0.20.5
 
 ### Added

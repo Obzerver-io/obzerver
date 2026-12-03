@@ -6,7 +6,7 @@ import { useLinkQS } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Field, StateTag, DataTable, Empty } from '../components/ui';
 import { useTrackers, type TrackerSettings, type Provider } from '../lib/trackers';
 import { GithubForm, LinearForm, ClickupForm, TrelloForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
-import { Input } from '../components/form';
+import { Combobox, Input } from '../components/form';
 import { confirm } from '../components/feedback';
 
 type Id = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp' | 'ai';
@@ -57,7 +57,7 @@ function status(id: Id, c: Ctx): { kind: Kind; text: string } {
       const n = rulesUsing(c.rules, id).length;
       return n ? { kind: 'good', text: `Used by ${n} alert rule${n === 1 ? '' : 's'}` } : { kind: 'neutral', text: 'Set up per alert rule' };
     }
-    case 'ai': return c.ai?.configured ? { kind: 'good', text: `${c.ai.provider === 'anthropic' ? 'Anthropic' : 'OpenAI-compatible'} · ${c.ai.model}` } : { kind: 'neutral', text: 'Not set up' };
+    case 'ai': return c.ai?.configured ? { kind: 'good', text: `${PROVIDERS[c.ai.provider as AiProv]?.label ?? c.ai.provider} · ${c.ai.model}` } : { kind: 'neutral', text: 'Not set up' };
     case 'mcp': return c.settings?.mcp?.tokenPrefix ? { kind: 'good', text: 'Ready' } : { kind: 'neutral', text: 'No token' };
   }
 }
@@ -344,9 +344,17 @@ function McpDetail({ ctx }: { ctx: Ctx }) {
 
 // ---------------------------------------------------------------- Ask Obzeri
 
+type AiProv = 'anthropic' | 'openai' | 'gemini';
+const PROVIDERS: Record<AiProv, { label: string; tab: string; keyHint: string; keyPh: string; modelHint: string; modelPh: string; urlLabel: string; urlHint: string; urlPh: string }> = {
+  anthropic: { label: 'Anthropic', tab: 'Anthropic (Claude)', keyHint: 'from console.anthropic.com → API keys', keyPh: 'sk-ant-…', modelHint: 'default: claude-sonnet-5-5', modelPh: 'claude-sonnet-5-5', urlLabel: 'Base URL (optional)', urlHint: 'only for a proxy or gateway', urlPh: 'https://api.anthropic.com' },
+  gemini: { label: 'Google Gemini', tab: 'Google (Gemini)', keyHint: 'from aistudio.google.com → Get API key', keyPh: 'AIza…', modelHint: 'default: gemini-3.8-flash · or gemini-4-argon', modelPh: 'gemini-3.8-flash', urlLabel: 'Base URL (optional)', urlHint: 'only for a proxy or gateway', urlPh: 'https://generativelanguage.googleapis.com/v1beta' },
+  openai: { label: 'OpenAI-compatible', tab: 'OpenAI-compatible', keyHint: 'leave empty for a local server such as Ollama', keyPh: 'sk-…', modelHint: 'the model id your endpoint serves', modelPh: 'e.g. llama3.1, gpt-…', urlLabel: 'Base URL', urlHint: 'https://api.openai.com/v1 · https://openrouter.ai/api/v1 · http://localhost:11434/v1 (Ollama)', urlPh: 'https://api.openai.com/v1' },
+};
+
 function AiDetail({ ctx }: { ctx: Ctx }) {
   const cur = ctx.ai || { configured: false };
-  const [provider, setProvider] = useState<'anthropic' | 'openai'>(cur.provider || 'anthropic');
+  const [provider, setProvider] = useState<AiProv>((cur.provider as AiProv) || 'anthropic');
+  const P = PROVIDERS[provider];
   const [apiKey, setApiKey] = useState(cur.apiKey || '');
   const [model, setModel] = useState(cur.model || '');
   const [baseUrl, setBaseUrl] = useState(cur.baseUrl || '');
@@ -354,6 +362,19 @@ function AiDetail({ ctx }: { ctx: Ctx }) {
   const [busy, setBusy] = useState(false);
   const run = async (fn: () => Promise<string>) => { setBusy(true); setMsg(null); try { setMsg({ ok: true, text: await fn() }); } catch (e) { setMsg({ ok: false, text: (e as Error).message }); } finally { setBusy(false); } };
   const body = { provider, apiKey, model, baseUrl: baseUrl || null };
+  // Ask the provider which models this key can use, once the key (or a local server's URL) is in.
+  const [models, setModels] = useState<{ list?: { id: string; name: string | null }[]; error?: string; loading?: boolean }>({});
+  useEffect(() => {
+    if (!apiKey && !(provider === 'openai' && baseUrl)) { setModels({}); return; }
+    let live = true;
+    setModels((m) => ({ ...m, loading: true }));
+    const t = setTimeout(() => {
+      api<{ models: { id: string; name: string | null }[] }>('/api/settings/ai/models', { method: 'POST', json: { provider, apiKey, baseUrl: baseUrl || null } })
+        .then((r) => { if (live) setModels({ list: r.models }); })
+        .catch((e) => { if (live) setModels({ error: (e as Error).message }); });
+    }, 500);
+    return () => { live = false; clearTimeout(t); };
+  }, [provider, apiKey, baseUrl]);
   if (cur.source === 'env') {
     return <Card title="Model"><div className="text-ink2 text-[12.5px]">Set by <span className="mono">OBZERVER_AI_PROVIDER</span>, <span className="mono">OBZERVER_AI_API_KEY</span> and <span className="mono">OBZERVER_AI_MODEL</span>: {cur.provider} · <span className="mono">{cur.model}</span>{cur.baseUrl ? <> · <span className="mono">{cur.baseUrl}</span></> : null}. Change the environment variables to update it.</div></Card>;
   }
@@ -363,19 +384,22 @@ function AiDetail({ ctx }: { ctx: Ctx }) {
         right={cur.configured ? <button className="btn btn-ghost h-7" onClick={() => run(async () => { if (!await confirm('Turn off Ask Obzeri?')) return 'Kept.'; await api('/api/settings/ai', { method: 'PUT', json: null }); ctx.reload(); return 'Turned off.'; })}>Turn off</button> : undefined}>
         <div className="flex flex-col gap-3">
           <div className="seg w-fit">
-            <button className={provider === 'anthropic' ? 'on' : ''} onClick={() => { setProvider('anthropic'); setModel(''); setBaseUrl(''); }}>Anthropic (Claude)</button>
-            <button className={provider === 'openai' ? 'on' : ''} onClick={() => { setProvider('openai'); setModel(''); setBaseUrl(''); }}>OpenAI-compatible</button>
+            {(Object.keys(PROVIDERS) as AiProv[]).map((id) => (
+              <button key={id} className={provider === id ? 'on' : ''} onClick={() => { setProvider(id); setModel(''); setBaseUrl(''); }}>{PROVIDERS[id].tab}</button>
+            ))}
           </div>
           <div className="grid grid-cols-1 @lg:grid-cols-2 gap-3">
-            <Field label="API key" hint={provider === 'anthropic' ? 'from console.anthropic.com → API keys' : 'leave empty for a local server such as Ollama'}>
-              <Input className="input mono" type="password" autoComplete="off" placeholder={provider === 'anthropic' ? 'sk-ant-…' : 'sk-…'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+            <Field label="API key" hint={P.keyHint}>
+              <Input className="input mono" type="password" autoComplete="off" placeholder={P.keyPh} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
             </Field>
-            <Field label="Model" hint={provider === 'anthropic' ? 'default: claude-sonnet-5-5' : 'the model id your endpoint serves'}>
-              <Input className="input mono" placeholder={provider === 'anthropic' ? 'claude-sonnet-5-5' : 'e.g. llama3.1, gpt-…'} value={model} onChange={(e) => setModel(e.target.value)} />
+            <Field label="Model" hint={models.error ? <span title={models.error}>Couldn't list models ({models.error.slice(0, 60)}{models.error.length > 60 ? '…' : ''}); type the id. {P.modelHint}</span>
+              : models.list ? `${models.list.length} models available to this key · ${P.modelHint}` : P.modelHint}>
+              <Combobox value={model} onChange={setModel} placeholder={P.modelPh} loading={models.loading}
+                options={(models.list ?? []).map((m) => ({ value: m.id, label: m.name }))} />
             </Field>
           </div>
-          <Field label={provider === 'anthropic' ? 'Base URL (optional)' : 'Base URL'} hint={provider === 'anthropic' ? 'only for a proxy or gateway' : 'https://api.openai.com/v1 · https://openrouter.ai/api/v1 · http://localhost:11434/v1 (Ollama)'}>
-            <Input className="input mono" placeholder={provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+          <Field label={P.urlLabel} hint={P.urlHint}>
+            <Input className="input mono" placeholder={P.urlPh} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
           </Field>
           <div className="flex items-center gap-2">
             <button className="btn" disabled={busy} onClick={() => run(async () => (await api<{ detail: string }>('/api/settings/ai/test', { method: 'POST', json: body })).detail)}><Sparkles size={13} />Test</button>
