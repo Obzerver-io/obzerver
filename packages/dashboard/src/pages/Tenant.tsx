@@ -3,7 +3,7 @@ import { Building2 } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, delta, enc } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, OpName, Stat, StateTag, Ago } from '../components/ui';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, OpName, Stat, StateTag, Ago, StatusBadge } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { LastSeen } from '../components/sessions';
 import { ISSUE_STATUS } from './Issues';
@@ -67,6 +67,20 @@ export default function Tenant() {
       <ChartCard title="Requests" sub="requests and failures over time" series={[{ key: 'count', label: 'Requests', color: SERIES[0] }, { key: 'failed', label: 'Failed', color: STATUS.crit }]}>
         <TimeChart data={data.series.points} height={170} series={[{ key: 'count', label: 'Requests', color: SERIES[0], type: 'area' }, { key: 'failed', label: 'Failed', color: STATUS.crit, type: 'line' }]} fmt={(v) => num(v)} />
       </ChartCard>
+      <Card title="Latest activity" sub="its newest requests and jobs; open one for its trace" pad={false}
+        right={<div className="flex items-center gap-2">
+          {data.latest.some((r: any) => r.failed) && <Link to={scoped('/traces?show=failed')} className="btn h-7">Failed only</Link>}
+          <Link to={scoped('/traces')} className="btn h-7">All {id} traces →</Link>
+        </div>}>
+        <DataTable rows={data.latest} rowKey={(r: any) => r.id} onRow={(r: any) => nav(link(`/executions/${r.id}`))} empty={<Empty title="No requests in this window" />} cols={[
+          { key: 't', label: 'Time', render: (r: any) => <span className="tabular-nums text-ink2"><Ago ts={r.ts} /></span> },
+          { key: 'n', label: 'Operation', render: (r: any) => <OpName name={r.name} /> },
+          { key: 'u', label: 'User', render: (r: any) => r.user_id ? <span className="mono text-[12px] text-ink2">{r.user_id}</span> : <span className="text-mute">signed out</span> },
+          { key: 's', label: 'Status', render: (r: any) => <StatusBadge status={r.status} /> },
+          { key: 'd', label: 'Duration', num: true, render: (r: any) => ms(r.duration) },
+          { key: 'e', label: 'Error', render: (r: any) => r.error_message ? <span className="text-[#ff8a8a] text-[12px] truncate block max-w-[320px]" title={r.error_message}>{r.error_message}</span> : null },
+        ]} />
+      </Card>
       {data.incidents.length > 0 && (
         <Card title="Open incidents" sub="from errors that hit this tenant" pad={false}>
           <DataTable rows={data.incidents} rowKey={(i: any) => i.id} onRow={(i: any) => nav(link(`/issues/${i.id}`))} cols={[

@@ -13,12 +13,13 @@ export default function Traces() {
   const nav = useNavigate();
   const [sp, setSp] = useSearchParams();
   const [q, setQ] = useState(sp.get('q') || '');
-  const [mode, setMode] = useState<'all' | 'failed' | 'slow' | 'distributed'>('all');
+  type Mode = 'all' | 'failed' | 'slow' | 'distributed';
+  const [mode, setMode] = useState<Mode>(() => (['failed', 'slow', 'distributed'].includes(sp.get('show') || '') ? sp.get('show') as Mode : 'all'));
   const { data, error } = useApi<any[]>(`/api/traces${win.q({ q: sp.get('q') || '', failed: mode === 'failed' ? '1' : '', minDuration: mode === 'slow' ? 1000 : '', limit: 200 })}`, [win.tick, mode]);
   const rows = (data || []).filter((r) => mode !== 'distributed' || r.parts > 1);
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<GitBranch size={18} className="text-brand" />} title="Traces" sub="Recent requests and jobs. Distributed traces follow the traceparent header across services." />
+      <PageHeader icon={<GitBranch size={18} className="text-brand" />} title="Traces" sub={`Recent requests and jobs${win.tenant ? ` of ${win.tenant}` : ""}${win.user ? ` by ${win.user}` : ""}. Distributed traces follow the traceparent header across services.`} />
       <Card pad={false} title={
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); const n = new URLSearchParams(sp); if (q) n.set('q', q); else n.delete('q'); setSp(n, { replace: true }); }}>
           <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><Input className="input pl-8 w-[360px] h-7" placeholder="Trace id, route, path, user id or error text" value={q} onChange={(e) => setQ(e.target.value)} onClear={() => { const n = new URLSearchParams(sp); n.delete('q'); setSp(n, { replace: true }); }} /></div>

@@ -2,6 +2,13 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.20.5
+
+### Added
+- **Latest activity on a tenant's page:** its 20 newest requests and jobs, with the user, status, duration and error of each; a row opens its trace.
+- **All {tenant} traces →** (and **Failed only** when some failed) open Traces narrowed to the tenant, so search and the All / Failed / > 1s filters work within its traffic.
+- Traces takes `?show=failed`, `slow` or `distributed` from the URL, and says whose traces it shows when a tenant or user is picked.
+
 ## v0.20.4
 
 One tenant's or one user's view of everything, and who called what.

@@ -274,7 +274,7 @@ const sql = postgres(${JSON.stringify(PG)}, { onnotice() {} });
   const t = traces.find((x) => x.name === 'pgjs3');
   assert.ok(t, 'reported');
   const spans = t.spans!.filter((s) => s.kind === 'db');
-  assert.deepEqual(spans.map((s) => [s.name, attr(s, 'statement'), attr(s, 'rows') ?? null, !!s.error]), [['SELECT', 'SELECT ? + ? AS answer', 1, false], ['SELECT missing_table', 'SELECT * FROM missing_table', null, true]]);
+  assert.deepEqual(spans.map((s) => [s.name, attr(s, 'statement'), attr(s, 'rows') ?? null, !!s.error]), [['SELECT', 'SELECT ? + ? AS answer', 1, false], ['SELECT missing_table', 'SELECT * FROM missing_table', null, true]], `recorded: ${JSON.stringify(spans.map((s) => [s.name, s.error]))}`);
   assert.match(String(spans[1].error), /does not exist/);
 });
 

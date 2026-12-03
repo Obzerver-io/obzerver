@@ -1463,6 +1463,10 @@ export function tenant(db: Db, w: Window, id: string, guessed = false) {
   const base = scopeBase(w);
   const last = db.get<{ ts: number | null }>(`SELECT MAX(ts) ts FROM traces WHERE ${t.sql}${base.sql}`, ...t.args, ...base.args)!.ts;
 
+  // Its latest requests and jobs, newest first: what this tenant is doing right now.
+  const latest = db.all(`SELECT id, trace_id, service, kind, name, status, duration, ts, failed, user_id, error_message, sampled
+    FROM traces WHERE kind IN ('http', 'job') AND ${t.sql} AND ${s.sql} ORDER BY ts DESC LIMIT 20`, ...t.args, ...s.args);
+
   return {
     tenant: id, guessed, lastSeen: last,
     kpis: {
@@ -1473,7 +1477,7 @@ export function tenant(db: Db, w: Window, id: string, guessed = false) {
       errors: errors.length, incidents: incidents.length,
     },
     series: { bucketMs: b.size, points },
-    operations, users, errors, incidents,
+    operations, users, errors, incidents, latest,
   };
 }
 
