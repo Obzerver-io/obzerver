@@ -7,6 +7,7 @@ import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
 import { EnvPicker, useAppsInEnv } from './EnvPicker';
+import { ScopePicker } from './Scope';
 import { AppFrameworks, webFrameworkText } from './Frameworks';
 import { UsageBanner, pctText } from './Plan';
 import type { PlanFeature } from '../lib/ctx';
@@ -319,6 +320,7 @@ function AdvancedLayout() {
               {apps.map((s) => <option key={s.id} value={s.id}>{s.id}{webFrameworkText(s.frameworks) ? ` · ${webFrameworkText(s.frameworks)}` : ''}</option>)}
             </Select>
             {win.service && <AppFrameworks app={win.service} />}
+            <ScopePicker />
             <div className="flex-1" />
             {askOpen ? (
               // Narrow bar while the assistant is open: the same ranges as a compact list.

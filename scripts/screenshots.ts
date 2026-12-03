@@ -160,6 +160,12 @@ async function main() {
   if (distributed) await shot('execution-distributed', `/executions/${distributed.id}`);
   if (failed) await shot('execution-error', `/executions/${failed.id}`, async () => { await page.locator('text=/source|Stack/i').first().scrollIntoViewIfNeeded().catch(() => {}); });
   await shot('operation', `/operations/http/shop-api/${encodeURIComponent('POST /checkout')}?range=24h`);
+  // Who called a route: its tenants and users, each a click away from the dashboard narrowed to them.
+  await shot('who-called', `/operations/http/shop-api/${encodeURIComponent('POST /checkout')}?range=24h`, async () => {
+    await page.locator('text=Who called').first().evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await page.evaluate(() => window.scrollBy(0, -70));
+    await wait(500);
+  });
   // Queries: Prisma calls beside plain SQL (with the ORM that sent it), and a Prisma call in a loop with the SQL it runs.
   await shot('queries', '/queries?range=24h');
   await shot('query-prisma', '/queries?range=24h&service=accounts-api', async () => {

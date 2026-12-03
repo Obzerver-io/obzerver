@@ -50,11 +50,18 @@ interface Ctx {
   service: string;
   /** Environment filter ('' = all). */
   env: string;
+  /** Only one tenant's traffic ('' = all); `tenantGuessed` when it's an email domain, not a tenant the app set. */
+  tenant: string;
+  tenantGuessed: boolean;
+  /** Only one user's traffic ('' = all). */
+  user: string;
   tick: number;
   live: boolean;
   setRange(r: string): void;
   setService(s: string): void;
   setEnv(e: string): void;
+  setTenant(id: string, guessed?: boolean): void;
+  setUser(id: string): void;
   setLive(v: boolean): void;
   setCustom(from: number, to: number): void;
   refresh(): void;
@@ -72,6 +79,9 @@ export function WindowProvider({ children }: { children: ReactNode }) {
   const range = sp.get('range') || '1h';
   const service = sp.get('service') || '';
   const env = sp.get('env') || '';
+  const tenant = sp.get('tenant') || '';
+  const tenantGuessed = !!tenant && sp.get('tenantGuessed') === '1';
+  const user = sp.get('user') || '';
   const customFrom = Number(sp.get('from')) || 0;
   const customTo = Number(sp.get('to')) || 0;
   const [tick, setTick] = useState(0);
@@ -107,11 +117,13 @@ export function WindowProvider({ children }: { children: ReactNode }) {
   };
 
   const value: Ctx = {
-    range: customFrom ? 'custom' : range, rangeMs: to - from, from, to, service, env, tick, live, meta,
+    range: customFrom ? 'custom' : range, rangeMs: to - from, from, to, service, env, tenant, tenantGuessed, user, tick, live, meta,
     setRange: (r) => update({ range: r, from: null, to: null }),
     setService: (s) => update({ service: s }),
     // Switching environment keeps the app only if it reports from there too.
     setEnv: (e) => update({ env: e, ...(service && e && !meta?.environments?.find((x) => x.id === e)?.services.includes(service) ? { service: null } : {}) }),
+    setTenant: (id, guessed = false) => update({ tenant: id, tenantGuessed: id && guessed ? '1' : null }),
+    setUser: (id) => update({ user: id }),
     setLive,
     setCustom: (f, t) => update({ from: String(Math.round(f)), to: String(Math.round(t)) }),
     refresh: () => setTick((x) => x + 1),
@@ -120,6 +132,8 @@ export function WindowProvider({ children }: { children: ReactNode }) {
       const p = new URLSearchParams({ from: String(from), to: String(to) });
       if (service) p.set('service', service);
       if (env) p.set('env', env);
+      if (tenant) { p.set('tenant', tenant); if (tenantGuessed) p.set('tenantGuessed', '1'); }
+      if (user) p.set('user', user);
       for (const [k, v] of Object.entries(extra)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
       return `?${p}`;
     },
@@ -136,7 +150,7 @@ export function useLinkQS() {
     const own = new URLSearchParams(path.split('?')[1] || '');
     const keep = new URLSearchParams();
     // Carry the project and time window along; a parameter the link sets itself wins.
-    for (const k of ['project', 'range', 'service', 'env', 'from', 'to']) { const v = sp.get(k); if (v && !own.has(k)) keep.set(k, v); }
+    for (const k of ['project', 'range', 'service', 'env', 'from', 'to', 'tenant', 'tenantGuessed', 'user']) { const v = sp.get(k); if (v && !own.has(k)) keep.set(k, v); }
     const s = keep.toString();
     if (!s) return path;
     return path.includes('?') ? `${path}&${s}` : `${path}?${s}`;

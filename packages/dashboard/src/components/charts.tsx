@@ -138,7 +138,7 @@ export function withBand<T extends { t: number }>(points: T[], band: BandPoint[]
 }
 
 /** Series entries for the normal range, present only when the server had enough history. */
-export const usualSeries = (band: BandPoint[] | null | undefined) => band ? {
+export const usualSeries = (band: BandPoint[] | null | undefined) => band?.length ? {
   calls: { key: 'usualCalls', label: 'Usual for this hour', color: '#82829a', type: 'line' as const, dashed: true },
   p95: { key: 'p95Normal', label: 'Normal p95', color: SERIES[1], type: 'band' as const },
 } : null;

@@ -6,6 +6,7 @@ import { ms, num, pct, enc } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, PageHeader, Stat, Empty, ShareBar, StatusBadge, StateTag, RpcCode } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { CallersCard, SlowestCard, ErrorsCard, NPlusOneCallout, batchingHint } from '../components/calls';
+import { WhoCalledCard } from '../components/Scope';
 
 const METHOD_COLOR: Record<string, string> = { GET: '#60a5fa', POST: '#4ade80', PUT: '#fbbf24', PATCH: '#fbbf24', DELETE: '#f87171', GRPC: '#2dd4bf' };
 
@@ -104,6 +105,7 @@ export default function OutboundDetail() {
 
       <ErrorsCard errors={data.errors || []} />
       <CallersCard callers={data.callers} what="call this host" />
+      <WhoCalledCard who={data.who} what="host" />
       <SlowestCard rows={data.slowest} endpoint />
       <div className="text-mute text-[11.5px] -mt-2">Counted from the spans kept for sampled, slow and failed executions.</div>
     </div>

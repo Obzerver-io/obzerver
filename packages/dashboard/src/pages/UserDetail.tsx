@@ -1,3 +1,4 @@
+import { qUnscoped } from '../components/Scope';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
@@ -10,7 +11,7 @@ export default function UserDetail() {
   const win = useWin();
   const link = useLinkQS();
   const nav = useNavigate();
-  const { data, error } = useApi<any>(`/api/users/${encodeURIComponent(id)}${win.q()}`, [win.tick]);
+  const { data, error } = useApi<any>(`/api/users/${encodeURIComponent(id)}${qUnscoped(win.q())}`, [win.tick]);
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   const sessions: Session[] = data.sessions;
@@ -18,7 +19,7 @@ export default function UserDetail() {
   return (
     <div className="flex flex-col gap-4">
       <Link to={link('/users')} className="text-mute hover:text-ink text-[12px] -mb-2">← Users</Link>
-      <PageHeader title={id} sub={data.tenants.length ? <span className="inline-flex items-center gap-1.5">tenant {data.tenants.map((t: string, i: number) => <span key={t}>{i > 0 && ', '}<Link to={link(tenantLink(t, data.tenantGuessed))} className="text-ink2 hover:text-ink underline decoration-dotted underline-offset-4">{t}</Link></span>)}{data.tenantGuessed && <span className="text-[10.5px] text-mute border border-line rounded px-1 py-[0.5px]">email domain</span>}</span> : undefined} right={<LastSeen ts={data.lastSeen} />} />
+      <PageHeader title={id} sub={data.tenants.length ? <span className="inline-flex items-center gap-1.5">tenant {data.tenants.map((t: string, i: number) => <span key={t}>{i > 0 && ', '}<Link to={link(tenantLink(t, data.tenantGuessed))} className="text-ink2 hover:text-ink underline decoration-dotted underline-offset-4">{t}</Link></span>)}{data.tenantGuessed && <span className="text-[10.5px] text-mute border border-line rounded px-1 py-[0.5px]">email domain</span>}</span> : undefined} right={<div className="flex items-center gap-3"><LastSeen ts={data.lastSeen} /><button type="button" className="btn" title="Every page narrowed to this user: requests, queries, errors, logs" onClick={() => { const l = link('/'); nav(`${l}${l.includes('?') ? '&' : '?'}user=${encodeURIComponent(id)}`); }}>See the dashboard as this user</button></div>} />
       <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-3">
         <Stat label="Actions in window" value={num(data.actionCount)} />
         <Stat label="Failed" value={num(data.failedCount)} color={data.failedCount ? '#ff8a8a' : undefined} />

@@ -2,7 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
-## v0.20.3
+## v0.20.4
+
+One tenant's or one user's view of everything, and who called what.
+
+### Added
+- **A tenant filter in the top bar**, beside environment and application: "All tenants", then the busiest (tenants your app sets, then email domains). With one picked, every page counts only that tenant's requests and what they did:
+  - Overview, Requests, Jobs, a route's page (stats, chart, executions, breakdown, "In database"), Traces;
+  - Queries and outbound calls, through the requests that made them;
+  - Errors (and their trend), Logs (through their trace), Users, the service map.
+  Runtime, metrics and the profiler belong to hosts and aren't narrowed. The "usual" band (learned from all tenants) is left out, as with an environment filter.
+- **A user filter**, the same way: a chip in the top bar with × to clear it.
+- **Who called**, on every route's, query's (Prisma calls included) and outbound host's page: its tenants and users, busiest first, with calls, share, failure rate and p95, and how many calls came from signed-out visitors. Clicking one narrows the dashboard to them.
+- **From the tenant page:** "See the dashboard as …" narrows everything to the tenant, and its operations open their pages narrowed to it. The same button is on a user's page.
+- The API takes the same filter on every read endpoint: `?tenant=acme`, `&tenantGuessed=1` for an email domain, `?user=ann@acme.io`.
+
+### Fixed
+- Charts no longer list "Usual for this hour" and "Normal p95" in their legend when there's no usual band to draw (with an environment picked, and now a tenant or user).
+
 
 ORMs and the drivers under them: Prisma, Drizzle, and five more database drivers, with no setup.
 

@@ -8,6 +8,7 @@ import { Card, Spinner, ErrorBox, DataTable, OpName, PageHeader, Stat, Seg, Stat
 import { TimeChart, ChartCard, Histogram, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { KIND_STYLE } from '../components/Waterfall';
 import { HistoryNote } from './Overview';
+import { WhoCalledCard } from '../components/Scope';
 
 export default function Operation() {
   const { kind = 'http', service = '', name = '' } = useParams();
@@ -78,6 +79,7 @@ export default function Operation() {
           </Card>
         </div>
       </div>
+      <WhoCalledCard who={data.who} what={kind === 'job' ? 'job' : 'route'} />
       {data.errors.length > 0 && (
         <Card title="Errors on this operation" pad={false}>
           <DataTable rows={data.errors} onRow={(e: any) => nav(link(`/errors/${e.fingerprint}`))}

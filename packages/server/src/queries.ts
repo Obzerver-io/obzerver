@@ -10,8 +10,12 @@ import { band, baseline, typical, historySplit, hybridOperations, hybridSeries, 
 // ------------------------------------------------------------------ types
 
 /** service and env narrow every view to one app and/or one environment (production, staging…). */
-export interface Window { from: number; to: number; service: string | null; env?: string | null }
-export interface WindowQuery { from?: string | number; to?: string | number; range?: string | number; service?: string; env?: string }
+export interface Window {
+  from: number; to: number; service: string | null; env?: string | null;
+  /** Only one tenant's traffic (an email domain when `tenantGuessed`), and/or only one user's. */
+  tenant?: string | null; tenantGuessed?: boolean; user?: string | null;
+}
+export interface WindowQuery { from?: string | number; to?: string | number; range?: string | number; service?: string; env?: string; tenant?: string; tenantGuessed?: string; guessed?: string; user?: string }
 
 /** Minimal shape of a traces row used by stats/series. */
 interface TimedRow { ts: number; duration: number; failed: number | boolean; status?: number | null; queue_wait?: number | null }
@@ -117,15 +121,43 @@ const group = <T, K>(items: T[], key: (t: T) => K): Map<K, T[]> => {
 export function windowOf(q: WindowQuery = {}): Window {
   const to = Number(q.to) || Date.now();
   const from = Number(q.from) || to - (Number(q.range) || 3600e3);
-  return { from, to, service: q.service || null, env: q.env || null };
+  return { from, to, service: q.service || null, env: q.env || null, tenant: q.tenant || null, tenantGuessed: q.tenant ? [q.tenantGuessed, q.guessed].some((v) => v === '1' || v === 'true') : false, user: q.user || null };
 }
 
-function scope(w: Window, alias = ''): { sql: string; args: Array<string | number> } {
+/** True when the window is narrowed to one tenant or one user. */
+export const isScoped = (w: Window): boolean => !!(w.tenant || w.user);
+
+/** The tables `scope` can narrow to a tenant or user, and how each one reaches it. */
+type ScopeTable = 'traces' | 'errors' | 'spans' | 'logs' | 'host';
+
+/**
+ * The tenant/user condition for one table. Requests and errors carry tenant_id and user_id; a span reaches them
+ * through its request (trace_row), a log line through its trace id; runtime samples and metrics belong to a host,
+ * not to a tenant, so they aren't narrowed.
+ */
+function whoScope(w: Window, table: ScopeTable, alias = ''): { sql: string; args: Array<string | number> } | null {
+  if (!isScoped(w) || table === 'host') return null;
+  const cond: string[] = [];
+  const args: Array<string | number> = [];
+  if (w.tenant) { const t = tenantWhere(w.tenant, !!w.tenantGuessed); cond.push(t.sql); args.push(...t.args); }
+  if (w.user) { cond.push('user_id = ?'); args.push(w.user); }
+  const a = alias ? `${alias}.` : '';
+  const own = cond.join(' AND ');
+  if (table === 'traces' || table === 'errors') return { sql: own.replace(/\b(tenant_id|user_id)\b/g, `${a}$1`), args };
+  // A request's spans and logs start at or after it; an hour of slack covers requests that began before the window.
+  const span = [w.from - 3600e3, w.to];
+  if (table === 'spans') return { sql: `${a}trace_row IN (SELECT id FROM traces WHERE ${own} AND ts >= ? AND ts <= ?)`, args: [...args, ...span] };
+  return { sql: `${a}trace_id IN (SELECT trace_id FROM traces WHERE ${own} AND ts >= ? AND ts <= ?)`, args: [...args, ...span] };
+}
+
+function scope(w: Window, alias = '', table: ScopeTable = 'traces'): { sql: string; args: Array<string | number> } {
   const a = alias ? `${alias}.` : '';
   const cond = [`${a}ts >= ?`, `${a}ts <= ?`];
   const args: Array<string | number> = [w.from, w.to];
   if (w.service) { cond.push(`${a}service = ?`); args.push(w.service); }
   if (w.env) { cond.push(`${a}env = ?`); args.push(w.env); }
+  const who = whoScope(w, table, alias);
+  if (who) { cond.push(who.sql); args.push(...who.args); }
   return { sql: cond.join(' AND '), args };
 }
 
@@ -288,6 +320,8 @@ function scopeBase(w: Window): { sql: string; args: Array<string | number> } {
   const args: Array<string | number> = [];
   if (w.service) { cond.push('service = ?'); args.push(w.service); }
   if (w.env) { cond.push('env = ?'); args.push(w.env); }
+  const who = whoScope(w, 'traces');
+  if (who) { cond.push(who.sql); args.push(...who.args); }
   return { sql: cond.length ? ` AND ${cond.join(' AND ')}` : '', args };
 }
 
@@ -434,7 +468,7 @@ export function meta(db: Db) {
  * Long-term roll-ups and baselines are kept per app, not per environment, so with an environment picked
  * views use raw data only and show no "usual" comparison (it would mix environments).
  */
-const histSplit = (db: Db, w: Window) => (w.env ? null : historySplit(db, w.from));
+const histSplit = (db: Db, w: Window) => (w.env || isScoped(w) ? null : historySplit(db, w.from));
 
 export function overview(db: Db, w: Window) {
   const split = histSplit(db, w);
@@ -453,9 +487,9 @@ export function overview(db: Db, w: Window) {
   const ops = operationsOf(db, http, w, 'http');
   const errorCount = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE handled = 0 AND ${s.sql}`, ...s.args)!.n;
   const users = db.get<{ n: number }>(`SELECT COUNT(DISTINCT user_id) n FROM traces INDEXED BY traces_window WHERE kind IN ('http', 'job') AND user_id IS NOT NULL AND ${s.sql}`, ...s.args)!.n;
-  const logCounts = db.all<{ level: string; n: number }>(`SELECT level, COUNT(*) n FROM logs WHERE ${s.sql} GROUP BY level`, ...s.args);
-  const runtimeRows = db.all(`SELECT r.* FROM runtime r JOIN (SELECT service, instance, MAX(ts) mts FROM runtime WHERE ${s.sql} GROUP BY service, instance) m
-    ON r.service = m.service AND r.instance = m.instance AND r.ts = m.mts`, ...s.args);
+  const logCounts = db.all<{ level: string; n: number }>(`SELECT level, COUNT(*) n FROM logs WHERE ${scope(w, '', 'logs').sql} GROUP BY level`, ...scope(w, '', 'logs').args);
+  const runtimeRows = db.all(`SELECT r.* FROM runtime r JOIN (SELECT service, instance, MAX(ts) mts FROM runtime WHERE ${scope(w, '', 'host').sql} GROUP BY service, instance) m
+    ON r.service = m.service AND r.instance = m.instance AND r.ts = m.mts`, ...scope(w, '', 'host').args);
   const firing = db.all("SELECT id, name, type, last_value, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1");
   const s4 = curAgg.s4xx;
   const httpSeries = seriesOf(http, w);
@@ -469,14 +503,14 @@ export function overview(db: Db, w: Window) {
       avg: cur.avg, p95: cur.p95, p99: cur.p99, errors: errorCount, users,
       prev: prevCovered ? { requests: pre.calls, failureRate: pre.failureRate, avg: pre.avg, p95: pre.p95 } : null,
       /** The same window on earlier weeks (or days): what is usual, from long-term history. */
-      usual: w.env ? null : usualWindow(db, { series: 'op', kind: 'http', service: w.service }, w.from, w.to),
+      usual: w.env || isScoped(w) ? null : usualWindow(db, { series: 'op', kind: 'http', service: w.service }, w.from, w.to),
       jobs: jobs.calls, jobsFailed: jobs.failed,
     },
     series: httpSeries,
     /** Normal range per bucket (same hour on earlier weeks/days), or null without enough history. */
-    band: w.env ? [] : band(db, { series: 'op', kind: 'http', service: w.service }, httpSeries.points.map((p) => p.t), httpSeries.bucketMs),
+    band: w.env || isScoped(w) ? [] : band(db, { series: 'op', kind: 'http', service: w.service }, httpSeries.points.map((p) => p.t), httpSeries.bucketMs),
     jobSeries: jobSeries,
-    jobBand: w.env ? [] : band(db, { series: 'op', kind: 'job', service: w.service }, jobSeries.points.map((p) => p.t), jobSeries.bucketMs),
+    jobBand: w.env || isScoped(w) ? [] : band(db, { series: 'op', kind: 'job', service: w.service }, jobSeries.points.map((p) => p.t), jobSeries.bucketMs),
     topByTime: [...ops].sort((a, b) => b.totalTime - a.totalTime).slice(0, 6),
     slowest: ops.filter((o) => o.calls >= 3).sort((a, b) => (b.p95 ?? 0) - (a.p95 ?? 0)).slice(0, 6),
     mostFailing: ops.filter((o) => o.failed > 0).sort((a, b) => b.failureRate - a.failureRate).slice(0, 6),
@@ -562,14 +596,25 @@ export function dbShares(db: Db, w: Window): Map<string, number> {
   if (w.env) { extra.push('env = ?'); args.push(w.env); }
   const more = extra.length ? ` AND ${extra.join(' AND ')}` : '';
   const dbTime = new Map<string, number>();
-  for (const r of db.all<{ operation: string; service: string; d: number }>(
-    `SELECT operation, service, SUM(self_us) d FROM span_minutes WHERE kind = 'db' AND t >= ? AND t <= ?${more} GROUP BY operation, service`, lo, w.to, ...args)) {
-    dbTime.set(`${r.service}\u0000${r.operation}`, r.d / 1000);
+  const spansWho = whoScope(w, 'spans');
+  const tracesWho = whoScope(w, 'traces');
+  if (spansWho) {
+    // The per-minute totals have no tenant or user: a narrowed window reads the spans themselves.
+    for (const r of db.all<{ operation: string; service: string; d: number }>(
+      `SELECT operation, service, SUM(self) d FROM spans WHERE kind = 'db' AND ts >= ? AND ts <= ?${more} AND ${spansWho.sql} GROUP BY operation, service`, w.from, w.to, ...args, ...spansWho.args)) {
+      dbTime.set(`${r.service}\u0000${r.operation}`, r.d);
+    }
+  } else {
+    for (const r of db.all<{ operation: string; service: string; d: number }>(
+      `SELECT operation, service, SUM(self_us) d FROM span_minutes WHERE kind = 'db' AND t >= ? AND t <= ?${more} GROUP BY operation, service`, lo, w.to, ...args)) {
+      dbTime.set(`${r.service}\u0000${r.operation}`, r.d / 1000);
+    }
   }
   const out = new Map<string, number>();
   if (!dbTime.size) return out;
   for (const r of db.all<{ name: string; service: string; t: number }>(
-    `SELECT name, service, SUM(duration) t FROM traces WHERE sampled = 1 AND ts >= ? AND ts <= ?${more} GROUP BY service, name`, lo, w.to, ...args)) {
+    `SELECT name, service, SUM(duration) t FROM traces WHERE sampled = 1 AND ts >= ? AND ts <= ?${more}${tracesWho ? ` AND ${tracesWho.sql}` : ''} GROUP BY service, name`,
+    tracesWho ? w.from : lo, w.to, ...args, ...(tracesWho?.args ?? []))) {
     const d = dbTime.get(`${r.service}\u0000${r.name}`) ?? 0;
     if (r.t > 0) out.set(`${r.service}\u0000${r.name}`, Math.min(100, round((d / r.t) * 100, 1)!));
   }
@@ -615,6 +660,7 @@ function spanBreakdown(db: Db, w: Window, name: string, service?: string) {
   const M = 60000;
   const lo = Math.ceil(w.from / M) * M;
   const hi = Math.floor((w.to + 1) / M) * M; // minutes [lo, hi) lie wholly inside [from, to]
+  const who = whoScope(w, 'spans');
   const filt = (alias: string, env: string) => `${w.service ? ` AND ${alias}service = ?` : ''}${service ? ` AND ${alias}service = ?` : ''}${w.env ? ` AND ${env} = ?` : ''}`;
   const fargs = [...(w.service ? [w.service] : []), ...(service ? [service] : []), ...(w.env ? [w.env] : [])];
   type B = { name: string; kind: string; calls: number; execs: number; self: number; total: number; traces: number };
@@ -626,9 +672,9 @@ function spanBreakdown(db: Db, w: Window, name: string, service?: string) {
   };
   const raw = (from: number, to: number, upTo: '<' | '<=') => {
     for (const r of db.all<B>(`SELECT name, kind, COUNT(*) calls, SUM(count) execs, SUM(CAST(ROUND(self * 1000) AS INTEGER)) self, SUM(CAST(ROUND(duration * 1000) AS INTEGER)) total,
-        COUNT(DISTINCT trace_row) traces FROM spans WHERE operation = ? AND ts >= ? AND ts ${upTo} ?${filt('', 'env')} GROUP BY name, kind`, name, from, to, ...fargs)) add(r);
+        COUNT(DISTINCT trace_row) traces FROM spans WHERE operation = ? AND ts >= ? AND ts ${upTo} ?${filt('', 'env')}${who ? ` AND ${who.sql}` : ''} GROUP BY name, kind`, name, from, to, ...fargs, ...(who?.args ?? []))) add(r);
   };
-  if (lo < hi) {
+  if (lo < hi && !who) { // the per-minute totals have no tenant or user
     for (const r of db.all<B>(`SELECT name, kind, SUM(calls) calls, SUM(execs) execs, SUM(self_us) self, SUM(total_us) total, SUM(traces) traces
         FROM span_minutes WHERE operation = ? AND t >= ? AND t < ?${filt('', 'env')} GROUP BY name, kind`, name, lo, hi, ...fargs)) add(r);
     if (w.from < lo) raw(w.from, lo, '<');
@@ -701,11 +747,13 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
   return {
     name, kind, service, stats: { ...fullStats, rpm: round(fullStats.calls / ((w.to - w.from) / 60000)) }, statuses, histogram: hist,
     rpcCodes: name.startsWith('GRPC ') ? rpcCodeCounts(db, `kind = ? AND name = ? AND ${s.sql}${svcCond}`, [kind, name, ...s.args, ...svcArgs], 'traces') : null,
+    who: whoCalled(db.all<{ tenant_id: string | null; user_id: string | null; duration: number; failed: number }>(
+      `SELECT tenant_id, user_id, duration, failed FROM traces INDEXED BY traces_window WHERE kind = ? AND name = ? AND ${s.sql}${svcCond}`, kind, name, ...s.args, ...svcArgs)),
     series: opSeries, executions, total,
     fromHistory: split != null ? { until: split, note: 'Older than raw data: numbers and charts come from hourly summaries (latency within ~5%). Executions, status codes and the breakdown cover only the raw-data period.' } : null,
-    band: w.env ? [] : band(db, hf, opSeries.points.map((p) => p.t as number), opSeries.bucketMs),
+    band: w.env || isScoped(w) ? [] : band(db, hf, opSeries.points.map((p) => p.t as number), opSeries.bucketMs),
     /** What is normal: for this hour (seasonal) and over the last 4 weeks, from long-term roll-ups. */
-    usual: w.env ? { thisHour: null, last4Weeks: null } : { thisHour: baseline(db, hf, w.to), last4Weeks: typical(db, hf, w.to) },
+    usual: w.env || isScoped(w) ? { thisHour: null, last4Weeks: null } : { thisHour: baseline(db, hf, w.to), last4Weeks: typical(db, hf, w.to) },
     breakdown: breakdown.map((b) => ({ ...b, self: round(b.self), total: round(b.total), perExec: round(b.execs / sampled), avgSelf: round(b.self / sampled), link: links.get(`${b.name}\u0000${b.kind}`) ?? null })),
     errors,
   };
@@ -893,8 +941,9 @@ export function errorGroup(db: Db, w: Window, fp: string) {
 
 export function errorTrend(db: Db, w: Window, fp?: string) {
   const half = (w.from + w.to) / 2;
-  const cond = (fp ? 'fingerprint = ? AND ' : '') + (w.env ? 'env = ? AND ' : '');
-  const a = [...(fp ? [fp] : []), ...(w.env ? [w.env] : [])];
+  const who = whoScope(w, 'errors');
+  const cond = (fp ? 'fingerprint = ? AND ' : '') + (w.env ? 'env = ? AND ' : '') + (who ? `${who.sql} AND ` : '');
+  const a = [...(fp ? [fp] : []), ...(w.env ? [w.env] : []), ...(who?.args ?? [])];
   const first = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE ${cond}handled = 0 AND ts >= ? AND ts < ?`, ...a, w.from, half)!.n;
   const second = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors WHERE ${cond}handled = 0 AND ts >= ? AND ts <= ?`, ...a, half, w.to)!.n;
   let direction: 'growing' | 'decaying' | 'flat' | 'none' = 'flat';
@@ -913,7 +962,7 @@ function logRow(l: Row): LogEntry {
 type LevelBucket = { t: number; debug: number; info: number; warn: number; error: number };
 
 export function logs(db: Db, w: Window, { level, q, traceId, before, limit = 200 }: LogsQuery = {}) {
-  const s = scope(w);
+  const s = scope(w, '', 'logs');
   let where = s.sql;
   const args: Array<string | number> = [...s.args];
   if (level) {
@@ -944,7 +993,7 @@ export function logs(db: Db, w: Window, { level, q, traceId, before, limit = 200
 // ------------------------------------------------------------------ functions, queries, outbound
 
 export function functions(db: Db, w: Window) {
-  const s = scope(w);
+  const s = scope(w, '', 'spans');
   const rows = db.all<{ service: string; name: string; kind: string; calls: number; total: number; self: number; max: number; errors: number; traces: number }>(
     `SELECT service, name, kind, SUM(count) calls, SUM(duration) total, SUM(self) self, MAX(duration) max, SUM(error) errors, COUNT(DISTINCT trace_row) traces
     FROM spans WHERE kind IN ('function','handler','middleware','custom') AND ${s.sql} GROUP BY service, name, kind ORDER BY self DESC LIMIT 300`, ...s.args);
@@ -971,7 +1020,7 @@ export function queryId(service: string, system: string | null, statement: strin
 }
 
 /** A db or outbound span with the request or job it ran in. */
-interface CallRow { service: string; name: string; count: number; duration: number; error: number; ts: number; trace_row: number; operation: string | null; tkind: string | null; tdur: number | null; status?: number | null; statement?: string | null; system?: string | null; host?: string | null; rows?: number | null; error_text?: string | null; rpc_code?: number | null }
+interface CallRow { service: string; name: string; count: number; duration: number; error: number; ts: number; trace_row: number; operation: string | null; tkind: string | null; tdur: number | null; tenant_id?: string | null; user_id?: string | null; status?: number | null; statement?: string | null; system?: string | null; host?: string | null; rows?: number | null; error_text?: string | null; rpc_code?: number | null }
 
 /** Per-call durations (a collapsed span counts as `count` calls at its average), the chart's rows, and totals. */
 function perCall(rows: CallRow[]) {
@@ -1098,7 +1147,7 @@ function rowStats(rows: CallRow[]) {
  */
 /** The SQL a Prisma call runs, each statement with its calls per Prisma call and its share of the time. */
 function sqlOfOrm(db: Db, w: Window, service: string, op: string) {
-  const s = scope(w);
+  const s = scope(w, '', 'spans');
   const rows = db.all<{ system: string | null; statement: string | null; name: string; n: number; t: number; e: number; per: number }>(
     `SELECT system, statement, name, SUM(MAX(count, 1)) n, SUM(duration) t, SUM(error) e, COUNT(DISTINCT trace_row) per FROM spans
      WHERE kind = 'db' AND via = ? AND service = ? AND ${s.sql} GROUP BY system, statement, name ORDER BY t DESC LIMIT 30`, op, service, ...s.args);
@@ -1110,13 +1159,13 @@ function sqlOfOrm(db: Db, w: Window, service: string, op: string) {
 }
 
 export function queryDetail(db: Db, w: Window, id: string) {
-  const s = scope(w, 's');
+  const s = scope(w, 's', 'spans');
   const keys = db.all<{ service: string; system: string | null; statement: string | null; name: string; kind: string; orm: string | null }>(
     `SELECT DISTINCT s.service, s.system, s.statement, s.name, s.kind, s.orm FROM spans s WHERE s.kind IN ('db', 'orm') AND ${s.sql}`, ...s.args);
   const key = keys.find((k) => queryId(k.service, k.system, k.statement || k.name) === id);
   if (!key) return { found: false as const, id };
   const rows = db.all<CallRow>(
-    `SELECT s.service, s.name, s.count, s.duration, s.error, s.error_text, s.rows, s.ts, s.trace_row, s.operation, t.kind tkind, t.duration tdur
+    `SELECT s.service, s.name, s.count, s.duration, s.error, s.error_text, s.rows, s.ts, s.trace_row, s.operation, t.kind tkind, t.duration tdur, t.tenant_id, t.user_id
      FROM spans s LEFT JOIN traces t ON t.id = s.trace_row
      WHERE s.kind = ? AND ${s.sql} AND s.service = ? AND COALESCE(s.system, '') = ? AND ${key.statement === null ? 's.statement IS NULL AND s.name = ?' : 's.statement = ?'}`,
     key.kind, ...s.args, key.service, key.system || '', key.statement ?? key.name);
@@ -1128,6 +1177,7 @@ export function queryDetail(db: Db, w: Window, id: string) {
     nPlusOne: maxOf(p.perList) >= 10,
     series: series(p.timed, w),
     callers: callersOf(rows, key.service, p.calls),
+    who: whoCalled(rows.map((r) => ({ tenant_id: r.tenant_id ?? null, user_id: r.user_id ?? null, duration: r.duration, failed: r.error ? 1 : 0, count: r.count }))),
     slowest: slowestOf(rows),
     rows: rowStats(rows),
     errors: callErrorGroups(rows),
@@ -1174,14 +1224,14 @@ function statusCounts(rows: CallRow[]) {
 
 /** One outbound host as called from one application: numbers, chart, status codes, endpoints, callers, slowest calls. */
 export function outboundDetail(db: Db, w: Window, id: string) {
-  const s = scope(w, 's');
+  const s = scope(w, 's', 'spans');
   const keys = db.all<{ service: string; host: string | null; name: string }>(
     `SELECT DISTINCT s.service, s.host, CASE WHEN s.host IS NULL THEN s.name END name FROM spans s WHERE s.kind = 'http' AND ${s.sql}`, ...s.args);
   const key = keys.find((k) => outboundId(k.service, k.host || k.name) === id);
   if (!key) return { found: false as const, id };
   const host = key.host || key.name;
   const rows = db.all<CallRow>(
-    `SELECT s.service, s.name, s.statement, s.count, s.duration, s.error, s.error_text, s.ts, s.trace_row, s.operation, s.status, s.rpc_code, t.kind tkind, t.duration tdur
+    `SELECT s.service, s.name, s.statement, s.count, s.duration, s.error, s.error_text, s.ts, s.trace_row, s.operation, s.status, s.rpc_code, t.kind tkind, t.duration tdur, t.tenant_id, t.user_id
      FROM spans s LEFT JOIN traces t ON t.id = s.trace_row
      WHERE s.kind = 'http' AND ${s.sql} AND s.service = ? AND ${key.host ? 's.host = ?' : 's.host IS NULL AND s.name = ?'}`,
     ...s.args, key.service, host);
@@ -1198,10 +1248,11 @@ export function outboundDetail(db: Db, w: Window, id: string) {
     found: true as const, id, service: key.service, host,
     stats: callStats(w, p),
     statuses: statusCounts(rows),
-    rpcCodes: rows.some((r) => r.name.startsWith('GRPC ')) ? rpcCodeCounts(db, `kind = 'http' AND ${scope(w).sql} AND service = ? AND ${key.host ? 'host = ?' : 'host IS NULL AND name = ?'}`, [...scope(w).args, key.service, host], 'spans') : null,
+    rpcCodes: rows.some((r) => r.name.startsWith('GRPC ')) ? rpcCodeCounts(db, `kind = 'http' AND ${scope(w, '', 'spans').sql} AND service = ? AND ${key.host ? 'host = ?' : 'host IS NULL AND name = ?'}`, [...scope(w).args, key.service, host], 'spans') : null,
     series: series(p.timed, w),
     endpoints,
     callers: callersOf(rows, key.service, p.calls),
+    who: whoCalled(rows.map((r) => ({ tenant_id: r.tenant_id ?? null, user_id: r.user_id ?? null, duration: r.duration, failed: r.error ? 1 : 0, count: r.count }))),
     slowest: slowestOf(rows, endpointOf),
     errors: callErrorGroups(rows),
   };
@@ -1209,7 +1260,7 @@ export function outboundDetail(db: Db, w: Window, id: string) {
 
 /** Links from a route's "where the time goes": each database or outbound span name to its query or host page. */
 function breakdownLinks(db: Db, w: Window, operation: string, service?: string): Map<string, { to: 'query' | 'outbound'; id: string }> {
-  const s = scope(w);
+  const s = scope(w, '', 'spans');
   const extra = service ? ' AND service = ?' : '';
   const out = new Map<string, { to: 'query' | 'outbound'; id: string; t: number }>();
   const keep = (k: string, v: { to: 'query' | 'outbound'; id: string; t: number }) => { const x = out.get(k); if (!x || v.t > x.t) out.set(k, v); };
@@ -1223,7 +1274,7 @@ function breakdownLinks(db: Db, w: Window, operation: string, service?: string):
 }
 
 export function queries(db: Db, w: Window) {
-  const s = scope(w);
+  const s = scope(w, '', 'spans');
   // Prisma calls ("orm" spans) are queries of their own; the SQL a Prisma call ran is listed on its page, not here again.
   const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number; error: number; orm: string | null; kind: string }>(
     `SELECT service, system, name, statement, count, duration, trace_row, error, orm, kind FROM spans WHERE ((kind = 'db' AND via IS NULL) OR kind = 'orm') AND ${s.sql}`, ...s.args);
@@ -1251,7 +1302,7 @@ export function queries(db: Db, w: Window) {
 }
 
 export function outbound(db: Db, w: Window) {
-  const s = scope(w);
+  const s = scope(w, '', 'spans');
   const rows = db.all<CallRow>(`SELECT service, host, name, count, duration, error, status, ts, trace_row FROM spans WHERE kind = 'http' AND ${s.sql}`, ...s.args);
   return [...group(rows, (r) => `${r.service}\u0000${r.host || r.name}`).values()].map((g) => {
     const p = perCall(g);
@@ -1312,6 +1363,38 @@ export function tenantsOfErrors(rows: Array<{ user_id: string | null; tenant_id:
     out.set(`${guessed ? 1 : 0}|${name}`, { name, guessed });
   }
   return [...out.values()];
+}
+
+/** One caller's numbers in "Who called": calls, failures and p95, and its share of all calls. */
+interface Caller { id: string; guessed?: boolean; calls: number; failed: number; failureRate: number; p95: number | null; share: number }
+
+/**
+ * Who called something: its tenants (the one the app set, or the user's email domain, marked `guessed`) and its users,
+ * busiest first. `rows` are the calls with the request's tenant and user; a collapsed span counts as `count` calls.
+ */
+function whoCalled(rows: Array<{ tenant_id: string | null; user_id: string | null; duration: number; failed: number; count?: number }>, top = 15) {
+  type G = { calls: number; failed: number; d: number[]; guessed?: boolean };
+  const tenants = new Map<string, G>(), users = new Map<string, G>();
+  let total = 0, anonymous = 0;
+  const add = (m: Map<string, G>, k: string, n: number, f: number, d: number, guessed?: boolean) => {
+    let g = m.get(k);
+    if (!g) { g = { calls: 0, failed: 0, d: [], guessed }; m.set(k, g); }
+    g.calls += n; g.failed += f; g.d.push(d);
+  };
+  for (const r of rows) {
+    const n = Math.max(1, r.count ?? 1), f = r.failed ? n : 0, d = r.duration / n;
+    total += n;
+    const tenant = r.tenant_id ?? domainOf(r.user_id);
+    if (tenant) add(tenants, `${r.tenant_id == null ? 1 : 0}|${tenant}`, n, f, d, r.tenant_id == null);
+    if (r.user_id) add(users, r.user_id, n, f, d); else anonymous += n;
+  }
+  const list = (m: Map<string, G>): Caller[] => [...m.entries()].map(([k, g]) => {
+    const d = Float64Array.from(g.d).sort();
+    return { id: g.guessed === undefined ? k : k.slice(2), ...(g.guessed ? { guessed: true } : {}), calls: g.calls, failed: g.failed,
+      failureRate: round0((g.failed / g.calls) * 100), p95: round(percentile(d as unknown as number[], 95)), share: round((g.calls / Math.max(total, 1)) * 100, 1)! };
+  }).sort((a, b) => b.calls - a.calls || cmp(a.id, b.id));
+  const t = list(tenants), u = list(users);
+  return { tenants: t.slice(0, top), users: u.slice(0, top), tenantCount: t.length, userCount: u.length, anonymous, total };
 }
 
 /** Which requests are a tenant's: the ones the app tagged with it, or (`guessed`) untagged ones whose user has that email domain. */
@@ -1460,7 +1543,7 @@ export function userSessions(db: Db, w: Window, id: string, n?: number) {
 // ------------------------------------------------------------------ runtime & metrics
 
 export function runtime(db: Db, w: Window) {
-  const s = scope(w);
+  const s = scope(w, '', 'host');
   const rows = db.all(`SELECT * FROM runtime WHERE ${s.sql} ORDER BY ts`, ...s.args);
   const size = bucketFor(w.from, w.to, 90);
   const pick = (arr: Row[], f: (x: Row) => number | null): number | null => avg(arr.map(f).filter((v): v is number => v != null));
@@ -1519,7 +1602,7 @@ function gaugeKinds(db: Db): Map<string, GaugeKind> {
 }
 
 export function metricsList(db: Db, w: Window) {
-  const s = scope(w);
+  const s = scope(w, '', 'host');
   const kinds = gaugeKinds(db);
   return db.all(`SELECT name, type, labels, service, COUNT(*) points, SUM(count) count, AVG(value) avg, MAX(ts) last FROM metrics WHERE ${s.sql} GROUP BY name, labels, service ORDER BY name`, ...s.args)
     .map((r) => ({ ...r, labels: parse<Record<string, string>>(r.labels, {}), avg: round(r.avg), kind: r.type === 'gauge' ? kinds.get(r.name) ?? null : null }));
@@ -1530,7 +1613,7 @@ export function metricsList(db: Db, w: Window) {
  * gauge: the latest reading and when; summary: the average and how many values) and a small series to draw.
  */
 export function metricCards(db: Db, w: Window) {
-  const s = scope(w);
+  const s = scope(w, '', 'host');
   const base = scopeBase(w);
   const rows = db.all<{ ts: number; name: string; type: string; service: string | null; instance: string | null; labels: string | null; value: number | null; count: number | null; sum: number | null }>(
     `SELECT ts, name, type, service, instance, labels, value, count, sum FROM metrics WHERE ${s.sql} ORDER BY ts`, ...s.args);
@@ -1574,7 +1657,7 @@ export function metricCards(db: Db, w: Window) {
 }
 
 export function metricSeries(db: Db, w: Window, name: string) {
-  const s = scope(w);
+  const s = scope(w, '', 'host');
   const rows = db.all<{ ts: number; type: string; service: string | null; instance: string | null; labels: string | null; value: number | null; count: number | null; sum: number | null }>(
     `SELECT ts, type, service, instance, labels, value, count, sum FROM metrics WHERE name = ? AND ${s.sql} ORDER BY ts`, name, ...s.args);
   const size = bucketFor(w.from, w.to);
@@ -1796,7 +1879,7 @@ interface MapNode { id: string; type: NodeType; label: string; calls: number; er
 interface MapEdge { from: string; to: string; kind: string; calls: number; errors: number; d: number[] }
 
 export function serviceMap(db: Db, w: Window) {
-  const s = scope(w);
+  const s = scope(w, '', 'spans');
   const st = scope(w, 't');
   const nodes = new Map<string, MapNode>();
   const edges = new Map<string, MapEdge>();

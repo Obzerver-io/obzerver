@@ -8,6 +8,7 @@ import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { LastSeen } from '../components/sessions';
 import { ISSUE_STATUS } from './Issues';
 import { opLink } from './Overview';
+import { qUnscoped } from '../components/Scope';
 
 /** "+12% vs previous" in the card's corner. */
 function vs(cur: number | null, prev: number | null) {
@@ -34,8 +35,11 @@ export default function Tenant() {
   const win = useWin();
   const nav = useNavigate();
   const link = useLinkQS();
-  const q = win.q();
+  // The page is about this tenant (and compares it with all tenants), so the top bar's tenant/user filter doesn't apply to it.
+  const q = qUnscoped(win.q());
   const { data, error } = useApi<any>(`/api/tenants/${enc(id)}${q}${guessed ? `${q ? '&' : '?'}guessed=1` : ''}`, [win.tick, guessed]);
+  /** A link that opens the page narrowed to this tenant. */
+  const scoped = (path: string) => { const l = link(path); return `${l}${l.includes('?') ? '&' : '?'}tenant=${enc(id)}${guessed ? '&tenantGuessed=1' : ''}`; };
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   const k = data.kpis;
@@ -49,7 +53,8 @@ export default function Tenant() {
         sub={guessed
           ? <span className="inline-flex items-center gap-1.5">Tenant <span className="text-[10.5px] text-mute border border-line rounded px-1 py-[0.5px]">email domain</span> requests without a tenant, from users <span className="mono">@{id}</span></span>
           : 'Tenant'}
-        right={<LastSeen ts={data.lastSeen} />} />
+        right={<div className="flex items-center gap-3"><LastSeen ts={data.lastSeen} />
+          <button type="button" className="btn" onClick={() => nav(scoped('/'))} title="Every page narrowed to this tenant: requests, queries, errors, logs">See the dashboard as {id}</button></div>} />
       <div className="grid grid-cols-2 @3xl:grid-cols-3 @6xl:grid-cols-5 gap-3">
         <Stat label="Requests" value={num(k.requests)} {...vs(k.requests, k.prevRequests)} badWhen="none" sub={k.prevRequests ? `${num(k.prevRequests)} in the previous period` : 'no data for the previous period'} />
         <Stat label="Failure rate" value={<>{pct(k.failureRate)}{k.failed > 0 && <span className="text-mute text-[12px] font-normal ml-1.5">{num(k.failed)} failed</span>}</>} color={k.failureRate > 0 && fr?.worse ? '#ff8a8a' : undefined} {...vs(k.failureRate, k.prevFailureRate)} badWhen="up"
@@ -72,9 +77,9 @@ export default function Tenant() {
         </Card>
       )}
       <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3 items-start">
-        <Card title="Operations" sub="what this tenant uses, busiest first" pad={false}>
+        <Card title="Operations" sub="what this tenant uses, busiest first · open one to see it for this tenant only" pad={false}>
           <DataTable rows={data.operations} paged noun="operations" resetKey={`${id}|${win.service}|${win.env}`} initialSort="c" rowKey={(o: any) => `${o.service}|${o.name}`}
-            onRow={(o: any) => nav(link(opLink(o.kind, o.service, o.name)))}
+            onRow={(o: any) => nav(scoped(opLink(o.kind, o.service, o.name)))}
             empty={<Empty title="No requests in this window" />} cols={[
               { key: 'o', label: 'Operation', sort: (o: any) => o.name, render: (o: any) => <OpName name={o.name} /> },
               { key: 'c', label: 'Calls', num: true, sort: (o: any) => o.calls, render: (o: any) => num(o.calls) },

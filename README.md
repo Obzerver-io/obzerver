@@ -33,6 +33,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | ![Usage in Observability Events](docs/screenshots/usage.png) | ![Ask Obzeri tokens and budgets](docs/screenshots/usage-ask-obzeri.png) |
 | ![GraphQL operations under Requests](docs/screenshots/requests-graphql.png) | ![A GraphQL execution with resolver spans](docs/screenshots/execution-graphql.png) |
 | ![Queries: Prisma calls, and SQL labelled with its ORM](docs/screenshots/queries.png) | ![A Prisma call in a loop, with the SQL it runs](docs/screenshots/query-prisma.png) |
+| ![Who called a route: its tenants and users](docs/screenshots/who-called.png) | |
 
 *Screenshots are regenerated from the seeded demo for every release: `npm run build && npm run screenshots` (needs Playwright with Chromium).*
 
@@ -54,7 +55,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Jobs** | **Automatic** for BullMQ workers, `node-cron` and `cron` (no code changes): every run is a job with its own trace, failures, queue wait and attempt number. Anything else: wrap it once with `obzerver.job()`. |
 | **Services** | Own time and total time per service class method, route handler and middleware, plus share of total own time. Classes exported from `*.service.ts` / `*.repository.ts` files are picked up **automatically** (`autoInstrument`); any other class takes one `instrument(MyClass)`. |
 | **Queries** | Statements with values stripped in-process, calls per request, p95, N+1 suspects, outbound hosts. Each query and each outbound host has its own page: calls, failures, p50/p95/p99 over time, the requests and jobs that call it (with how much of their time it takes) and the slowest calls, each opening its trace. Outbound calls are grouped by endpoint (`/v1/payment_intents/:id/confirm`), with 4xx and 429 kept apart from failures. **MongoDB** too, with the official driver and Mongoose and no setup: each command is named like `find orders`, its statement is the command's shape with values as `?` (`orders.find({ status: ?, total: { $gt: ? } }).sort({ createdAt: -1 })`, pipelines stage by stage), with documents returned and duplicate keys as failures. **Prisma** with no setup, any version: each Prisma call is a query named like `User.findMany`, with the SQL it ran listed on its page (`include` runs a second query; you see both, with their share of the time), and Prisma's errors read as `P2002 Unique constraint failed on the fields: (`email`)`. **Drizzle**, Knex, Kysely, TypeORM, Sequelize and MikroORM queries are the drivers' queries, labelled with the ORM that sent them (`Drizzle · SQLite`). Failures are grouped by message and named (deadlock, timeout, unique violation including E11000 and P2002, not found, connection…), queries show rows per call, N+1 loops are called out with how to batch them, and Requests shows each route's share of time in the database. |
-| **Users** | Per-user failure rate, last seen, activity replay grouped into sessions (all of a user's sessions on their own page), common paths, roll-up by tenant: the one your app sets, or the email domain when it sets none. Each tenant has a page: requests, failure rate and p95 against the previous period and all tenants, active users, errors and open incidents, requests over time, and its operations, users and errors. |
+| **Users** | Per-user failure rate, last seen, activity replay grouped into sessions (all of a user's sessions on their own page), common paths, roll-up by tenant: the one your app sets, or the email domain when it sets none. Each tenant has a page: requests, failure rate and p95 against the previous period and all tenants, active users, errors and open incidents, requests over time, and its operations, users and errors. **See the dashboard as one tenant or one user:** pick a tenant in the top bar (or from its page, or a user from theirs) and every page counts only their requests and what those requests did: routes, queries, outbound calls, errors, logs, the service map. Every route, query and outbound host has a **Who called** card: its tenants and users with their calls, failures and p95. |
 | **Profiler** | Per app (all instances or one): **Memory** (heap used, heap total, RSS, with GC pauses underneath), **Memory utilization** (against the tighter of the V8 heap limit and the container's memory limit), **CPU utilization** (against the container's CPU quota or the cores), **CPU time** split into user and system, and **event loop** delay and utilization. Release deploys are marked on every chart. Each card shows the change since the previous period. Click a point to rank the operations running at that moment by deviation from their baseline, or shift+click to pin it and compare. |
 | **Custom metrics** | Counters, gauges and summaries with labels. **KPIs** view: a card per metric with its value (counter: in the window and all time; gauge: the latest reading; summary: the average) and a sparkline; a card opens it in the **List** view, with its chart and series. |
 | **Releases** | Each `serviceVersion` compared with the previous one. Verdict is **Regression / Changed / Clean / Not enough data**, with evidence (new error groups, routes that went quiet, latency, **memory leaks**: heap growing MB/hour since the release, memory, CPU and event-loop shifts) and **what changed in the code** (queries/methods/hosts that are new, gone, more frequent or slower). |
@@ -222,7 +223,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.20.3`), the minor line (`0.20`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.20.4`), the minor line (`0.20`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -240,7 +241,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.20.3`.
+- **Pinning a version:** `OBZERVER_VERSION=0.20.4`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -605,7 +606,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.20.3`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.20.4`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
@@ -618,6 +619,7 @@ Every release is tagged in git, and all packages share one version number. Versi
 - Not included: Jira (GitHub, Linear, ClickUp and Trello are), production "rules", custom domains for status pages, and email subscriptions to status pages.
 - One collector on SQLite: on a 2-vCPU box (shared with the load generator), about 5,000 events/s with ingest p95 under 250 ms while the dashboard is in use, and around 20,000 events/s at its limit, where it starts answering *busy, retry later*. Under heavy load with people browsing, the event loop can still stall for up to about 2 s. Run `npm run loadtest` on your own hardware; past that, shard by service (one collector per group of apps) or put a queue in front.
 - GraphQL subscriptions over WebSockets, batching across HTTP requests, and persisted-query registries aren't traced separately; a batched request is named after its first operation, with the count on the execution.
+- Narrowed to a tenant or user, views read raw data only (like an environment filter): no "usual" band, and nothing older than raw retention. Runtime, metrics and the profiler belong to hosts and aren't narrowed.
 - OpenTelemetry apps: no profiler, and a runtime view for .NET only. OTLP over gRPC (port 4317) isn't served: use OTLP/HTTP.
 - Database clients instrumented automatically: Prisma, `pg`, postgres.js, `mysql2`, `better-sqlite3`, `@libsql/client`, `@neondatabase/serverless`, `@planetscale/database`, `mongodb` and `ioredis`. Wrap others with `obzerver.wrap()` or `obzerver.span()`.
 - Drizzle on postgres.js 4 isn't labelled Drizzle (postgres.js 4 starts its queries after Drizzle's code has returned); the queries are recorded all the same.

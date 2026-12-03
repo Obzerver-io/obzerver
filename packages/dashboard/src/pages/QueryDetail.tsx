@@ -4,6 +4,7 @@ import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, enc } from '../lib/format';
 import { dbLabel } from '../components/ui';
+import { WhoCalledCard } from '../components/Scope';
 import { CallersCard, SlowestCard, ErrorsCard, NPlusOneCallout, batchingHint } from '../components/calls';
 import { Card, Spinner, ErrorBox, PageHeader, Stat, Empty, StateTag, CopyButton } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
@@ -70,6 +71,7 @@ export default function QueryDetail() {
       </div>
 
       <CallersCard callers={data.callers} what="run this query" />
+      <WhoCalledCard who={data.who} what={prisma ? 'Prisma call' : 'query'} />
       <ErrorsCard errors={data.errors || []} />
       <SlowestCard rows={data.slowest || []} />
       <div className="text-mute text-[11.5px] -mt-2">Counted from the spans kept for sampled, slow and failed executions.</div>
