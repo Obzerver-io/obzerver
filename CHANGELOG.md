@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.20.7
+
+### Added
+- **An errors chart on the Errors page**, above the list: unhandled (red) and handled (gray) errors as stacked bars over the window, their share of calls, the change against the window before ("−50% since last period"), and the count of each. Drag across it to zoom in.
+- **Search on the Errors page**, on the right of the list: matches the error class, message, route or job, app, or an exact fingerprint.
+- **Status-code filters:** 400, 401, 403, 404, 409, 410, 422, 429 and 5xx, as chips under the list's header, each with its count in the window. Pick several to see errors with any of them; the chart follows too. Chips and search are kept in the URL (`/errors?codes=429,5xx&q=timeout`), so a filtered view can be shared.
+- A **Status** column in the error list: the HTTP statuses each error answered with.
+- On Overview, the **Failure rate (5xx)** card opens Errors filtered to 5xx, as the Requests card opens Requests.
+- The API: `GET /api/errors?codes=429,5xx&q=…`, and `GET /api/errors/chart` for the chart's series, rate, trend and chip counts.
+
+### Fixed
+- The Gemini and model-list tests added in 0.20.6 now run with `npm test`.
+- **`docker build` failed since 0.20.3** with `gyp ERR! not ok` on better-sqlite3. That module is only used by the SDK's Prisma and Drizzle tests, but the image's build step installed it and tried to compile it, and `node:22-alpine` has no compiler. The build step now skips install scripts, as the production step already did; nothing in the image needs them.
+- CI now builds the Docker image and smoke-tests it on every push and pull request, not only when a release is tagged.
+
 ## v0.20.6
 
 ### Added

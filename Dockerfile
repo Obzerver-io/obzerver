@@ -10,12 +10,15 @@ FROM node:22-alpine AS build
 WORKDIR /app
 
 # Install dependencies first so this layer is cached when only source changes.
+# --ignore-scripts: nothing the image builds needs an install script, and the SDK's test-only native modules
+# (better-sqlite3 for the Prisma and Drizzle tests) would otherwise try to compile, which Alpine has no
+# toolchain for.
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/server/package.json packages/server/
 COPY packages/dashboard/package.json packages/dashboard/
 RUN npm ci --workspace @obzerver/node --workspace @obzerver/server --workspace @obzerver/dashboard \
-      --include-workspace-root --no-audit --no-fund
+      --include-workspace-root --ignore-scripts --no-audit --no-fund
 
 COPY packages/sdk packages/sdk
 COPY packages/server packages/server

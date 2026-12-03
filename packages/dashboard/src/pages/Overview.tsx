@@ -62,7 +62,7 @@ export default function Overview() {
       )}
       <div className="grid grid-cols-2 @2xl:grid-cols-3 @5xl:grid-cols-6 gap-3">
         <Stat label="Requests" value={num(k.requests)} sub={`${num(k.rpm)} rpm`} deltaTitle={refTitle} deltaText={d(k.requests, ref?.requests)?.text} deltaDir={d(k.requests, ref?.requests)?.dir} badWhen="none" spark={pts.map((p: any) => p.count)} onClick={() => nav(link('/requests'))} />
-        <Stat label="Failure rate (5xx)" value={pct(k.failureRate)} sub={`${num(k.failed)} failed · ${num(k.clientErrors)} 4xx`} deltaTitle={refTitle} deltaText={d(k.failureRate, ref?.failureRate)?.text} deltaDir={d(k.failureRate, ref?.failureRate)?.dir} badWhen="up" color={k.failureRate > 1 ? '#ff8a8a' : undefined} />
+        <Stat label="Failure rate (5xx)" value={pct(k.failureRate)} sub={`${num(k.failed)} failed · ${num(k.clientErrors)} 4xx`} deltaTitle={refTitle} deltaText={d(k.failureRate, ref?.failureRate)?.text} deltaDir={d(k.failureRate, ref?.failureRate)?.dir} badWhen="up" color={k.failureRate > 1 ? '#ff8a8a' : undefined} onClick={() => nav(link('/errors?codes=5xx'))} />
         <Stat label="p95 latency" value={ms(k.p95)} sub={`p99 ${ms(k.p99)}`} deltaTitle={refTitle} deltaText={d(k.p95, ref?.p95)?.text} deltaDir={d(k.p95, ref?.p95)?.dir} badWhen="up" />
         <Stat label="Average latency" value={ms(k.avg)} deltaTitle={refTitle} deltaText={d(k.avg, ref?.avg)?.text} deltaDir={d(k.avg, ref?.avg)?.dir} badWhen="up" />
         <Stat label="Unhandled errors" value={num(k.errors)} sub={`${data.errorGroups.length} group${data.errorGroups.length === 1 ? '' : 's'}`} onClick={() => nav(link('/errors'))} color={k.errors ? '#ff8a8a' : undefined} />

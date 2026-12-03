@@ -881,13 +881,44 @@ function errorRow(e: Row): ErrorEvent {
   };
 }
 
+/** Status-code chips on the Errors page: exact codes, or a class such as 5xx. */
+export const ERROR_CODE_CHIPS = ['400', '401', '403', '404', '409', '410', '422', '429', '5xx'] as const;
+
+/** `codes=400,429,5xx` and a text search `q`, as SQL on the errors table (alias e). */
+function errorFilters(codes?: string, q?: string): { sql: string; args: Array<string | number> } {
+  const cond: string[] = [];
+  const args: Array<string | number> = [];
+  const parts = String(codes ?? '').split(',').map((c) => c.trim().toLowerCase()).filter(Boolean);
+  if (parts.length) {
+    const ors: string[] = [];
+    const exact = parts.filter((c) => /^\d{3}$/.test(c)).map(Number);
+    if (exact.length) { ors.push(`e.http_status IN (${exact.map(() => '?').join(', ')})`); args.push(...exact); }
+    for (const c of parts) {
+      const m = /^([1-5])xx$/.exec(c);
+      if (m) { ors.push('e.http_status BETWEEN ? AND ?'); args.push(Number(m[1]) * 100, Number(m[1]) * 100 + 99); }
+    }
+    cond.push(ors.length ? `(${ors.join(' OR ')})` : '0');
+  }
+  const needle = String(q ?? '').trim();
+  if (needle) {
+    const like = `%${needle.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    cond.push(`(e.class LIKE ? ESCAPE '\\' OR e.message LIKE ? ESCAPE '\\' OR e.operation LIKE ? ESCAPE '\\' OR e.service LIKE ? ESCAPE '\\' OR e.fingerprint = ?)`);
+    args.push(like, like, like, like, needle);
+  }
+  return { sql: cond.length ? ` AND ${cond.join(' AND ')}` : '', args };
+}
+
 export interface ErrorGroupRow {
+  /** HTTP statuses this group answered with in the window, most frequent first (empty for jobs and processes). */
+  statuses: number[];
   fingerprint: string; class: string; message: string; operation: string | null; service: string; count: number; users: number; lastSeen: number;
   firstSeen: number; firstVersion: string | null; status: string; handled: boolean; total: number; isNew: boolean; spark: number[];
 }
 
-export function errorGroups(db: Db, w: Window, { handled = '0', status }: { handled?: string; status?: string } = {}): ErrorGroupRow[] {
-  const s = scope(w, 'e');
+export function errorGroups(db: Db, w: Window, { handled = '0', status, codes, q }: { handled?: string; status?: string; codes?: string; q?: string } = {}): ErrorGroupRow[] {
+  const s0 = scope(w, 'e');
+  const f = errorFilters(codes, q);
+  const s = { sql: s0.sql + f.sql, args: [...s0.args, ...f.args] };
   let cond = s.sql;
   if (handled === '0' || handled === '1') cond += ` AND e.handled = ${handled === '1' ? 1 : 0}`;
   const rows = db.all(`SELECT e.fingerprint, COUNT(*) n, COUNT(DISTINCT e.user_id) users, MAX(e.ts) last,
@@ -902,13 +933,57 @@ export function errorGroups(db: Db, w: Window, { handled = '0', status }: { hand
     const i = Math.floor(r.b);
     if (i >= 0 && i < b.n) sparks.get(r.fingerprint)![i] = r.c;
   }
+  const statuses = new Map<string, number[]>();
+  for (const r of db.all<{ fingerprint: string; st: number }>(`SELECT fingerprint, http_status st, COUNT(*) c FROM errors e WHERE ${cond} AND e.http_status IS NOT NULL GROUP BY fingerprint, st ORDER BY c DESC`, ...s.args)) {
+    if (!statuses.has(r.fingerprint)) statuses.set(r.fingerprint, []);
+    statuses.get(r.fingerprint)!.push(r.st);
+  }
   return rows
     .filter((r) => !status || (r.status || 'open') === status)
     .map((r) => ({
       fingerprint: r.fingerprint, class: r.class, message: r.message, operation: r.operation, service: r.service, count: r.n,
       users: r.users, lastSeen: r.last, firstSeen: r.first_seen, firstVersion: r.first_version, status: r.status || 'open',
       handled: !!r.handled, total: r.total, isNew: r.first_seen >= w.from, spark: sparks.get(r.fingerprint) || [],
+      statuses: statuses.get(r.fingerprint) || [],
     }));
+}
+
+/**
+ * The chart above the error list: handled and unhandled errors per time bucket, their share of calls, the
+ * change against the window before, and how many errors each status-code chip would match (ignoring the chips
+ * themselves, so they keep their counts while you pick).
+ */
+export function errorsChart(db: Db, w: Window, { codes, q }: { codes?: string; q?: string } = {}) {
+  const count = (win: Window, withCodes: boolean) => {
+    const s = scope(win, 'e');
+    const f = errorFilters(withCodes ? codes : undefined, q);
+    return { sql: s.sql + f.sql, args: [...s.args, ...f.args] };
+  };
+  const cur = count(w, true);
+  const b = buckets(w, 60);
+  const points = Array.from({ length: b.n }, (_, i) => ({ t: b.start + i * b.size, unhandled: 0, handled: 0 }));
+  for (const r of db.all<{ b: number; h: number; c: number }>(`SELECT ((e.ts - ?) / ?) b, e.handled h, COUNT(*) c FROM errors e WHERE ${cur.sql} GROUP BY b, h`, b.start, b.size, ...cur.args)) {
+    const i = Math.floor(r.b);
+    if (i >= 0 && i < b.n) points[i][r.h ? 'handled' : 'unhandled'] += r.c;
+  }
+  const totals = { unhandled: points.reduce((a, p) => a + p.unhandled, 0), handled: points.reduce((a, p) => a + p.handled, 0) };
+  const calls = (win: Window) => { const s = scope(win); return db.get<{ n: number }>(`SELECT COUNT(*) n FROM traces WHERE kind IN ('http', 'job') AND ${s.sql}`, ...s.args)!.n; };
+  const n = calls(w);
+  const rate = n ? ((totals.unhandled + totals.handled) / n) * 100 : null;
+  const prevW: Window = { ...w, from: w.from - (w.to - w.from), to: w.from - 1 };
+  const prev = count(prevW, true);
+  const prevErrors = db.get<{ n: number }>(`SELECT COUNT(*) n FROM errors e WHERE ${prev.sql}`, ...prev.args)!.n;
+  const prevCalls = calls(prevW);
+  const prevRate = prevCalls ? (prevErrors / prevCalls) * 100 : null;
+  const change = rate != null && prevRate ? round(((rate - prevRate) / prevRate) * 100) : null;
+  const all = count(w, false);
+  const byStatus = new Map<number, number>();
+  for (const r of db.all<{ st: number; c: number }>(`SELECT e.http_status st, COUNT(*) c FROM errors e WHERE ${all.sql} AND e.http_status IS NOT NULL GROUP BY st`, ...all.args)) byStatus.set(r.st, r.c);
+  const chips = ERROR_CODE_CHIPS.map((code) => ({
+    code,
+    count: [...byStatus].filter(([st]) => (code.endsWith('xx') ? Math.floor(st / 100) === Number(code[0]) : st === Number(code))).reduce((a, [, c]) => a + c, 0),
+  }));
+  return { bucketMs: b.size, points, totals, calls: n, rate: rate == null ? null : round(rate, 2), prevRate: prevRate == null ? null : round(prevRate, 2), change, chips };
 }
 
 export function errorGroup(db: Db, w: Window, fp: string) {
