@@ -2,6 +2,7 @@
 // what should I do, and Ask Obzeri — answered from the same data the Advanced views use.
 import type { Db, Row } from './db.js';
 import * as Q from './queries.js';
+import { anomalies } from './anomalies.js';
 import { secretGroups } from './secrets.js';
 import { RULE_TYPES, toRule, type Channel, type RuleParams, type RuleType } from './alerts.js';
 
@@ -10,7 +11,7 @@ export type Health = 'healthy' | 'attention' | 'broken' | 'idle' | 'no_data';
 
 export interface Vital { id: 'working' | 'speed' | 'traffic' | 'server'; label: string; value: string; note: string; tone: Tone; usual?: string | null }
 export interface Finding {
-  id: string; kind: 'secret' | 'alert' | 'silent' | 'endpoint' | 'error' | 'jobs' | 'release' | 'new_errors' | 'traffic' | 'speed' | 'failures';
+  id: string; kind: 'secret' | 'alert' | 'silent' | 'endpoint' | 'error' | 'jobs' | 'release' | 'new_errors' | 'traffic' | 'speed' | 'failures' | 'anomaly';
   tone: Tone; title: string; detail: string; ts?: number | null; link?: string; ask?: string;
   count?: number; users?: number; isNew?: boolean; executionId?: number | null;
 }
@@ -202,6 +203,14 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
         });
       }
     }
+  }
+  // Anomalies found without rules, each in one plain sentence with what to do.
+  for (const a of anomalies(db, w, { state: 'open' }).slice(0, 5)) {
+    const bad = a.signal === 'errors' || a.signal === 'pool_wait' || (a.signal === 'traffic' && a.direction === 'down');
+    changed.push({ id: `anomaly:${a.id}`, kind: 'anomaly', tone: bad ? 'bad' : 'warn', ts: a.opened, title: a.title, detail: `${a.plain} ${a.action}`, link: a.link,
+      ask: a.signal === 'pool_wait' ? `Why are requests in ${a.service} waiting for a free database connection?`
+        : a.signal === 'query_latency' ? `Why did the query ${a.name.slice(0, 120)} get slower?`
+          : `Why is ${a.name} ${a.signal === 'traffic' ? (a.direction === 'up' ? 'getting more traffic' : 'getting less traffic') : a.signal === 'errors' ? 'failing more' : a.signal === 'rate_limited' ? 'rate-limiting more callers' : 'slower'} than usual?` });
   }
   const newErrs = ov.errorGroups.filter((g) => g.isNew);
   if (newErrs.length) {

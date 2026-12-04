@@ -5,6 +5,8 @@ import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, time, enc } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, OpName, PageHeader, Stat, Seg, StatusBadge, Empty, ShareBar, StateTag, Ago, RpcCode } from '../components/ui';
+import { RateLimitCard } from '../components/RateLimit';
+import { AnomalyBanner } from '../components/Anomaly';
 import { TimeChart, ChartCard, Histogram, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { KIND_STYLE } from '../components/Waterfall';
 import { HistoryNote } from './Overview';
@@ -47,8 +49,10 @@ export default function Operation() {
         <Stat label="p95" value={ms(s.p95)} sub={`p99 ${ms(s.p99)}`} />
         <Stat label="Max" value={ms(s.max)} />
       </div>
+      <AnomalyBanner target={isJob ? 'job' : 'http'} service={service} name={name} />
       {data.fromHistory && <HistoryNote note={data.fromHistory.note} />}
       <UsualStrip usual={data.usual} current={s} windowMin={(win.to - win.from) / 60000} />
+      {!isJob && !data.rpcCodes && <RateLimitCard name={name} service={service} />}
       <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">
         <ChartCard title={isJob ? 'Runs' : 'Throughput'} series={thr}><TimeChart data={pts} series={thr} fmt={(v) => num(v)} markers={markers} /></ChartCard>
         <ChartCard title="Latency" sub="is it constant or spiky? did it start at a deploy?" series={lat}><TimeChart data={pts} series={lat} fmt={(v) => ms(v)} markers={markers} /></ChartCard>

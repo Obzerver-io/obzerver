@@ -89,6 +89,7 @@ function operations(db: Db, w: Q.Window, kind = 'http') {
       service: first.service, name: first.name, method: first.method, route: first.route, ...st,
       rpm: round(st.calls / minutes), lastSeen: g.reduce((m, r) => Math.max(m, r.ts), 0), spark,
       s4xx: g.filter((r) => (r.status ?? 0) >= 400 && (r.status ?? 0) < 500).length,
+      s429: g.filter((r) => r.status === 429).length, // since 0.21
     };
     if (kind === 'job') {
       const qw = g.map((r) => r.queue_wait).filter((v): v is number => v != null).sort(asc);

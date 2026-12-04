@@ -2,6 +2,49 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.21.0
+
+Anomaly detection, part 1 of 3: finding what is unusual, without rules. (0.21.1 groups anomalies that happen together; 0.21.2 explains them.)
+
+### Added
+- **Anomalies, found without rules.** Every minute, the last 15 minutes of every route, job, SQL statement and connection pool are compared with what is normal for it **at this hour on this weekday**: median ± 3 MADs over the same hour in past weeks, or past days, or (on a new install, more loosely) the last day's hours. What it watches:
+  - **Latency** (p95), judged against past hours with **similar traffic**: a peak hour that is always slower isn't flagged.
+  - **Failures**: failed requests, or failed job runs.
+  - **Traffic**, up (a bot, a campaign, a client in a loop) and down (a busy route gone quiet while its app still reports).
+  - **429s**: the share of requests rate-limited.
+  - **Query regressions**: a statement's p95 per call.
+  - **Connection-pool waits** (new, see below).
+- **How anomalies open and close:** an anomaly opens after holding for 3 minutes and closes after 5 normal ones, so a blip never pages anyone.
+- **Where anomalies show:**
+  - **Anomalies** page in the sidebar (with a count): ongoing and finished, by signal, each with its value, how far from usual, the normal range, the version running and what it was compared with.
+  - **"Unusual right now"** on the Overview.
+  - A banner on the route, job or query concerned.
+  - **Simple mode:** one plain sentence with what to do ("GET /orders/:id is much slower than usual for a Friday at this hour: 361 ms…, normally about 9 ms").
+- **Anomalies alert rule:** fires when an anomaly opens and resolves when it's over, filtered by signal or app. It's created in-app for every project; add Slack, email or a webhook.
+- **The app's own 429s:**
+  - A `429 ×N` tag on each route in Requests.
+  - A **Rate limited** card on Requests and on the route's page: 429s over time with release markers, the most limited users and tenants, and a verdict, either *a few heavy callers* (abuse, a bot or a retry loop: the limit is working) or *many light callers* (the limit may be too tight).
+  - A **Rate limited** KPI on tenant and user pages.
+  - Alert rules on the **share of requests limited** (threshold or anomaly) and on the **number of users limited**.
+- **Connection-pool waits (Node SDK):** time spent waiting for a free database connection, before the query could start, is now its own span. It's recorded when it's 1 ms or more, with why it waited (pool full, or opening a connection), how many calls were ahead and the pool's size. Covered pools:
+  - pg's `Pool`, and what runs on it: Drizzle, Kysely, Prisma's pg adapter and Neon.
+  - mysql2 pools (checked against a stand-in of its pool here, not a live MySQL).
+  - MongoDB.
+  Turn it off with `instrument: { pools: false }`.
+- **Connection pools card on Queries:** waits, the share of requests that waited, the longest queue, the pool size, p95 and worst wait, and the routes that waited most.
+- **API:**
+  - `GET /api/anomalies`
+  - `POST /api/anomalies/detect`
+  - `GET /api/ratelimited`
+  - `GET /api/pools`
+  - `/api/operations` rows carry `s429`; the tenant and user endpoints carry `rateLimited`.
+
+### Changed
+- Hourly roll-ups count 429s per route. On first start, the hours that raw data still covers are rolled up again, so baselines include 429s and pool waits from day one.
+- The demo's 8 weeks of history take dependency and query profiles from before each app's release, so a release's regressions stand out against them.
+- Card headers center the icon, title and subtitle on one line.
+- Less space between each page's title and its first card (it was doubled).
+
 ## v0.20.7
 
 ### Added

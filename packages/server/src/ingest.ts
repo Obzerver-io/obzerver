@@ -50,7 +50,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       status, duration, ts, user_id, failed, error_class, fingerprint, error_message, queue, queue_wait, attempt, sampled, data, env, tenant_id, rpc_code)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     span: db.prepare(`INSERT INTO spans(trace_row, trace_id, span_id, parent_id, service, name, kind, ts, start, duration, self, count, error,
-      system, host, statement, operation, version, env, status, rows, error_text, rpc_code, orm, via) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      system, host, statement, operation, version, env, status, rows, error_text, rpc_code, orm, via, pool_waiting, pool_size) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     error: db.prepare(`INSERT INTO errors(ts, service, version, instance, trace_id, fingerprint, class, message, stack, frames, handled,
       http_status, operation, kind, user_id, code, env, tenant_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     groupInsert: db.prepare(`INSERT INTO error_groups(fingerprint, class, message, service, operation, first_seen, last_seen, count, first_version, handled)
@@ -149,7 +149,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
             ts, num(s.start), num(s.duration) || 0, self, calls, s.error ? 1 : 0,
             str(a.system, 30), host, statement, str(t.name, 300), version, env, spanKind === 'http' ? httpStatus(a.status) : null,
             spanKind === 'db' ? rowCount(a.rows) : null, s.error ? str(s.error, 300) : null, spanKind === 'http' ? rpcCode(a.rpcCode) : null,
-            str(a.orm, 30), spanKind === 'db' ? str(a.via, 300) : null);
+            str(a.orm, 30), spanKind === 'db' ? str(a.via, 300) : null,
+            spanKind === 'pool' ? rowCount(a.waiting) : null, spanKind === 'pool' ? rowCount(a.size) : null);
           const op = str(t.name, 300);
           if (op) {
             const m = Math.floor(ts / MINUTE) * MINUTE;

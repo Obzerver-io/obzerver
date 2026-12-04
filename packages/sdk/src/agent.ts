@@ -17,6 +17,7 @@ import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
 import { patchPino, patchWinston } from './instrument/loggers';
 import { patchGrpc } from './instrument/grpc';
 import { patchMongo } from './instrument/mongo';
+import { patchPgPool, patchMysql2Pool } from './instrument/pools';
 import { patchConsole } from './instrument/console';
 import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
 import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from './instrument/graphql';
@@ -143,7 +144,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, pools: true, ...(options.instrument || {}) },
   };
 }
 
@@ -276,6 +277,9 @@ export class Agent implements AgentHooks {
     if (!exportsObj || this.patched.has(exportsObj)) return exportsObj;
     const ins = this.options.instrument;
     try {
+      // Connection-pool waits, before the query patches (each patch leaves the module object as it was).
+      if (ins.pools && ((name === 'pg' && ins.pg) || (name === '@neondatabase/serverless' && ins.neon)) && patchPgPool(exportsObj)) this.frameworks.add('pg pool');
+      if (ins.pools && name === 'mysql2' && ins.mysql2 && patchMysql2Pool(exportsObj)) this.frameworks.add('mysql2 pool');
       if (name === 'express' && ins.express) instrumentExpress(this, exportsObj);
       else if (name === 'pg' && ins.pg && patchPg(exportsObj)) this.frameworks.add('pg');
       else if (name === 'mysql2' && ins.mysql2 && patchMysql2(exportsObj)) this.frameworks.add('mysql2');

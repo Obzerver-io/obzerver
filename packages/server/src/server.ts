@@ -16,6 +16,8 @@ import { RateLimiter } from './ratelimit.js';
 import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
 import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, listAiModels, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
 import { createIngest, type Ingest } from './ingest.js';
+import * as A from './anomalies.js';
+import { detect as detectAnomalies } from './anomalies.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
 import { issueRow, verifyFix, runVerification, MEASURABLE, type TimelineEntry } from './issues.js';
@@ -74,6 +76,8 @@ export interface ServerOptions {
   publicUrl?: string | null;
   defaultKey?: string | null;
   alertIntervalMs?: number;
+  /** How often anomaly detection runs (default every minute). */
+  anomalyIntervalMs?: number;
   /** How often linked GitHub/Linear tickets are polled. Default 120000 (OBZERVER_TICKET_SYNC_SECONDS). */
   ticketSyncMs?: number;
   logger?: boolean;
@@ -84,7 +88,7 @@ export interface ServerOptions {
 
 export interface ServerConfig {
   port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number; historyDays: number; historyHourlyDays: number;
-  publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
+  publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; anomalyIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
   dashboardMode: 'simple' | 'advanced';
   ingestRate: number; ingestQueue: number; shedLagMs: number; readThreads: number; trustProxy: boolean | string;
 }
@@ -146,6 +150,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     publicUrl: opts.publicUrl ?? env.OBZERVER_PUBLIC_URL ?? null,
     defaultKey: opts.defaultKey ?? env.OBZERVER_DEFAULT_KEY ?? null,
     alertIntervalMs: Number(opts.alertIntervalMs ?? 30000),
+    anomalyIntervalMs: Number(opts.anomalyIntervalMs ?? 60000),
     ticketSyncMs: positive(Number(opts.ticketSyncMs ?? (Number(env.OBZERVER_TICKET_SYNC_SECONDS) * 1000)), 120000),
     logger: opts.logger ?? false,
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
@@ -255,7 +260,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, maintenance: { retention, pruneSpanTrees } } as const;
   const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
     reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
 
@@ -611,6 +616,15 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/traces', async (req) => await read('queries', 'traces', w(req.query), { q: req.query.q, failed: req.query.failed, minDuration: req.query.minDuration, kind: req.query.kind, limit: req.query.limit }));
   app.get<{ Params: { traceId: string } }>('/api/traces/:traceId', async (req, reply) => await read('queries', 'traceById', req.params.traceId) ?? notFound(reply));
   app.get<WQ>('/api/errors', async (req) => await read('queries', 'errorGroups', w(req.query), { handled: req.query.handled ?? '0', status: req.query.status, codes: req.query.codes, q: req.query.q }));
+  // Anomalies found without rules: open ones, and closed ones that overlap the window.
+  app.get<WQ>('/api/anomalies', async (req) => await read('anomalies', 'anomalies', w(req.query), {
+    state: req.query.state, target: req.query.target, service: req.query.service, name: req.query.name,
+  }));
+  app.post('/api/anomalies/detect', async () => {
+    const changed = detectAnomalies(db);
+    for (const t of changed) await alerts.onAnomaly(t);
+    return { ok: true, changed: changed.length };
+  });
   app.get<WQ>('/api/errors/chart', async (req) => await read('queries', 'errorsChart', w(req.query), { codes: req.query.codes, q: req.query.q }));
   app.get<WQ & { Params: { fp: string } }>('/api/errors/:fp', async (req, reply) => await read('queries', 'errorGroup', w(req.query), req.params.fp) ?? notFound(reply));
   app.patch<{ Params: { fp: string }; Body: { status?: string } }>('/api/errors/:fp', async (req) => {
@@ -621,6 +635,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/logs', async (req) => await read('queries', 'logs', w(req.query), { level: req.query.level, q: req.query.q, traceId: req.query.traceId, before: req.query.before, limit: req.query.limit }));
   app.get<WQ>('/api/functions', async (req) => await read('queries', 'functions', w(req.query)));
   app.get<WQ>('/api/queries', async (req) => await read('queries', 'queries', w(req.query)));
+  app.get<WQ>('/api/pools', async (req) => await read('queries', 'pools', w(req.query)));
+  app.get<WQ>('/api/ratelimited', async (req) => await read('queries', 'rateLimited', w(req.query), { name: req.query.name, service: req.query.op_service }));
   app.get<WQ & IdParam>('/api/queries/:id', async (req, reply) => {
     const r = await read<{ found: boolean }>('queries', 'queryDetail', w(req.query), req.params.id);
     return r.found ? r : reply.code(404).send(r);
@@ -1045,6 +1061,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');
+      every(config.anomalyIntervalMs, perProject('anomalies', async () => { for (const t of detectAnomalies(db)) await alerts.onAnomaly(t); }), 'anomalies');
       every(60000, perProject('verify', () => onVerification(db, runVerification(db), log)), 'verify');
       every(config.ticketSyncMs, perProject('tickets', () => syncTickets(db, log)), 'tickets');
       every(60000, perProject('status', () => runAutoIncidents(db, Date.now(), log)), 'status');

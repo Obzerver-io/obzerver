@@ -194,9 +194,14 @@ export interface GenerateOptions {
   release?: number;
   /** Also generate the staging copy of shop-api (default true). */
   staging?: boolean;
+  /**
+   * Only the login attack of the last 50 minutes (two scripted clients rate-limited with 429s). Generated after
+   * the weeks of history are filled from the main run, so the attack is unusual instead of part of "normal".
+   */
+  attackOnly?: boolean;
 }
 
-export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
+export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true, attackOnly = false }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
   const start = now - hours * 3600e3;
   const release = releaseAt ?? now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
   const batches = new Map<string, Batch>();
@@ -406,12 +411,28 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     'POST /cart/items': 'addCartItem', 'POST /checkout': 'checkout', 'GET /search': 'searchProducts', 'GET /users/me': 'getMe', 'POST /auth/login': 'login', 'GET /health': 'health',
   };
 
-  function shopRequest(ts: number): void {
+  /**
+   * Waiting for a free Postgres connection. Rare and short most of the time; in the last 35 minutes the pool
+   * of 10 is saturated (1.5.0's N+1 holds connections longer), and calls queue behind each other.
+   */
+  const POOL_ROUTES = new Set(['GET /orders', 'GET /orders/:id', 'GET /cart', 'POST /cart/items', 'POST /checkout']);
+  const poolWait = (t: TraceBuilder, parent: WireSpan, ts: number, op: string) => {
+    if (!POOL_ROUTES.has(op)) return;
+    const saturated = ts >= now - 35 * 60000 && ts >= release;
+    if (saturated ? chance(0.7) : chance(0.03)) {
+      const waiting = saturated ? 2 + Math.floor(rnd() * 11) : Math.floor(rnd() * 2);
+      t.add(parent, 'connection wait (postgres)', 'pool', saturated ? logn(160, 0.55) : logn(3, 0.4), { system: 'postgres', waiting, size: 10, inUse: 10, reason: 'queued' });
+    }
+  };
+
+  /** `forced`: this route instead of a random one; `attacker`: a caller hammering it (and being rate-limited). */
+  function shopRequest(ts: number, forced?: string, attacker?: string): void {
     const version = ts >= release ? '1.5.0' : '1.4.0';
     const batch = batchFor('shop-api', version, pick(shopInstances));
-    const userId = chance(0.85) ? pick(USERS) : null;
+    const picked = chance(0.85) ? pick(USERS) : null;
+    const userId = attacker ?? picked;
     let r = rnd();
-    const op = (ROUTES.find(([p]) => (r -= p) < 0) ?? ROUTES[0])[1];
+    const op = forced ?? (ROUTES.find(([p]) => (r -= p) < 0) ?? ROUTES[0])[1];
     const traceId = hex(16);
     const t = new TraceBuilder(op);
     const [method, route] = op.split(' ');
@@ -426,6 +447,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
       t.add(auth, 'redis GET', 'db', logn(0.5, 0.3), { system: 'redis', statement: 'GET' });
       t.close(auth);
     }
+    poolWait(t, t.root, ts, op);
     const h = t.add(t.root, HANDLERS[op], 'handler', 0, undefined, { advance: false });
     t.cursor = h.start + 0.2;
     const svc = (name: string): WireSpan => { const s = t.add(h, name, 'function', 0, undefined, { advance: false }); t.cursor = s.start + 0.1; return s; };
@@ -451,6 +473,8 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
       case 'GET /search': { const s = svc('SearchService.query'); if (busy && chance(0.04)) t.add(s, sqlName('search'), 'db', 5000, { system: 'postgres', statement: SQL.search }, { error: 'canceling statement due to statement timeout' }); else q(s, 'search', busy ? 70 : 28); t.close(s); break; }
       case 'GET /users/me': { const s = svc('UsersService.me'); q(s, 'user', 1.2); t.close(s); break; }
       case 'POST /auth/login': {
+        // The login rate limit (Redis counter) turns away the odd caller.
+        if ((attacker && chance(0.92)) || chance(0.006)) { const s = svc('AuthService.login'); t.add(s, 'redis INCR', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'INCR' }); status = 429; t.close(s); break; }
         const s = svc('AuthService.login'); q(s, 'user', 1.4); t.add(s, 'bcrypt.compare', 'function', logn(55, 0.15)); if (chance(0.08)) status = 401;
         // v1.5.0 left a debug line that logs failed logins with the password (the server catches and redacts it).
         if (status === 401 && version === '1.5.0') log(batch, ts + t.cursor, 'warn', `Login failed for ${userId || 'maya@acme.io'} password: ${['hunter2', 'Winter2026!', 'qwerty123'][Math.floor(rnd() * 3)]}`, traceId, s.id, 'AuthService');
@@ -636,6 +660,13 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
   // Counters count whole events: each minute's share carries its fraction over, so the totals are right at any traffic level.
   const carry = new Map<string, number>();
   const whole = (key: string, x: number): number => { const t = (carry.get(key) || 0) + x; const v = Math.floor(t); carry.set(key, t - v); return v; };
+  if (attackOnly) {
+    for (let m = Math.max(start, now - 50 * 60000); m < now; m += 60000) {
+      for (let i = 0; i < Math.round(rpm * 0.6); i++) shopRequest(Math.min(now - 1, m + rnd() * 60000), 'POST /auth/login', chance(0.8) ? 'bot-7731@hooli.xyz' : 'scraper@globex.com');
+    }
+    flush();
+    return { requests: 0, release };
+  }
   for (let m = start; m < now; m += 60000) {
     const n = Math.max(0, Math.round(rpm * traffic(m) * (0.8 + rnd() * 0.4)));
     for (let i = 0; i < n; i++) shopRequest(m + rnd() * 60000);

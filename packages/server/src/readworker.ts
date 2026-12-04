@@ -4,13 +4,14 @@ import { parentPort } from 'node:worker_threads';
 import * as queries from './queries.js';
 import * as simple from './simple.js';
 import * as history from './history.js';
+import * as anomalies from './anomalies.js';
 import { Db, retention } from './db.js';
 import { pruneSpanTrees } from './usage.js';
 
 export interface Job { id: number; file: string; module: keyof typeof MODULES; fn: string; args: unknown[] }
 export type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string; stack?: string };
 
-const MODULES = { queries, simple, history, maintenance: { retention, pruneSpanTrees } } as const;
+const MODULES = { queries, simple, history, anomalies, maintenance: { retention, pruneSpanTrees } } as const;
 const open = new Map<string, Db>();
 const dbFor = (file: string): Db => {
   let d = open.get(file);

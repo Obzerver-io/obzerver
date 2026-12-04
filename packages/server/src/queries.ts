@@ -31,6 +31,8 @@ export interface SeriesPoint {
 
 export interface OperationRow extends Stats {
   service: string; name: string; method: string | null; route: string | null; rpm: number | null; lastSeen: number; spark: number[]; s4xx: number;
+  /** 429 (rate-limited) responses. */
+  s429?: number;
   queue?: string | null; queueWaitAvg?: number | null; queueWaitP95?: number | null;
 }
 
@@ -327,7 +329,7 @@ function scopeBase(w: Window): { sql: string; args: Array<string | number> } {
 
 /** One group's numbers: exact counts, sums and percentiles of the measured value. */
 export interface Agg {
-  calls: number; failed: number; s4xx: number; s5xx: number;
+  calls: number; failed: number; s4xx: number; s5xx: number; s429: number;
   /** Microseconds, summed as integers: exact, with no floating-point drift. */
   total: number;
   max: number | null; last: number | null; p50: number | null; p95: number | null; p99: number | null;
@@ -351,7 +353,7 @@ export function groupAgg(c: Columns, groups: number, groupOf: (i: number) => num
   for (let k = 0; k < groups; k++) start[k + 1] = start[k] + count[k];
   const pos = start.slice(0, groups);
   const vals = new Float64Array(start[groups]);
-  const out: Agg[] = Array.from({ length: groups }, () => ({ calls: 0, failed: 0, s4xx: 0, s5xx: 0, total: 0, max: null, last: null, p50: null, p95: null, p99: null }));
+  const out: Agg[] = Array.from({ length: groups }, () => ({ calls: 0, failed: 0, s4xx: 0, s5xx: 0, s429: 0, total: 0, max: null, last: null, p50: null, p95: null, p99: null }));
   for (let i = 0; i < c.n; i++) {
     const k = g[i];
     if (k < 0) continue;
@@ -361,7 +363,7 @@ export function groupAgg(c: Columns, groups: number, groupOf: (i: number) => num
     a.calls++;
     a.failed += c.failed[i];
     const s = c.status[i];
-    if (s >= 500) a.s5xx++; else if (s >= 400) a.s4xx++;
+    if (s >= 500) a.s5xx++; else if (s >= 400) { a.s4xx++; if (s === 429) a.s429++; }
     a.total += Math.round(v * 1000);
     if (a.last == null || c.ts[i] > a.last) a.last = c.ts[i];
   }
@@ -461,7 +463,8 @@ export function meta(db: Db) {
   const environments = [...new Set(envRows.map((r) => r.env))].map((env) => ({
     id: env, services: envRows.filter((r) => r.env === env).map((r) => r.service), lastSeen: maxOf(envRows.filter((r) => r.env === env).map((r) => r.last_seen)),
   }));
-  return { version: VERSION, services, environments, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), now: Date.now() };
+  const openAnomalies = db.get<{ n: number }>("SELECT COUNT(*) n FROM anomalies WHERE state = 'open'")!.n;
+  return { version: VERSION, services, environments, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), openAnomalies, now: Date.now() };
 }
 
 /**
@@ -702,7 +705,7 @@ function operationsOf(db: Db, c: Columns, w: Window, kind: string): OperationRow
     const st = statsOf(a);
     const out: OperationRow = {
       service, name, method: meta.method, route: meta.route, ...st,
-      rpm: round(st.calls / minutes), lastSeen: a.last as number, spark: spark[k], s4xx: a.s4xx,
+      rpm: round(st.calls / minutes), lastSeen: a.last as number, spark: spark[k], s4xx: a.s4xx, s429: a.s429,
     };
     if (qw) { out.queue = meta.queue; out.queueWaitAvg = meanOf(qw[k]); out.queueWaitP95 = round(qw[k].p95); }
     return out;
@@ -1376,6 +1379,41 @@ export function queries(db: Db, w: Window) {
   }).sort((a, b) => b.total - a.total).slice(0, 200);
 }
 
+/**
+ * Connection pools: how long calls waited for a free database connection (the SDK records a wait of 1 ms or
+ * more). Per pool: waits, p95 and worst wait, the longest queue and the pool's size seen, the share of
+ * requests and jobs that waited, and the routes that waited most.
+ */
+export function pools(db: Db, w: Window) {
+  const s = scope(w, 's', 'spans');
+  const rows = db.all<{ service: string; name: string; system: string | null; duration: number; error: number; waiting: number | null; size: number | null; trace_row: number; operation: string | null }>(
+    `SELECT s.service, s.name, s.system, s.duration, s.error, s.pool_waiting waiting, s.pool_size size, s.trace_row, s.operation FROM spans s WHERE s.kind = 'pool' AND ${s.sql}`, ...s.args);
+  if (!rows.length) return [];
+  const t = scope(w);
+  const execs = new Map(db.all<{ service: string; n: number }>(`SELECT service, COUNT(*) n FROM traces WHERE kind IN ('http', 'job') AND ${t.sql} GROUP BY service`, ...t.args).map((r) => [r.service, r.n]));
+  return [...group(rows, (r) => `${r.service}\u0000${r.name}`).values()].map((g) => {
+    const d = g.map((r) => r.duration).sort(asc);
+    const traces = new Set(g.map((r) => r.trace_row));
+    const byOp = new Map<string, { waits: number; total: number }>();
+    for (const r of g) {
+      if (!r.operation) continue;
+      const o = byOp.get(r.operation) ?? { waits: 0, total: 0 };
+      o.waits++; o.total += r.duration;
+      byOp.set(r.operation, o);
+    }
+    const queued = g.map((r) => r.waiting).filter((v): v is number => v != null);
+    const sizes = g.map((r) => r.size).filter((v): v is number => v != null);
+    const n = execs.get(g[0].service) || 0;
+    return {
+      service: g[0].service, name: g[0].name, system: g[0].system, waits: g.length, failures: g.filter((r) => r.error).length,
+      p95: round(percentile(d, 95)), max: round(d[d.length - 1]), total: round0(sum(d), 0),
+      maxQueued: queued.length ? maxOf(queued) : null, size: sizes.length ? maxOf(sizes) : null,
+      executions: traces.size, share: n ? round((traces.size / n) * 100, 1) : null,
+      operations: [...byOp].map(([name, o]) => ({ name, waits: o.waits, total: round0(o.total, 0) })).sort((a, b) => b.total - a.total).slice(0, 5),
+    };
+  }).sort((a, b) => b.total - a.total);
+}
+
 export function outbound(db: Db, w: Window) {
   const s = scope(w, '', 'spans');
   const rows = db.all<CallRow>(`SELECT service, host, name, count, duration, error, status, ts, trace_row FROM spans WHERE kind = 'http' AND ${s.sql}`, ...s.args);
@@ -1485,6 +1523,8 @@ const p95Of = (d: Float64Array): number | null => { const x = Float64Array.from(
  * One tenant over the window: KPIs (with the previous window of the same length and all tenants for comparison),
  * requests and failures over time, its operations, users and errors, and open incidents from those errors.
  */
+const countStatus = (x: Columns, st: number) => { let n = 0; for (let i = 0; i < x.n; i++) if (x.status[i] === st) n++; return n; };
+
 export function tenant(db: Db, w: Window, id: string, guessed = false) {
   const t = tenantWhere(id, guessed);
   const kinds = "kind IN ('http', 'job')";
@@ -1550,9 +1590,58 @@ export function tenant(db: Db, w: Window, id: string, guessed = false) {
       p95: round(p95Of(c.d)), prevP95: round(p95Of(prev.d)), allP95: round(p95Of(all.d)),
       users: users.length, prevUsers,
       errors: errors.length, incidents: incidents.length,
+      rateLimited: countStatus(c, 429), prevRateLimited: countStatus(prev, 429),
     },
     series: { bucketMs: b.size, points },
     operations, users, errors, incidents, latest,
+  };
+}
+
+// ------------------------------------------------------------------ rate limiting (the app's own 429s)
+
+export type RateLimitVerdict = 'abuse' | 'too_tight' | 'mixed' | 'anonymous' | 'none';
+
+/**
+ * The app's own 429 (rate-limited) answers, in the window and scope (a route, a tenant or a user can narrow
+ * it): how many and what share, over time, which routes, and who was limited, with a verdict: a few heavy
+ * callers (abuse, a bot or a retry loop: the limit is working) or many light ones (the limit may be too tight).
+ */
+export function rateLimited(db: Db, w: Window, { name, service }: { name?: string; service?: string } = {}) {
+  const s = scope(w);
+  const cond: string[] = ["kind = 'http'", s.sql];
+  const args: Array<string | number> = [...s.args];
+  if (name) { cond.push('name = ?'); args.push(name); }
+  if (service) { cond.push('service = ?'); args.push(service); }
+  const where = cond.join(' AND ');
+  const calls = db.get<{ n: number; u: number }>(`SELECT COUNT(*) n, COUNT(DISTINCT user_id) u FROM traces WHERE ${where}`, ...args)!;
+  const rows = db.all<{ ts: number; user_id: string | null; tenant_id: string | null; name: string; service: string }>(
+    `SELECT ts, user_id, tenant_id, name, service FROM traces WHERE ${where} AND status = 429`, ...args);
+  const b = buckets(w);
+  const points = Array.from({ length: b.n }, (_, i) => ({ t: b.start + i * b.size, limited: 0 }));
+  for (const r of rows) { const k = b.index(r.ts); if (k >= 0) points[k].limited++; }
+  const count = <K extends string>(key: (r: typeof rows[number]) => K | null) => {
+    const m = new Map<K, number>();
+    for (const r of rows) { const k = key(r); if (k != null) m.set(k, (m.get(k) || 0) + 1); }
+    return [...m].sort((a, c) => c[1] - a[1] || cmp(a[0], c[0]));
+  };
+  const users = count((r) => r.user_id);
+  const tenantOf = (r: typeof rows[number]) => r.tenant_id ?? domainOf(r.user_id);
+  const tenants = count(tenantOf);
+  const routes = count((r) => `${r.service}\u0001${r.name}`);
+  const identified = sum(users.map((u) => u[1]));
+  const top3 = sum(users.slice(0, 3).map((u) => u[1]));
+  const verdict: RateLimitVerdict = !rows.length ? 'none'
+    : identified < Math.max(5, rows.length * 0.3) ? 'anonymous'
+      : users.length <= 5 && top3 / identified >= 0.7 ? 'abuse'
+        : users.length >= 10 && users[0][1] / identified < 0.2 ? 'too_tight' : 'mixed';
+  const tenantOfUser = new Map(rows.filter((r) => r.user_id).map((r) => [r.user_id!, tenantOf(r)]));
+  return {
+    limited: rows.length, calls: calls.n, share: calls.n ? round((rows.length / calls.n) * 100, 2) : 0,
+    users: users.length, usersCalling: calls.u, anonymous: rows.length - identified, verdict,
+    series: { bucketMs: b.size, points },
+    topUsers: users.slice(0, 10).map(([userId, n]) => ({ userId, limited: n, tenant: tenantOfUser.get(userId) ?? null })),
+    topTenants: tenants.slice(0, 10).map(([tenant, n]) => ({ tenant, limited: n })),
+    routes: routes.slice(0, 10).map(([k, n]) => { const [svc, route] = k.split('\u0001'); return { service: svc, name: route, limited: n }; }),
   };
 }
 
@@ -1603,8 +1692,10 @@ export function user(db: Db, w: Window, id: string) {
     const k = `${chron[i - 1].name} → ${chron[i].name}`;
     paths.set(k, (paths.get(k) || 0) + 1);
   }
+  const limited = db.get<{ n: number; calls: number }>(`SELECT SUM(status = 429) n, COUNT(*) calls FROM traces WHERE user_id = ? AND kind = 'http' AND ${s.sql}`, id, ...s.args)!;
   return {
     userId: id, lastSeen: last, sessionCount: all.length, ...tenantsOf(db, w, id),
+    rateLimited: limited.n || 0, rateLimitedShare: limited.calls ? round(((limited.n || 0) / limited.calls) * 100, 1) : 0,
     actionCount: sum(all.map((x) => x.actions)), failedCount: sum(all.map((x) => x.failed)),
     sessions: withActions(db, w, id, all.slice(-REPLAY_SESSIONS).reverse()),
     operations: ops.map((o) => ({ ...o, avg: round(o.avg) })), errors,

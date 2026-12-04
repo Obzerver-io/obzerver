@@ -5,13 +5,14 @@ import { baseline, type Baseline } from './history.js';
 import { describeLeak, type SecretGroupEvent } from './secrets.js';
 import type { Db, Row } from './db.js';
 import type { NewErrorGroup } from './ingest.js';
+import { view as anomalyView, type Transition as AnomalyTransition } from './anomalies.js';
 import { alertEmail, parseRecipients, sendMail } from './mailer.js';
 import { BURN_ALERTS, burnRate, toSlo, type BurnSpeed } from './slos.js';
 
 export type RuleType =
   | 'error_rate' | 'p95_latency' | 'avg_latency' | 'throughput' | 'job_failure_rate' | 'job_queue_wait'
   | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric' | 'slo_burn'
-  | 'secret_leak';
+  | 'secret_leak' | 'anomaly' | 'rate_limited' | 'rate_limited_users';
 
 export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family: string }> = {
   error_rate: { label: 'Request error rate (5xx %)', unit: '%', family: 'Request' },
@@ -30,6 +31,9 @@ export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family:
   custom_metric: { label: 'Custom metric', unit: '', family: 'Custom' },
   slo_burn: { label: 'SLO burn rate', unit: '×', family: 'SLO' },
   secret_leak: { label: 'Secret leaked into logs', unit: '', family: 'Security' },
+  anomaly: { label: 'Anomaly detected', unit: '', family: 'Anomalies' },
+  rate_limited: { label: 'Rate-limited requests (429 %)', unit: '%', family: 'Request' },
+  rate_limited_users: { label: 'Users rate-limited (429)', unit: 'users', family: 'Request' },
 };
 
 export const isRuleType = (t: unknown): t is RuleType => typeof t === 'string' && t in RULE_TYPES;
@@ -54,6 +58,8 @@ export interface RuleParams {
   /** slo_burn rules (managed by the SLO) */
   sloId?: number;
   speed?: BurnSpeed;
+  /** anomaly rules: only these signals (all when empty). */
+  signals?: string[];
   /** Rules created from Simple mode's "Tell me when…" switches. */
   preset?: string;
 }
@@ -120,6 +126,14 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
     case 'error_rate': {
       const r = db.get<{ n: number; f: number | null }>(`SELECT COUNT(*) n, SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END) f FROM traces WHERE kind = 'http' AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
       return { value: r.n ? ((r.f || 0) / r.n) * 100 : 0, n: r.n, extra: r.f || 0 };
+    }
+    case 'rate_limited': {
+      const r = db.get<{ n: number; f: number | null }>(`SELECT COUNT(*) n, SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END) f FROM traces WHERE kind = 'http' AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
+      return { value: r.n ? ((r.f || 0) / r.n) * 100 : 0, n: r.n, extra: r.f || 0 };
+    }
+    case 'rate_limited_users': {
+      const r = db.get<{ u: number; n: number }>(`SELECT COUNT(DISTINCT user_id) u, COUNT(*) n FROM traces WHERE kind = 'http' AND status = 429 AND user_id IS NOT NULL AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
+      return { value: r.u, n: r.n };
     }
     case 'p95_latency':
     case 'avg_latency': {
@@ -189,6 +203,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
     }
     case 'new_error_group':
     case 'secret_leak':
+    case 'anomaly':
       return null;
   }
 }
@@ -211,6 +226,7 @@ function inMute(rule: Rule, now = new Date()): boolean {
 
 export interface Alerts {
   evaluate(now?: number): Promise<void>;
+  onAnomaly(t: AnomalyTransition): Promise<void>;
   onNewErrorGroup(g: NewErrorGroup): Promise<void>;
   onSecretLeak(e: SecretGroupEvent): Promise<void>;
   test(rule: Rule): Promise<Delivery[]>;
@@ -276,7 +292,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
 
   async function evaluate(now = Date.now()): Promise<void> {
     for (const rule of loadRules()) {
-      if (rule.type === 'new_error_group' || rule.type === 'secret_leak') continue;
+      if (rule.type === 'new_error_group' || rule.type === 'secret_leak' || rule.type === 'anomaly') continue;
       try {
         const p = rule.params;
         const m = measure(db, rule.type, p, now);
@@ -293,7 +309,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
           const mean = hist.length ? hist.reduce((a, b) => a + b, 0) / hist.length : 0;
           const sd = hist.length > 1 ? Math.sqrt(hist.reduce((a, b) => a + (b - mean) ** 2, 0) / (hist.length - 1)) : 0;
           const floor = Number(p.threshold) || 0; // minimum absolute value worth alerting on
-          fire = m.n >= minN && value > floor && value > mean + 3 * Math.max(sd, mean * 0.1, 0.5) && (rule.type !== 'error_rate' || (m.extra || 0) >= 5);
+          fire = m.n >= minN && value > floor && value > mean + 3 * Math.max(sd, mean * 0.1, 0.5) && ((rule.type !== 'error_rate' && rule.type !== 'rate_limited') || (m.extra || 0) >= 5);
           // A jump that happens at this hour every week (the 09:00 rush) is not an anomaly.
           const season = fire ? seasonalRange(db, rule.type, p, now) : null;
           if (season && value <= season.high) fire = false;
@@ -360,8 +376,32 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
     log?.(`secret leak: ${what}`);
   }
 
+  /** An anomaly opened or closed: every matching "anomaly" rule fires on open and resolves when none is left open. */
+  async function onAnomaly(t: AnomalyTransition): Promise<void> {
+    const a = anomalyView(t.anomaly);
+    const now = Date.now();
+    for (const rule of loadRules().filter((r) => r.type === 'anomaly')) {
+      const p = rule.params;
+      if ((p.service && p.service !== a.service) || (p.signals?.length && !p.signals.includes(a.signal)) || inMute(rule)) continue;
+      const link = publicUrl ? withProject(`${publicUrl}/anomalies?id=${a.id}`) : null;
+      const state = t.kind === 'opened' ? 'firing' : 'resolved';
+      const msg = t.kind === 'opened'
+        ? `${a.title} (${a.service}): ${a.summary}. Compared with ${a.basisText}.`
+        : `Back to normal: ${a.title.charAt(0).toLowerCase()}${a.title.slice(1)} (${a.service}), after ${Math.max(1, Math.round(((a.ended ?? now) - a.opened) / 60000))} min.`;
+      const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, state, a.value, msg, '[]');
+      const stillOpen = db.all<{ service: string; signal: string }>("SELECT service, signal FROM anomalies WHERE state = 'open'")
+        .some((o) => (!p.service || o.service === p.service) && (!p.signals?.length || p.signals.includes(o.signal)));
+      db.run('UPDATE alert_rules SET state = ?, last_change = ?, last_eval = ?, last_value = ? WHERE id = ?', stillOpen ? 'firing' : 'ok', now, now, a.value, rule.id);
+      const deliveries = await deliver(rule, state, a.value, msg, link);
+      db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
+      if (t.kind === 'opened' && rule.create_issue) openIssue(a.title, msg, 'anomaly', String(a.id), a.service, `Opened by anomaly alert "${rule.name}"`);
+    }
+    log?.(`anomaly ${t.kind}: ${a.title} (${a.service})`);
+  }
+
   return {
     evaluate,
+    onAnomaly,
     onNewErrorGroup,
     onSecretLeak,
     test: (rule) => deliver(rule, 'test', 0, `Test notification for "${rule.name}"`, publicUrl ?? null),

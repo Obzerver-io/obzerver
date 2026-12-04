@@ -11,6 +11,7 @@ import { Layout, Logo, Wordmark } from './components/Layout';
 import { api } from './lib/api';
 import { Spinner } from './components/ui';
 import Overview from './pages/Overview';
+import Anomalies from './pages/Anomalies';
 import Operations from './pages/Operations';
 import Operation from './pages/Operation';
 import Execution from './pages/Execution';
@@ -120,6 +121,7 @@ function App() {
             <Route path="traces" element={<Traces />} />
             <Route path="traces/:traceId" element={<TraceRedirect />} />
             <Route path="map" element={<ServiceMap />} />
+            <Route path="anomalies" element={<Anomalies />} />
             <Route path="errors" element={<Errors />} />
             <Route path="secrets" element={<Secrets />} />
             <Route path="errors/:fp" element={<ErrorGroup />} />

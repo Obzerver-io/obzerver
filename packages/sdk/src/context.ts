@@ -133,6 +133,22 @@ export function runSpan<T>(name: string, kind: SpanKind, fn: (...a: any[]) => T,
   });
 }
 
+/** Where a span would go if one were started now: kept to record a span later, once its length is known. */
+export interface SpanPlace { trace: Trace; parentId: string | null }
+export function spanPlace(): SpanPlace | null {
+  const store = als.getStore();
+  return !store || store.trace.finished ? null : { trace: store.trace, parentId: store.span ? store.span.id : null };
+}
+
+/** Record a span that already happened, at the place captured when it began. */
+export function recordSpan(at: SpanPlace, name: string, kind: SpanKind, start: number, end: number, attrs?: Record<string, unknown>): Span | null {
+  if (at.trace.finished) return null;
+  const s = new Span(at.trace, name, kind, at.parentId, attrs);
+  s.start = start;
+  s.end = end;
+  return s;
+}
+
 /** Start a span manually (caller must finish it). Does not change the active context. */
 export function startSpan(name: string, kind: SpanKind, attrs?: Record<string, unknown>): Span | null {
   const store = als.getStore();

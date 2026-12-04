@@ -169,6 +169,17 @@ CREATE TABLE IF NOT EXISTS history (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS history_name ON history(series, name, t);
 
+-- 0.21: anomalies found without rules (see anomalies.ts). 'pending' rows are breaches not yet held long enough.
+CREATE TABLE IF NOT EXISTS anomalies (
+  id INTEGER PRIMARY KEY, key TEXT NOT NULL, signal TEXT NOT NULL, target TEXT NOT NULL, service TEXT NOT NULL, name TEXT NOT NULL,
+  system TEXT, direction TEXT NOT NULL, state TEXT NOT NULL, started INTEGER NOT NULL, opened INTEGER, ended INTEGER, last_eval INTEGER NOT NULL,
+  breaches INTEGER NOT NULL DEFAULT 0, normals INTEGER NOT NULL DEFAULT 0, value REAL NOT NULL, peak REAL NOT NULL, expected REAL NOT NULL,
+  low REAL NOT NULL, high REAL NOT NULL, basis TEXT NOT NULL, samples INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0,
+  version TEXT, detail TEXT
+);
+CREATE INDEX IF NOT EXISTS anomalies_state ON anomalies(state, key);
+CREATE INDEX IF NOT EXISTS anomalies_target ON anomalies(target, service, name);
+
 CREATE TABLE IF NOT EXISTS issues (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'open', severity TEXT DEFAULT 'medium',
   owner TEXT, due INTEGER, description TEXT, source_type TEXT, source_ref TEXT, service TEXT,
@@ -269,7 +280,7 @@ export class Db {
     // Telemetry rows carry the environment they came from (0.11.1), so every view can filter by it.
     const ENV: Array<[string, string]> = [['env', 'TEXT']];
     const add: Record<string, Array<[string, string]>> = {
-      traces: [...ENV, ['tenant_id', 'TEXT'], ['rpc_code', 'INTEGER']], spans: [...ENV, ['status', 'INTEGER'], ['rows', 'INTEGER'], ['error_text', 'TEXT'], ['rpc_code', 'INTEGER'], ['orm', 'TEXT'], ['via', 'TEXT']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
+      traces: [...ENV, ['tenant_id', 'TEXT'], ['rpc_code', 'INTEGER']], spans: [...ENV, ['status', 'INTEGER'], ['rows', 'INTEGER'], ['error_text', 'TEXT'], ['rpc_code', 'INTEGER'], ['orm', 'TEXT'], ['via', 'TEXT'], ['pool_waiting', 'INTEGER'], ['pool_size', 'INTEGER']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'], ['tp_queue', 'REAL'], ['tp_threads', 'REAL'], ['platform', 'TEXT'],
       ],
@@ -459,9 +470,17 @@ export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null }
       db.run('INSERT INTO alert_rules(name, type, params, channels, created, builtin) VALUES(?, ?, ?, ?, ?, 1)', name, type, JSON.stringify(params), '[{"type":"inapp"}]', now);
     add('Unusual error rate', 'error_rate', { mode: 'anomaly', windowMin: 15, minRequests: 20, threshold: 2 });
     add('New error group', 'new_error_group', {});
+    add('Anomalies', 'anomaly', {});
     add('Went quiet', 'silence', { windowMin: 15 });
     add('Slow p95 latency', 'p95_latency', { mode: 'threshold', windowMin: 10, threshold: 1500, op: '>', minRequests: 20 });
     setSetting(db, 'starter_alerts', '1');
+  }
+  // Projects from before 0.21 get the in-app anomaly rule once (new projects get it with the starter rules above).
+  if (!getSetting(db, 'anomaly_alert')) {
+    if (!db.get("SELECT 1 FROM alert_rules WHERE type = 'anomaly'")) {
+      db.run('INSERT INTO alert_rules(name, type, params, channels, created, builtin, create_issue) VALUES(?, ?, ?, ?, ?, 1, 0)', 'Anomalies', 'anomaly', '{}', '[{"type":"inapp"}]', Date.now());
+    }
+    setSetting(db, 'anomaly_alert', '1');
   }
   // Every project, including ones created before 0.8.8, gets the secret-leak alert once (it can be edited or disabled).
   if (!getSetting(db, 'secret_alert')) {

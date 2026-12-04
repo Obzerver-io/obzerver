@@ -7,6 +7,7 @@ import { dbLabel } from '../components/ui';
 import { WhoCalledCard } from '../components/Scope';
 import { CallersCard, SlowestCard, ErrorsCard, NPlusOneCallout, batchingHint } from '../components/calls';
 import { Card, Spinner, ErrorBox, PageHeader, Stat, Empty, StateTag, CopyButton } from '../components/ui';
+import { AnomalyBanner } from '../components/Anomaly';
 import { TimeChart, ChartCard, SERIES, STATUS } from '../components/charts';
 import { Sql } from '../components/Waterfall';
 
@@ -64,6 +65,7 @@ export default function QueryDetail() {
         <Stat label="p95" value={ms(s.p95)} sub={`p99 ${ms(s.p99)} · max ${ms(s.max)}`} />
         <Stat label="Per execution" value={num(s.perExecution)} sub={`max ${num(s.maxPerExecution)} in one`} color={data.nPlusOne ? STATUS.serious : undefined} />
       </div>
+      {!prisma && <AnomalyBanner target="query" service={data.service} name={data.statement} />}
 
       <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">
         <ChartCard title="Calls" series={thr}><TimeChart data={pts} series={thr} fmt={(v) => num(v)} markers={markers} /></ChartCard>

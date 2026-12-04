@@ -7,6 +7,7 @@ import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { createServer } from '../../server/src/server';
 import { generate, seedConfig } from '../../server/src/seed';
 import { rebuild, seedHistory } from '../../server/src/history';
+import { replay } from '../../server/src/anomalies';
 import { backfillUsage } from '../../server/src/db';
 import { DEMO_MODEL_URL } from './model';
 
@@ -41,6 +42,11 @@ export function startEngine(onProgress: (fraction: number, label: string) => voi
     await tick();
     seedHistory(srv.db, { days: DEMO.historyDays });
     mark('history');
+    // The login attack comes after the history, so it is unusual; then anomaly detection over the last hours.
+    await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, release, attackOnly: true });
+    rebuild(srv.db, now - 2 * 3600e3);
+    for (const t of replay(srv.db, now - 4 * 3600e3, now)) await srv.alerts.onAnomaly(t);
+    mark('anomalies');
     onProgress(0.95, 'Checking alerts');
     await tick();
     // Ask Obzeri answers with a small scripted model that runs the real tools (see model.ts).

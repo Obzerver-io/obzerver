@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   CircleCheck, CircleAlert, OctagonAlert, Moon, ShieldAlert, PowerOff, Bug, Route, Workflow, Bell, Rocket, TrendingUp, Gauge, Activity,
   ChevronRight, ChevronDown, Sparkles, ArrowUp, Wand2,
+  Radar,
 } from 'lucide-react';
 import { api, useApi } from '../../lib/api';
 import { useWin, useLinkQS } from '../../lib/ctx';
@@ -29,7 +30,7 @@ const HEALTH: Record<Health, { tone: Tone; Icon: typeof CircleCheck }> = {
 
 const KIND_ICON: Record<string, typeof Bug> = {
   secret: ShieldAlert, silent: PowerOff, error: Bug, endpoint: Route, jobs: Workflow, alert: Bell, release: Rocket,
-  new_errors: Bug, traffic: TrendingUp, speed: Gauge, failures: Activity,
+  new_errors: Bug, traffic: TrendingUp, speed: Gauge, failures: Activity, anomaly: Radar,
 };
 
 export default function SimpleHome() {

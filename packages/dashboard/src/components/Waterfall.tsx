@@ -1,5 +1,5 @@
 import { useMemo, useState, Fragment } from 'react';
-import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network } from 'lucide-react';
+import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network, Hourglass } from 'lucide-react';
 import { ms } from '../lib/format';
 import { CopyButton } from './ui';
 
@@ -20,6 +20,7 @@ export const KIND_STYLE: Record<string, { color: string; label: string; Icon: an
   http: { color: '#e66767', label: 'Outbound HTTP', Icon: Globe },
   graphql: { color: '#e86fc4', label: 'GraphQL operation', Icon: Braces },
   resolver: { color: '#b48af0', label: 'Resolver', Icon: Network },
+  pool: { color: '#8f96a8', label: 'Waiting for a connection', Icon: Hourglass },
 };
 
 const CLAUSES = /\b(SELECT|FROM|WHERE|AND|OR|ORDER BY|GROUP BY|HAVING|LIMIT|OFFSET|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|ON|RETURNING|UNION)\b/g;

@@ -7,6 +7,7 @@
  * written are counted; a write error in an otherwise successful reply (a duplicate key) fails the span.
  */
 import { startSpan, type Span } from '../context';
+import { watchMongoPool } from './pools';
 import type { AgentHooks } from '../agent-types';
 
 const kPatched = Symbol.for('obzerver.mongo.patched');
@@ -94,6 +95,7 @@ function documentsOf(name: string, reply: any): number | undefined {
 function watch(client: any, agent: AgentHooks): void {
   if (!client || client[kWatched]) return;
   client[kWatched] = true;
+  if (agent.options.instrument.pools !== false) watchMongoPool(client);
   try { client.monitorCommands = true; } catch { /* older drivers: the option was set at construction or not at all */ }
   const open = new Map<string, Span>();
   const key = (e: any) => `${e.address ?? ''}:${e.connectionId ?? ''}:${e.requestId}`;

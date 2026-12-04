@@ -71,7 +71,7 @@ const emptyRow = (res: 'h' | 'd', series: Series, t: number, service: string, ki
 
 const keyOf = (r: Pick<HRow, 'series' | 't' | 'service' | 'kind' | 'name' | 'version'>) => [r.series, r.t, r.service, r.kind, r.name, r.version].join('\u0000');
 
-function parse(r: Record<string, any>): HRow {
+export function parse(r: Record<string, any>): HRow {
   return { ...r, hist: r.hist ? JSON.parse(r.hist) : {}, x: r.x ? JSON.parse(r.x) : {} } as HRow;
 }
 
@@ -103,12 +103,12 @@ export function rollHour(db: Db, h: number): number {
 
   // Requests and jobs, by version.
   for (const r of db.all(`SELECT service, kind, name, COALESCE(version, '') version, ${BUCKET('duration')} b, COUNT(*) n, SUM(failed) f, SUM(duration) s, MAX(duration) mx,
-      SUM(CASE WHEN status >= 400 AND status < 500 THEN 1 ELSE 0 END) s4, SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END) s5
+      SUM(CASE WHEN status >= 400 AND status < 500 THEN 1 ELSE 0 END) s4, SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END) s5, SUM(CASE WHEN status = 429 THEN 1 ELSE 0 END) s429
       FROM traces WHERE ts >= ? AND ts < ? GROUP BY service, kind, name, version, b`, h, to)) {
     const o = at('op', r.service, r.kind, r.name, r.version);
     o.n += r.n; o.failed += r.f || 0; o.sum += r.s || 0; o.max = Math.max(o.max ?? 0, r.mx ?? 0);
     o.hist[String(r.b)] = (o.hist[String(r.b)] || 0) + r.n;
-    mergeX(o.x, { s4: r.s4 || 0, s5: r.s5 || 0 });
+    mergeX(o.x, { s4: r.s4 || 0, s5: r.s5 || 0, s429: r.s429 || 0 });
   }
   for (const r of db.all(`SELECT service, kind, name, COALESCE(version, '') version, ${BUCKET('queue_wait')} b, COUNT(*) n, SUM(queue_wait) s
       FROM traces WHERE kind = 'job' AND queue_wait IS NOT NULL AND ts >= ? AND ts < ? GROUP BY service, kind, name, version, b`, h, to)) {
@@ -204,6 +204,27 @@ export function rollup(db: Db, now = Date.now(), maxHours = 48): { hours: number
   return { hours, until };
 }
 
+/**
+ * 0.21 counts 429s per route and rolls up connection-pool waits, which anomaly baselines read. Once, the
+ * hours raw data still fully covers are rolled up again so those baselines don't start empty. The oldest
+ * hour is skipped: retention may have removed part of it, and rolling it again would lose that part.
+ */
+function reRollFor021(db: Db, now: number): void {
+  if (getSetting(db, 'history_021')) return;
+  setSetting(db, 'history_021', '1');
+  const until = Number(getSetting(db, 'history_until')) || 0;
+  const oldest = db.get<{ t: number | null }>('SELECT MIN(ts) t FROM traces')!.t;
+  if (!until || oldest == null) return;
+  const from = floorHour(oldest) + HOUR;
+  if (from < until) setSetting(db, 'history_until', String(Math.max(from, now - 30 * DAY)));
+}
+
+/** History rows of one series at exact hourly slots (all services, kinds and names). */
+export function slotRows(db: Db, series: Series, ts: number[]): HRow[] {
+  if (!ts.length) return [];
+  return db.all(`SELECT * FROM history WHERE res = 'h' AND series = ? AND t IN (${ts.map(() => '?').join(', ')})`, series, ...ts).map(parse);
+}
+
 /** Re-reads raw data from `from` on (used after demo data is generated into the past). */
 export function rebuild(db: Db, from: number, now = Date.now()): number {
   setSetting(db, 'history_until', String(floorHour(from)));
@@ -243,6 +264,7 @@ export interface HistoryConfig { hourlyDays: number; days: number }
 /** The background job: roll up, then compact. Runs before raw retention so nothing is lost. */
 export function historyTick(db: Db, cfg: HistoryConfig, now = Date.now(), maxHours = 48): void {
   backfillTotals(db);
+  reRollFor021(db, now);
   rollup(db, now, maxHours);
   compact(db, cfg, now);
 }
@@ -305,9 +327,9 @@ export interface Baseline {
   callsPerHour: Range | null; failureRate: Range | null; avg: Range | null; p50: Range | null; p95: Range | null; queueWaitP95: Range | null;
 }
 
-const median = (v: number[]): number => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+export const median = (v: number[]): number => { const s = [...v].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 /** Robust normal range: median ± 3 scaled MADs, never narrower than ±(rel × median) or ±abs. */
-function rangeOf(values: number[], rel: number, abs: number): Range | null {
+export function rangeOf(values: number[], rel: number, abs: number): Range | null {
   const v = values.filter((x) => Number.isFinite(x));
   if (v.length < 3) return null;
   const med = median(v);
@@ -530,7 +552,7 @@ export function hybridOperations(db: Db, w: { from: number; to: number; service?
     const s = statsOf(a.row);
     const out: Record<string, unknown> = {
       service: a.row.service, name: a.row.name, method: a.method, route: a.route, ...s, totalTime: Math.round(a.row.sum),
-      rpm: r1(a.row.n / minutes, 2), lastSeen: a.last, spark: a.spark.map((v) => Math.round(v)), s4xx: Math.round(a.row.x.s4 || 0), fromHistory: true,
+      rpm: r1(a.row.n / minutes, 2), lastSeen: a.last, spark: a.spark.map((v) => Math.round(v)), s4xx: Math.round(a.row.x.s4 || 0), s429: Math.round(a.row.x.s429 || 0), fromHistory: true,
     };
     if (kind === 'job') {
       out.queue = a.queue;
@@ -627,11 +649,21 @@ export function seedHistory(db: Db, { days = 56, now = Date.now() }: { days?: nu
   const merged = (rows: HRow[]) => { const m = new Map<string, HRow>(); for (const r of rows) { const k = `${r.series}\u0000${r.service}\u0000${r.kind}\u0000${r.name}`; const c = m.get(k); if (c) mergeInto(c, r); else m.set(k, mergeInto({ ...emptyRow('h', r.series, 0, r.service, r.kind, r.name, ''), version: r.series === 'op' || r.series === 'err' ? firstVersion.get(r.service)?.v ?? '' : '' }, r)); } return m; };
   const preOps = src.filter((r) => r.series === 'op' && pre(r));
   const opProfile = merged(preOps.length ? preOps : src.filter((r) => r.series === 'op'));
-  const depProfile = merged(src.filter((r) => r.series === 'dep' || r.series === 'sql' || (r.series === 'err' && pre(r))));
+  // Dependencies and queries carry no version: like routes, take them from the hours before each app's next
+  // version (a release's regressions are what the history should be the baseline for, not part of it).
+  const nextVersionAt = new Map<string, number>();
+  for (const r of src) if (r.series === 'op' && r.version && !pre(r) && (!nextVersionAt.has(r.service) || r.t < nextVersionAt.get(r.service)!)) nextVersionAt.set(r.service, r.t);
+  const preDep = (r: HRow) => r.t < (nextVersionAt.get(r.service) ?? Infinity);
+  const deps = src.filter((r) => r.series === 'dep' || r.series === 'sql');
+  const preDeps = deps.filter(preDep);
+  const depProfile = merged([...(preDeps.length ? preDeps : deps), ...src.filter((r) => r.series === 'err' && pre(r))]);
   // Dependencies scale with all of a service's traffic; errors with its traffic before the release.
   const svcAll = new Map<string, number>();
   const svcPre = new Map<string, number>();
   for (const r of src) if (r.series === 'op') { svcAll.set(r.service, (svcAll.get(r.service) || 0) + r.n); if (pre(r)) svcPre.set(r.service, (svcPre.get(r.service) || 0) + r.n); }
+  // Dependencies scale with the traffic of the hours their profile came from.
+  const svcPreDep = new Map<string, number>();
+  for (const r of src) if (r.series === 'op' && preDep(r)) svcPreDep.set(r.service, (svcPreDep.get(r.service) || 0) + r.n);
 
   // Traffic per hour of day, from the generated day (the first, partial hour only if it is the only one).
   const hourRows = (hod: number) => {
@@ -660,7 +692,7 @@ export function seedHistory(db: Db, { days = 56, now = Date.now() }: { days?: nu
       if (p?.n) out.push({ ...scaleRow(p, (n / p.n) * k), res: 'h', t });
     }
     for (const p of depProfile.values()) {
-      const total = (p.series === 'err' ? svcPre : svcAll).get(p.service);
+      const total = (p.series === 'err' ? svcPre : preDeps.length ? svcPreDep : svcAll).get(p.service);
       const now_ = shape.svc.get(p.service);
       if (total && now_ && p.n) out.push({ ...scaleRow(p, (now_ / total) * k), res: 'h', t });
     }

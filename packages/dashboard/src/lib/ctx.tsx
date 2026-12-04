@@ -21,6 +21,7 @@ export interface Meta {
   unreadAlerts: number;
   openIssues: number;
   openSecrets?: number;
+  openAnomalies?: number;
   /** Which mode visitors start in (OBZERVER_DASHBOARD_MODE). */
   defaultMode?: "simple" | "advanced";
   /** The usage plan and where this month stands (0.12+). */

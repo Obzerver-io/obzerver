@@ -101,7 +101,9 @@ function handle(sock: net.Socket, msg: Buffer): void {
   const ordered = { [first]: rest[first], ...rest };
   if (flags & 2) return; // moreToCome: no answer expected
   const body = BSON.serialize(run(String($db ?? 'test'), ordered));
-  reply(sock, requestId, 2013, Buffer.concat([Buffer.from([0, 0, 0, 0, 0]), body]));
+  // The "slow" collection answers after 40 ms, so calls sharing a one-connection pool queue behind each other.
+  const send = () => reply(sock, requestId, 2013, Buffer.concat([Buffer.from([0, 0, 0, 0, 0]), body]));
+  if (ordered[first] === 'slow') setTimeout(send, 40); else send();
 }
 
 before(async () => {
@@ -198,4 +200,23 @@ test('MongoDB commands are recorded without any setup, from the driver and from 
     const spans = spansOf('reviews');
     assert.deepEqual(spans.map((s) => [s.name, (s.attrs as any).statement]), [['find reviews', 'reviews.find({ productId: ? })']]);
   });
+});
+
+test('MongoDB: waiting for a free connection is recorded as a pool span', async () => {
+  const { default: obzerver } = require('../dist/index.js') as { default: Obzerver };
+  const { MongoClient } = require('mongodb') as typeof import('mongodb');
+  const client = new MongoClient(mongoUrl, { maxPoolSize: 1 });
+  await client.connect();
+  const before = traces.length;
+  await obzerver.job('pool-pressure', async () => {
+    const slow = client.db('shop').collection('slow');
+    await Promise.all(Array.from({ length: 4 }, () => slow.findOne({ id: 1 })));
+  })();
+  await client.close();
+  await obzerver.flush();
+  const t = traces.slice(before).find((x) => x.name === 'pool-pressure')!;
+  const waits = (t.spans ?? []).filter((s: WireSpan) => s.kind === 'pool');
+  assert.ok(waits.length >= 2, `waits: ${waits.length}`);
+  assert.ok(waits.every((s: WireSpan) => s.name === 'connection wait (mongodb)' && s.attrs?.system === 'mongodb' && s.attrs?.size === 1));
+  assert.ok(Math.max(...waits.map((s: WireSpan) => s.duration)) >= 60, 'the last caller waited for the ones before it');
 });

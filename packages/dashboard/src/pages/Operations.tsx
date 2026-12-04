@@ -4,7 +4,8 @@ import { Activity, Workflow, Search, X, Globe, Braces, Network } from 'lucide-re
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct } from '../lib/format';
-import { Card, Spinner, ErrorBox, DataTable, OpName, Spark, PageHeader, Empty, ShareBar, METHOD_COLORS, GRAPHQL_METHODS, Ago } from '../components/ui';
+import { Card, Spinner, ErrorBox, DataTable, OpName, Spark, PageHeader, Empty, ShareBar, METHOD_COLORS, GRAPHQL_METHODS, Ago, StateTag } from '../components/ui';
+import { RateLimitCard } from '../components/RateLimit';
 import { TimeChart, ChartCard, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
 import { opLink, HistoryNote } from './Overview';
 import { Input } from '../components/form';
@@ -100,6 +101,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
           <ChartCard title={isJob ? 'Duration & queue wait' : 'Latency'} series={lat}><TimeChart data={series} series={lat} height={150} fmt={(v) => ms(v)} markers={markers} /></ChartCard>
         </div>
       )}
+      {!isJob && !graphql && !grpc && <RateLimitCard />}
       <Card pad={false} title={`${rows.length}${filtering && data ? ` of ${data.length}` : ''} ${isJob ? 'job' : graphql ? 'operation' : grpc ? 'method' : 'route'}${(filtering ? data?.length : rows.length) === 1 ? '' : 's'}`} right={
         <RouteSearch q={q} setQ={setQ} ops={data || []} label={isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : 'routes'} onPick={(o) => nav(link(opLink(kind, o.service, o.name)))} />
       }>
@@ -134,7 +136,11 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
                 ? <Empty title="No GraphQL operations in this window">Nothing to set up: the SDK names each request after its operation with Apollo Server, Mercurius, graphql-yoga or graphql-http (graphql-js 16 or 17).</Empty>
                 : <Empty title={isJob ? 'No jobs in this window' : 'No requests in this window'}>{isJob ? 'Wrap processors with obzerver.bullmq(), obzerver.job() or obzerver.cron().' : 'Send some traffic to an instrumented app.'}</Empty>}
               cols={[
-                { key: 'name', label: isJob ? 'Job' : graphql ? 'Operation' : grpc ? 'Method' : 'Route', sort: (o) => o.name, render: (o) => <div className="min-w-0"><OpName name={o.name} /></div> },
+                { key: 'name', label: isJob ? 'Job' : graphql ? 'Operation' : grpc ? 'Method' : 'Route', sort: (o) => o.name, render: (o) => (
+                  <div className="min-w-0 flex items-center gap-2"><OpName name={o.name} />
+                    {(o as any).s429 > 0 && <span className="shrink-0" title={`${(o as any).s429} requests answered 429 Too Many Requests`}><StateTag kind="warn">429 ×{num((o as any).s429)}</StateTag></span>}
+                  </div>
+                ) },
                 { key: 'service', label: 'Application', sort: (o) => o.service, render: (o) => <span className="text-ink2">{o.service}</span> },
                 ...(isJob ? [{ key: 'queue', label: 'Queue', sort: (o: any) => o.queue || '', render: (o: any) => <span className="pill">{o.queue || 'default'}</span> }] : []),
                 { key: 'spark', label: 'Volume', render: (o) => <Spark data={o.spark} color={SERIES[0]} w={64} h={18} /> },

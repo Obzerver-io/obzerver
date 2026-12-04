@@ -55,7 +55,7 @@ export default function Tenant() {
           : 'Tenant'}
         right={<div className="flex items-center gap-3"><LastSeen ts={data.lastSeen} />
           <button type="button" className="btn" onClick={() => nav(scoped('/'))} title="Every page narrowed to this tenant: requests, queries, errors, logs">See the dashboard as {id}</button></div>} />
-      <div className="grid grid-cols-2 @3xl:grid-cols-3 @6xl:grid-cols-5 gap-3">
+      <div className={`grid grid-cols-2 @3xl:grid-cols-3 gap-3 ${k.rateLimited > 0 || k.prevRateLimited > 0 ? '@6xl:grid-cols-6' : '@6xl:grid-cols-5'}`}>
         <Stat label="Requests" value={num(k.requests)} {...vs(k.requests, k.prevRequests)} badWhen="none" sub={k.prevRequests ? `${num(k.prevRequests)} in the previous period` : 'no data for the previous period'} />
         <Stat label="Failure rate" value={<>{pct(k.failureRate)}{k.failed > 0 && <span className="text-mute text-[12px] font-normal ml-1.5">{num(k.failed)} failed</span>}</>} color={k.failureRate > 0 && fr?.worse ? '#ff8a8a' : undefined} {...vs(k.failureRate, k.prevFailureRate)} badWhen="up"
           sub={fr ? <span className={k.failureRate > 0 && fr.worse ? 'text-[#ff8a8a]' : ''}>{fr.text}</span> : undefined} />
@@ -63,6 +63,10 @@ export default function Tenant() {
           sub={p95 ? <span className={p95.worse ? 'text-[#ffb27a]' : ''}>{p95.text}</span> : undefined} />
         <Stat label="Active users" value={num(k.users)} {...vs(k.users, k.prevUsers)} badWhen="down" sub={k.prevRequests ? `${num(k.prevUsers)} in the previous period` : 'no data for the previous period'} onClick={() => nav(usersLink)} />
         <Stat label="Errors" value={num(k.errors)} color={k.errors ? '#ff8a8a' : undefined} sub={k.incidents ? `${k.incidents} open ${k.incidents === 1 ? 'incident' : 'incidents'}` : 'no open incidents'} />
+        {(k.rateLimited > 0 || k.prevRateLimited > 0) && (
+          <Stat label="Rate limited" value={<>{num(k.rateLimited)}<span className="text-mute text-[12px] font-normal ml-1.5">{pct(k.requests ? (k.rateLimited / k.requests) * 100 : 0)}</span></>}
+            color={k.rateLimited ? '#ffb27a' : undefined} {...vs(k.rateLimited, k.prevRateLimited)} badWhen="up" sub="requests answered 429 Too Many Requests" />
+        )}
       </div>
       <ChartCard title="Requests" sub="requests and failures over time" series={[{ key: 'count', label: 'Requests', color: SERIES[0] }, { key: 'failed', label: 'Failed', color: STATUS.crit }]}>
         <TimeChart data={data.series.points} height={170} series={[{ key: 'count', label: 'Requests', color: SERIES[0], type: 'area' }, { key: 'failed', label: 'Failed', color: STATUS.crit, type: 'line' }]} fmt={(v) => num(v)} />

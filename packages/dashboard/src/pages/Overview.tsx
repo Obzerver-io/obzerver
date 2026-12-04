@@ -1,5 +1,6 @@
 import { useNavigate } from 'react-router-dom';
-import { Bell, ArrowRight, History, ShieldAlert } from 'lucide-react';
+import { Bell, ArrowRight, History, ShieldAlert, Radar } from 'lucide-react';
+import { AnomalyRow, type Anomaly } from '../components/Anomaly';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, delta, enc } from '../lib/format';
@@ -68,6 +69,7 @@ export default function Overview() {
         <Stat label="Unhandled errors" value={num(k.errors)} sub={`${data.errorGroups.length} group${data.errorGroups.length === 1 ? '' : 's'}`} onClick={() => nav(link('/errors'))} color={k.errors ? '#ff8a8a' : undefined} />
         <Stat label="Jobs" value={num(k.jobs)} sub={k.jobsFailed ? `${num(k.jobsFailed)} failed (${pct((k.jobsFailed / Math.max(1, k.jobs)) * 100)})` : 'no failures'} onClick={() => nav(link('/jobs'))} />
       </div>
+      <AnomaliesCard />
       <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">
         <ChartCard title="Throughput" sub="requests per bucket by status" series={throughput}><TimeChart data={pts} series={throughput} fmt={(v) => num(v)} /></ChartCard>
         <ChartCard title="Latency" series={latency}><TimeChart data={pts} series={latency} fmt={(v) => ms(v)} /></ChartCard>
@@ -149,4 +151,20 @@ export function Onboarding({ simple }: { simple?: boolean }) {
 /** Shown when a window reaches past raw retention and numbers come from long-term summaries. */
 export function HistoryNote({ note }: { note: string }) {
   return <div className="card px-4 py-2 text-[12px] text-ink2 flex items-center gap-2" style={{ borderColor: '#2b3a55', background: 'rgba(57,135,229,.06)' }}><History size={14} className="text-[#7fb2f0] shrink-0" />{note}</div>;
+}
+
+/** Ongoing anomalies, above the charts; nothing when all is normal. */
+function AnomaliesCard() {
+  const win = useWin();
+  const nav = useNavigate();
+  const link = useLinkQS();
+  const { data } = useApi<Anomaly[]>(`/api/anomalies${win.q({ state: 'open' })}`, [win.tick]);
+  if (!data?.length) return null;
+  return (
+    <Card pad={false} title={<span className="inline-flex items-center gap-2"><Radar size={14} style={{ color: '#ffb27a' }} />Unusual right now · {data.length}</span>}
+      right={<button type="button" className="text-[12px] text-ink2 hover:text-ink" onClick={() => nav(link('/anomalies'))}>All anomalies →</button>}>
+      {data.slice(0, 3).map((a) => <AnomalyRow key={a.id} a={a} />)}
+      {data.length > 3 && <button type="button" className="w-full text-left px-4 py-2 text-[12px] text-mute hover:text-ink" onClick={() => nav(link('/anomalies'))}>{data.length - 3} more…</button>}
+    </Card>
+  );
 }

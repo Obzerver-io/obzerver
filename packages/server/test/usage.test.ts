@@ -29,7 +29,7 @@ const request = (o: { status?: number; duration?: number; ts?: number } = {}) =>
   };
 };
 const payload = (traces: Json[], extra: Json = {}) => ({
-  sdk: { name: '@obzerver/node', version: '0.20.7' },
+  sdk: { name: '@obzerver/node', version: '0.21.0' },
   service: { id: 'shop', version: '1.0.0', instance: 'shop:1', environment: 'production' },
   traces, errors: [], logs: [], runtime: [{ ts: Date.now(), cpu: 5, rss: 1e8, heapUsed: 5e7, heapTotal: 8e7 }], ...extra,
 });
