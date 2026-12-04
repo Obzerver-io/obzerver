@@ -42,8 +42,8 @@ export function startEngine(onProgress: (fraction: number, label: string) => voi
     await tick();
     seedHistory(srv.db, { days: DEMO.historyDays });
     mark('history');
-    // The login attack comes after the history, so it is unusual; then anomaly detection over the last hours.
-    await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, release, attackOnly: true });
+    // The late scenarios come after the history, so they are unusual; then anomaly detection over the last hours.
+    await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, release, late: true });
     rebuild(srv.db, now - 2 * 3600e3);
     for (const t of replay(srv.db, now - 4 * 3600e3, now)) await srv.alerts.onAnomaly(t);
     mark('anomalies');

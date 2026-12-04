@@ -8,9 +8,11 @@
 import type { Db } from './db.js';
 import { DAY, HOUR, WEEK, quantile, rangeOf, slotRows, type HRow, type Range } from './history.js';
 import { percentile, queryId } from './queries.js';
+import { assignGroup } from './correlate.js';
 
-export type Signal = 'latency' | 'errors' | 'traffic' | 'rate_limited' | 'query_latency' | 'pool_wait';
-export type Target = 'http' | 'job' | 'query' | 'pool';
+export type Signal = 'latency' | 'errors' | 'traffic' | 'rate_limited' | 'query_latency' | 'pool_wait' | 'cpu' | 'event_loop' | 'memory';
+/** 'service': the app's process (CPU, event loop, memory); its name is the app's. */
+export type Target = 'http' | 'job' | 'query' | 'pool' | 'service';
 export type Basis = 'week' | 'day' | 'recent' | 'none';
 
 export const SIGNALS: Record<Signal, { label: string; unit: string }> = {
@@ -20,6 +22,9 @@ export const SIGNALS: Record<Signal, { label: string; unit: string }> = {
   rate_limited: { label: 'Rate limited (429)', unit: '%' },
   query_latency: { label: 'Query regression (p95)', unit: 'ms' },
   pool_wait: { label: 'Connection wait (p95)', unit: 'ms' },
+  cpu: { label: 'CPU', unit: 'cpu%' },
+  event_loop: { label: 'Event loop delay (p99)', unit: 'ms' },
+  memory: { label: 'Memory (RSS)', unit: 'MB' },
 };
 
 /** The window each run judges, and how far behind now it ends (SDKs flush every few seconds). */
@@ -35,6 +40,8 @@ export interface AnomalyRow {
   state: 'pending' | 'open' | 'closed'; started: number; opened: number | null; ended: number | null; last_eval: number;
   breaches: number; normals: number; value: number; peak: number; expected: number; low: number; high: number;
   basis: Basis; samples: number; calls: number; version: string | null; detail: string | null;
+  /** 0.21.1: the group of anomalies it happened together with (its own id when alone), and why it joined. */
+  group_id: number | null; links: string | null;
 }
 
 interface Measured {
@@ -228,6 +235,24 @@ export function measure(db: Db, end: number): Measured[] {
       out.push({ signal: 'pool_wait', target: 'pool', service, name, system: cur.system, direction: 'up', value: r2(v), expected: 0, low: 0, high: 100, basis: 'none', samples: 0, calls: cur.n, version: null, detail });
     }
   }
+
+  // The app's process: CPU, event loop delay and memory, averaged over its instances' samples.
+  const rtHist = grouped(slotRows(db, 'rt', slots));
+  for (const r of db.all<{ service: string; n: number; cpu: number | null; el: number | null; nEl: number; rss: number | null; inst: number }>(
+    `SELECT service, COUNT(*) n, AVG(cpu) cpu, AVG(el_p99) el, COUNT(el_p99) nEl, AVG(rss) rss, COUNT(DISTINCT instance) inst FROM runtime WHERE ts > ? AND ts <= ? GROUP BY service`, from, end)) {
+    if (r.n < 10) continue;
+    const byT = rtHist.get(`${r.service}\u0000runtime\u0000`) ?? new Map<number, HRow>();
+    const b = pickBasis(byT, h, (x) => x.n >= 10);
+    const base = { target: 'service' as const, service: r.service, name: r.service, system: null, direction: 'up' as const, basis: b.basis, samples: b.rows.length, calls: r.n, version: null };
+    const check = (signal: Signal, v: number | null, per: (x: HRow) => number, rel: number, abs: number, ok: (v: number, e: number) => boolean, detail: Record<string, unknown> = {}) => {
+      if (v == null || !b.rows.length) return;
+      const range = widen(rangeOf(b.rows.map(per), rel, abs), b.basis);
+      if (range && v > range.high && ok(v, range.expected)) out.push({ ...base, signal, value: r2(v), ...range, detail: { instances: r.inst, ...detail } });
+    };
+    check('cpu', r.cpu, (x) => (x.x.cpu || 0) / x.n, 0.3, 5, (v, e) => v >= e * 1.5 && v - e >= 15);
+    if (r.nEl >= 10) check('event_loop', r.el, (x) => (x.x.elP99 || 0) / x.n, 0.5, 5, (v, e) => v >= e * 2 && v - e >= 20);
+    check('memory', r.rss == null ? null : r.rss / 1048576, (x) => (x.x.rss || 0) / x.n / 1048576, 0.2, 50, (v, e) => v >= e * 1.3 && v - e >= 100);
+  }
   return out;
 }
 
@@ -236,7 +261,16 @@ export function measure(db: Db, end: number): Measured[] {
 // Unit separator, not NUL: SQLite text stops at a NUL character.
 export const keyOf = (m: Pick<Measured, 'signal' | 'target' | 'service' | 'name' | 'direction'>) => [m.signal, m.target, m.service, m.name, m.direction].join('\u001f');
 
-export interface Transition { kind: 'opened' | 'closed'; anomaly: AnomalyRow }
+export interface Transition {
+  kind: 'opened' | 'closed'; anomaly: AnomalyRow;
+  /** Its group then: how many members, and how many others are still open (alerts notify once per group). */
+  group: { id: number; size: number; othersOpen: number };
+}
+const groupState = (db: Db, a: AnomalyRow): Transition['group'] => {
+  const id = a.group_id ?? a.id;
+  const r = db.get<{ n: number; open: number }>("SELECT COUNT(*) n, SUM(state = 'open' AND id != ?) open FROM anomalies WHERE COALESCE(group_id, id) = ?", a.id, id)!;
+  return { id, size: r.n, othersOpen: r.open || 0 };
+};
 
 /**
  * One detection run: breaches extend or start pending anomalies, a pending one opens after OPEN_AFTER runs in
@@ -263,7 +297,11 @@ export function detect(db: Db, now = Date.now(), stepMs = 60000): Transition[] {
       db.run(`UPDATE anomalies SET state = ?, opened = COALESCE(opened, ?), last_eval = ?, breaches = ?, normals = 0, value = ?, peak = ?, expected = ?, low = ?, high = ?,
         basis = ?, samples = ?, calls = ?, version = COALESCE(version, ?), detail = ? WHERE id = ?`,
       opens || cur.state === 'open' ? 'open' : 'pending', opens ? now : null, now, breaches, m.value, peak, m.expected, m.low, m.high, m.basis, m.samples, m.calls, m.version, detail, cur.id);
-      if (opens) changed.push({ kind: 'opened', anomaly: db.get<AnomalyRow>('SELECT * FROM anomalies WHERE id = ?', cur.id)! });
+      if (opens) {
+        assignGroup(db, db.get<AnomalyRow>('SELECT * FROM anomalies WHERE id = ?', cur.id)!, now);
+        const row = db.get<AnomalyRow>('SELECT * FROM anomalies WHERE id = ?', cur.id)!;
+        changed.push({ kind: 'opened', anomaly: row, group: groupState(db, row) });
+      }
     }
     for (const [key, cur] of active) {
       if (found.has(key)) continue;
@@ -271,7 +309,8 @@ export function detect(db: Db, now = Date.now(), stepMs = 60000): Transition[] {
       const normals = cur.normals + 1;
       if (normals >= CLOSE_AFTER) {
         db.run("UPDATE anomalies SET state = 'closed', ended = ?, normals = ?, last_eval = ? WHERE id = ?", end - (CLOSE_AFTER - 1) * stepMs, normals, now, cur.id);
-        changed.push({ kind: 'closed', anomaly: db.get<AnomalyRow>('SELECT * FROM anomalies WHERE id = ?', cur.id)! });
+        const row = db.get<AnomalyRow>('SELECT * FROM anomalies WHERE id = ?', cur.id)!;
+        changed.push({ kind: 'closed', anomaly: row, group: groupState(db, row) });
       } else db.run('UPDATE anomalies SET normals = ?, last_eval = ? WHERE id = ?', normals, now, cur.id);
     }
     // Closed anomalies are kept as long as the raw data they describe.
@@ -290,7 +329,12 @@ export function replay(db: Db, from: number, to: number, stepMs = 5 * 60000): Tr
 // ---------------------------------------------------------------- reading
 
 const fmtMs = (v: number) => (v >= 1000 ? `${r2(v / 1000)} s` : `${Math.round(v)} ms`);
-const fmtV = (signal: Signal, v: number) => (SIGNALS[signal].unit === 'ms' ? fmtMs(v) : SIGNALS[signal].unit === '%' ? `${r2(v)}%` : `${Math.round(v)}`);
+/** A signal from a newer version (after a downgrade) reads as its own name instead of failing the page. */
+const meta = (signal: Signal) => SIGNALS[signal] ?? { label: String(signal), unit: '' };
+const fmtV = (signal: Signal, v: number) => {
+  const u = meta(signal).unit;
+  return u === 'ms' ? fmtMs(v) : u === '%' || u === 'cpu%' ? `${r2(v)}%` : u === 'MB' ? `${Math.round(v)} MB` : `${Math.round(v)}`;
+};
 const BASIS_WORDS: Record<Basis, string> = {
   week: 'the same hour on the same weekday in past weeks', day: 'the same hour on past days', recent: 'the last day (not enough history for this hour yet)', none: 'a fixed bar (no history of waits)',
 };
@@ -298,7 +342,7 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 
 /** What to call the thing in a sentence. */
 const subject = (a: Pick<AnomalyRow, 'target' | 'name' | 'system'>) =>
-  a.target === 'query' ? `A ${a.system === 'mongodb' ? 'MongoDB' : 'database'} query` : a.target === 'pool' ? `The ${a.name}` : a.target === 'job' ? `The ${a.name} job` : a.name;
+  a.target === 'service' ? a.name : a.target === 'query' ? `A ${a.system === 'mongodb' ? 'MongoDB' : 'database'} query` : a.target === 'pool' ? `The ${a.name}` : a.target === 'job' ? `The ${a.name} job` : a.name;
 
 export interface AnomalyView {
   id: number; signal: Signal; label: string; unit: string; target: Target; service: string; name: string; system: string | null; direction: 'up' | 'down';
@@ -348,19 +392,40 @@ export function view(a: AnomalyRow): AnomalyView {
       plain = `A database query got much slower than usual: ${fmtMs(a.value)} at its slowest, normally about ${fmtMs(a.expected)}.`;
       action = 'Open it to see the query and which requests run it.';
       break;
+    case 'cpu':
+      title = `${a.service} uses more CPU than usual`;
+      plain = `${a.service} is using far more CPU than usual${when}: ${r2(a.value)}% on average, normally about ${r2(a.expected)}%.`;
+      action = 'See what it is busy with in the profiler, and which requests got busier.';
+      break;
+    case 'event_loop':
+      title = `${a.service}'s event loop is slow to respond`;
+      plain = `${a.service} is slow to pick up work${when}: its event loop is delayed ${fmtMs(a.value)}, normally about ${fmtMs(a.expected)}.`;
+      action = 'Something blocks it: CPU-heavy or synchronous code. The profiler shows where the time goes.';
+      break;
+    case 'memory':
+      title = `${a.service} uses more memory than usual`;
+      plain = `${a.service} is using much more memory than usual: ${Math.round(a.value)} MB, normally about ${Math.round(a.expected)} MB.`;
+      action = 'A leak, or a much bigger workload: compare with the last release in the profiler.';
+      break;
+    default:
+      title = `${a.name}: ${meta(a.signal).label} is unusual`;
+      plain = `${s}: ${meta(a.signal).label} is unusual.`;
+      action = 'Open it to see more.';
+      break;
     case 'pool_wait':
       title = `Calls are waiting for a free database connection`;
       plain = `Requests in ${a.service} are waiting for a free database connection: up to ${fmtMs(a.value)}${a.expected ? `, normally about ${fmtMs(a.expected)}` : ''}.`;
       action = 'The connection pool is too small for the load, or queries hold connections too long.';
       break;
   }
-  const summary = `${SIGNALS[a.signal].label} ${fmtV(a.signal, a.value)}${x}, normal ${fmtV(a.signal, a.low)}–${fmtV(a.signal, a.high)}`;
+  const summary = `${meta(a.signal).label} ${fmtV(a.signal, a.value)}${x}, normal ${fmtV(a.signal, a.low)}–${fmtV(a.signal, a.high)}`;
   return {
-    id: a.id, signal: a.signal, label: SIGNALS[a.signal].label, unit: SIGNALS[a.signal].unit, target: a.target, service: a.service, name: a.name, system: a.system,
+    id: a.id, signal: a.signal, label: meta(a.signal).label, unit: meta(a.signal).unit, target: a.target, service: a.service, name: a.name, system: a.system,
     direction: a.direction, state: a.state === 'open' ? 'open' : 'closed', started: a.started, opened: a.opened ?? a.started, ended: a.ended,
     value: a.value, peak: a.peak, expected: a.expected, low: a.low, high: a.high, ratio, basis: a.basis, basisText: BASIS_WORDS[a.basis], samples: a.samples,
     calls: a.calls, version: a.version, detail, title, summary, plain, action,
     link: a.target === 'query' ? `/queries/${queryId(a.service, a.system, a.name)}` : a.target === 'pool' ? '/queries'
+      : a.target === 'service' ? `/profiler?service=${encodeURIComponent(a.service)}`
       : `/operations/${a.target}/${encodeURIComponent(a.service)}/${encodeURIComponent(a.name)}`,
   };
 }

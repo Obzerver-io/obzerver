@@ -99,6 +99,8 @@ test('anomalies: open after 3 runs in a row, close after 5 normal ones, alert on
   history(db, floorHour(now));
   current(db, now);
   db.run("UPDATE alert_rules SET params = ? WHERE type = 'anomaly'", JSON.stringify({ signals: ['latency', 'errors'] }));
+  // A second rule, one notification per anomaly instead of per group.
+  db.run("INSERT INTO alert_rules(name, type, params, channels, created) VALUES('Each', 'anomaly', ?, '[{\"type\":\"inapp\"}]', 0)", JSON.stringify({ signals: ['latency', 'errors'], grouped: false }));
   const alerts = createAlerts(db);
 
   for (let i = 0; i < OPEN_AFTER - 1; i++) assert.deepEqual(detect(db, now + i * 60000), [], 'still pending');
@@ -106,10 +108,11 @@ test('anomalies: open after 3 runs in a row, close after 5 normal ones, alert on
   const opened = detect(db, now + (OPEN_AFTER - 1) * 60000);
   assert.ok(opened.length >= 6, `opened ${opened.length}`);
   for (const t of opened) await alerts.onAnomaly(t);
-  const events = db.all<Json>("SELECT e.state, e.message FROM alert_events e JOIN alert_rules r ON r.id = e.rule_id WHERE r.type = 'anomaly'");
-  assert.equal(events.length, 2, 'only the signals the rule asks for');
-  assert.ok(events.every((e) => e.state === 'firing'));
-  assert.match(events.map((e) => e.message).join('\n'), /POST \/checkout is slower than usual \(shop\): Latency \(p95\) .* normal/);
+  const events = (name: string) => db.all<Json>("SELECT e.state, e.message FROM alert_events e JOIN alert_rules r ON r.id = e.rule_id WHERE r.type = 'anomaly' AND r.name = ?", name);
+  assert.equal(events('Each').length, 2, 'only the signals the rule asks for');
+  assert.ok(events('Each').every((e) => e.state === 'firing'));
+  assert.match(events('Each').map((e) => e.message).join('\n'), /POST \/checkout is slower than usual \(shop\): Latency \(p95\) .* normal/);
+  assert.equal(events('Anomalies').length, 1, 'grouped: the same app at the same time is announced once');
 
   const open = anomalies(db, { from: now - HOUR, to: now + HOUR }, { state: 'open' });
   const checkout = open.find((a: Json) => a.signal === 'latency')!;
@@ -128,10 +131,12 @@ test('anomalies: open after 3 runs in a row, close after 5 normal ones, alert on
   assert.equal(closed.length, opened.length, 'all closed after 5 normal runs');
   assert.equal(db.get<Json>("SELECT COUNT(*) n FROM anomalies WHERE key = 'x'")!.n, 0);
   for (const t of closed) await alerts.onAnomaly(t);
-  const resolved = db.all<Json>("SELECT message FROM alert_events WHERE state = 'resolved'");
-  assert.equal(resolved.length, 2);
-  assert.match(resolved[0].message, /^Back to normal:/);
-  assert.equal(db.get<Json>("SELECT state FROM alert_rules WHERE type = 'anomaly'")!.state, 'ok');
+  const resolved = (name: string) => events(name).filter((e) => e.state === 'resolved');
+  assert.equal(resolved('Each').length, 2);
+  assert.match(resolved('Each')[0].message, /^Back to normal:/);
+  assert.equal(resolved('Anomalies').length, 1, 'grouped: back to normal once, when the whole group is over');
+  assert.match(resolved('Anomalies')[0].message, /^Back to normal: all \d+ anomalies that happened together in shop/);
+  assert.ok(db.all<Json>("SELECT state FROM alert_rules WHERE type = 'anomaly'").every((r) => r.state === 'ok'));
   const all = anomalies(db, { from: now - HOUR, to: now + HOUR });
   assert.ok(all.every((a: Json) => a.state === 'closed' && a.ended));
 });

@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { Bell, ArrowRight, History, ShieldAlert, Radar } from 'lucide-react';
-import { AnomalyRow, type Anomaly } from '../components/Anomaly';
+import { AnomalyRow, type AnomalyGroup } from '../components/Anomaly';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, delta, enc } from '../lib/format';
@@ -158,12 +158,18 @@ function AnomaliesCard() {
   const win = useWin();
   const nav = useNavigate();
   const link = useLinkQS();
-  const { data } = useApi<Anomaly[]>(`/api/anomalies${win.q({ state: 'open' })}`, [win.tick]);
+  const { data } = useApi<AnomalyGroup[]>(`/api/anomalies/groups${win.q({ state: 'open' })}`, [win.tick]);
   if (!data?.length) return null;
+  const n = data.reduce((x, g) => x + g.members.length, 0);
   return (
-    <Card pad={false} title={<span className="inline-flex items-center gap-2"><Radar size={14} style={{ color: '#ffb27a' }} />Unusual right now · {data.length}</span>}
+    <Card pad={false} title={<span className="inline-flex items-center gap-2"><Radar size={14} style={{ color: '#ffb27a' }} />Unusual right now · {n}{n !== data.length ? <span className="text-mute font-normal"> in {data.length} group{data.length === 1 ? '' : 's'}</span> : null}</span>}
       right={<button type="button" className="text-[12px] text-ink2 hover:text-ink" onClick={() => nav(link('/anomalies'))}>All anomalies →</button>}>
-      {data.slice(0, 3).map((a) => <AnomalyRow key={a.id} a={a} />)}
+      {data.slice(0, 3).map((g) => g.members.length === 1 ? <AnomalyRow key={g.id} a={g.members[0]} /> : (
+        <button key={g.id} type="button" onClick={() => nav(link(`/anomalies?id=${g.first}`))} className="w-full text-left flex items-start gap-3 px-4 py-3 border-b border-line last:border-b-0 hover:bg-[#1b1b23]">
+          <span className="mt-[2px] grid place-items-center w-7 h-7 rounded-lg shrink-0" style={{ background: 'rgba(255,178,122,.10)', color: '#ffb27a' }}><Radar size={15} /></span>
+          <span className="min-w-0"><span className="block font-medium text-ink">{g.title}</span><span className="block text-[12.5px] text-ink2 mt-0.5">{g.plain}</span></span>
+        </button>
+      ))}
       {data.length > 3 && <button type="button" className="w-full text-left px-4 py-2 text-[12px] text-mute hover:text-ink" onClick={() => nav(link('/anomalies'))}>{data.length - 3} more…</button>}
     </Card>
   );

@@ -5,6 +5,7 @@ import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, OpName } from '../components/ui';
+import { AnomalyBanner } from '../components/Anomaly';
 import { RuntimeChart, RtCard, RtSection, Trend, AvgBadge, Legend, type RtSeries } from '../components/RuntimeChart';
 import { opLink } from './Overview';
 import { SERIES } from '../components/charts';
@@ -103,6 +104,7 @@ export default function Profiler() {
             )}
           </div>
         )} />
+      {current && <AnomalyBanner target="service" service={current} name={current} />}
       {!services.length ? <Card><Empty title="No runtime samples in this window">The SDK samples every 15s by default (runtimeMetricsInterval).</Empty></Card> : view.error ? <ErrorBox error={view.error} /> : !v ? <Spinner /> : (<>
         <Card title="Instances" sub="latest sample · click one to focus on it" pad={false}>
           <DataTable rows={v.instances} onRow={(r: any) => setInst(r.instance === inst ? '' : r.instance)} cols={[

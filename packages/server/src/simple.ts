@@ -2,7 +2,7 @@
 // what should I do, and Ask Obzeri — answered from the same data the Advanced views use.
 import type { Db, Row } from './db.js';
 import * as Q from './queries.js';
-import { anomalies } from './anomalies.js';
+import { anomalyGroups } from './correlate.js';
 import { secretGroups } from './secrets.js';
 import { RULE_TYPES, toRule, type Channel, type RuleParams, type RuleType } from './alerts.js';
 
@@ -204,11 +204,16 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
       }
     }
   }
-  // Anomalies found without rules, each in one plain sentence with what to do.
-  for (const a of anomalies(db, w, { state: 'open' }).slice(0, 5)) {
-    const bad = a.signal === 'errors' || a.signal === 'pool_wait' || (a.signal === 'traffic' && a.direction === 'down');
-    changed.push({ id: `anomaly:${a.id}`, kind: 'anomaly', tone: bad ? 'bad' : 'warn', ts: a.opened, title: a.title, detail: `${a.plain} ${a.action}`, link: a.link,
-      ask: a.signal === 'pool_wait' ? `Why are requests in ${a.service} waiting for a free database connection?`
+  // Anomalies found without rules: one item per group of things that went unusual together, in plain words
+  // with what to do (the first member's: what started first).
+  for (const g of anomalyGroups(db, w, { state: 'open' }).slice(0, 5)) {
+    const a = g.members.find((m) => m.id === g.first)!;
+    const bad = g.members.some((m) => m.signal === 'errors' || m.signal === 'pool_wait' || (m.signal === 'traffic' && m.direction === 'down'));
+    const many = g.members.length > 1;
+    changed.push({ id: `anomaly:${g.id}`, kind: 'anomaly', tone: bad ? 'bad' : 'warn', ts: g.opened, title: g.title, detail: `${g.plain} ${a.action}`,
+      link: many ? `/anomalies?id=${g.first}` : a.link, count: many ? g.members.length : undefined,
+      ask: many ? `${g.members.length} things became unusual together in ${g.services.join(', ')}, starting with ${a.title.charAt(0).toLowerCase()}${a.title.slice(1)}. What is going on?`
+        : a.signal === 'pool_wait' ? `Why are requests in ${a.service} waiting for a free database connection?`
         : a.signal === 'query_latency' ? `Why did the query ${a.name.slice(0, 120)} get slower?`
           : `Why is ${a.name} ${a.signal === 'traffic' ? (a.direction === 'up' ? 'getting more traffic' : 'getting less traffic') : a.signal === 'errors' ? 'failing more' : a.signal === 'rate_limited' ? 'rate-limiting more callers' : 'slower'} than usual?` });
   }

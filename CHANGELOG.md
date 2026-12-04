@@ -2,6 +2,36 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.21.1
+
+Anomaly detection, part 2 of 3: anomalies that happen together. (0.21.2 explains them.)
+
+### Added
+- **Anomalies are grouped when they happen together**, so one incident reads as one thing, not six. When an anomaly opens, it's linked to the anomalies that **started within 10 minutes of it** (an anomaly open for hours, like a release's regression, doesn't absorb everything that starts while it lasts), when something ties them:
+  - the same app ("same app, at the same time");
+  - a route that **runs the query** that regressed ("GET /cart runs this query (100× in the window)");
+  - a route that **waited on the pool** that saturated ("GET /cart waited for a connection 48× in the window");
+  - a route of one app that **calls** the other app or one of its routes ("web's GET /page calls api's GET /data (120× in the window)").
+
+  Linked anomalies share a group; an anomaly that links two groups merges them.
+- **Each group shows:**
+  - what started first, and a timeline of when each member started and how long it lasted;
+  - each member's link and its evidence;
+  - one sentence: "4 things became unusual together in shop-api. First, calls are waiting for a free database connection; then 3 routes got slower (GET /orders/:id, POST /cart/items, GET /cart)."
+
+  When things start in the same minute, the deeper layer (a pool, a query, the process) is listed before the routes it slows. A group says what happened together and in what order, not why: that is for 0.21.2.
+- **Where groups show:**
+  - the Anomalies page (ongoing and over, each group as a card);
+  - the Overview's "Unusual right now";
+  - **Simple mode**, as one item per group with what to do;
+  - the banner on a route, query or app, which says when its anomaly is part of a group, and which member started first.
+- **App process signals:** **CPU**, **event loop delay** (p99) and **memory**, per app, against the same hour and weekday. They show on the Profiler too, so "CPU, event loop delay and latency rose in the same window" becomes one group.
+- **One notification per group:** the Anomalies alert rule announces a group once (by its first member), and says "Back to normal: all 4 anomalies that happened together in shop-api, after 34 min" once the whole group is over. Untick "Anomalies that happen together" in the rule to be notified of each.
+- **API:** `GET /api/anomalies/groups`.
+
+### Changed
+- The demo has a second incident: billing renders invoice PDFs on its event loop for the last 25 minutes, so its CPU and event loop delay jump and GET /invoices slows.
+
 ## v0.21.0
 
 Anomaly detection, part 1 of 3: finding what is unusual, without rules. (0.21.1 groups anomalies that happen together; 0.21.2 explains them.)

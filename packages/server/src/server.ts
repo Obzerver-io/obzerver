@@ -17,6 +17,7 @@ import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './p
 import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, listAiModels, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
 import { createIngest, type Ingest } from './ingest.js';
 import * as A from './anomalies.js';
+import * as C from './correlate.js';
 import { detect as detectAnomalies } from './anomalies.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
@@ -260,7 +261,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, maintenance: { retention, pruneSpanTrees } } as const;
   const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
     reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
 
@@ -620,6 +621,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/anomalies', async (req) => await read('anomalies', 'anomalies', w(req.query), {
     state: req.query.state, target: req.query.target, service: req.query.service, name: req.query.name,
   }));
+  app.get<WQ>('/api/anomalies/groups', async (req) => await read('correlate', 'anomalyGroups', w(req.query), { state: req.query.state }));
   app.post('/api/anomalies/detect', async () => {
     const changed = detectAnomalies(db);
     for (const t of changed) await alerts.onAnomaly(t);

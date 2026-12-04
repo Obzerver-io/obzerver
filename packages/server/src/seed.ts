@@ -195,13 +195,15 @@ export interface GenerateOptions {
   /** Also generate the staging copy of shop-api (default true). */
   staging?: boolean;
   /**
-   * Only the login attack of the last 50 minutes (two scripted clients rate-limited with 429s). Generated after
-   * the weeks of history are filled from the main run, so the attack is unusual instead of part of "normal".
+   * Only the late scenarios, generated after the weeks of history are filled from the main run, so they are
+   * unusual instead of part of "normal": the login attack of the last 50 minutes (two scripted clients
+   * rate-limited with 429s), and billing rendering invoice PDFs on the event loop for the last 25 minutes
+   * (its CPU and event loop delay jump, and GET /invoices slows).
    */
-  attackOnly?: boolean;
+  late?: boolean;
 }
 
-export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true, attackOnly = false }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
+export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true, late = false }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
   const start = now - hours * 3600e3;
   const release = releaseAt ?? now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
   const batches = new Map<string, Batch>();
@@ -224,7 +226,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
   const shopInstances = ['shop-api-7d9f:1', 'shop-api-7d9f:2'] as const;
   let count = 0;
 
-  function billingCall(parentSpanId: string | null, ts: number, traceId: string, op: 'POST /invoices' | 'GET /invoices', userId: string | null, fail: boolean): number {
+  function billingCall(parentSpanId: string | null, ts: number, traceId: string, op: 'POST /invoices' | 'GET /invoices', userId: string | null, fail: boolean, pdfMs = 0): number {
     const t = new TraceBuilder(op);
     const auth = t.add(t.root, 'verifyApiKey', 'middleware', logn(0.6, 0.3));
     const h = t.add(t.root, op === 'POST /invoices' ? 'createInvoice' : 'listInvoices', 'handler', 0, undefined, { advance: false });
@@ -232,6 +234,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     const fn = t.add(h, op === 'POST /invoices' ? 'InvoiceService.create' : 'InvoiceService.list', 'function', 0, undefined, { advance: false });
     t.cursor = fn.start + 0.2;
     t.add(fn, 'SELECT invoices', 'db', logn(3, 0.4), { system: 'postgres', statement: SQL.invoices });
+    if (pdfMs) t.add(fn, 'InvoicePdf.render', 'function', pdfMs);
     if (op === 'POST /invoices') {
       t.add(fn, 'INSERT invoices', 'db', logn(4, 0.4), { system: 'postgres', statement: SQL.invoice }, chance(0.015) ? { error: 'duplicate key value violates unique constraint "invoices_order_id_key"' } : {});
       t.add(fn, 'POST api.taxjar.com', 'http', logn(60, 0.5), { host: 'api.taxjar.com', url: 'https://api.taxjar.com/v2/taxes', method: 'POST', status: fail ? 503 : 200 }, { error: fail ? 'HTTP 503' : undefined });
@@ -660,9 +663,19 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
   // Counters count whole events: each minute's share carries its fraction over, so the totals are right at any traffic level.
   const carry = new Map<string, number>();
   const whole = (key: string, x: number): number => { const t = (carry.get(key) || 0) + x; const v = Math.floor(t); carry.set(key, t - v); return v; };
-  if (attackOnly) {
+  if (late) {
     for (let m = Math.max(start, now - 50 * 60000); m < now; m += 60000) {
       for (let i = 0; i < Math.round(rpm * 0.6); i++) shopRequest(Math.min(now - 1, m + rnd() * 60000), 'POST /auth/login', chance(0.8) ? 'bot-7731@hooli.xyz' : 'scraper@globex.com');
+    }
+    for (let m = Math.max(start, now - 25 * 60000); m < now; m += 60000) {
+      for (let i = 0; i < Math.round(rpm * 0.15); i++) billingCall(null, Math.min(now - 1, m + rnd() * 60000), hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false, logn(650, 0.3));
+      for (let s = 0; s < 60000 && m + s < now; s += 15000) {
+        batchFor('billing', '2.1.0', 'billing-5c2a:1').runtime.push({
+          ts: m + s, cpu: 74 + rnd() * 12, rss: (118 + rnd() * 6) * 1048576, heapUsed: 52 * 1048576, heapTotal: 80 * 1048576, external: 8e6,
+          elDelayP50: 38 + rnd() * 10, elDelayP99: 110 + rnd() * 60, elDelayMax: 260 + rnd() * 120, elu: 70 + rnd() * 10, gcCount: 6, gcMs: 18, handles: 24, inflight: 3,
+          cpuUser: 0.8 * 15000 * 0.78, cpuSystem: 0.8 * 15000 * 0.22, intervalMs: 15000, cores: 8, cpuLimit: 1, heapLimit: 2096 * 1048576, memLimit: 512 * 1048576,
+        } as never);
+      }
     }
     flush();
     return { requests: 0, release };

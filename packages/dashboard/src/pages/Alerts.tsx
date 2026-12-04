@@ -11,7 +11,7 @@ import { confirm, toast } from '../components/feedback';
 type Channel = { type: string; url?: string; to?: string };
 type Rule = { id?: number; name: string; type: string; params: any; channels: Channel[]; enabled: boolean; create_issue: boolean; state?: string; last_value?: number; last_eval?: number; last_change?: number; builtin?: number };
 
-const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'text' | 'select' | 'levels' | 'signals'; options?: string[]; hint?: string }[]> = {
+const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'text' | 'select' | 'levels' | 'signals' | 'grouped'; options?: string[]; hint?: string }[]> = {
   error_rate: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (%) / anomaly floor', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
   p95_latency: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (ms)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
   avg_latency: [{ key: 'threshold', label: 'Threshold (ms)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
@@ -23,7 +23,7 @@ const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'te
   log_pattern: [{ key: 'pattern', label: 'Message contains', type: 'text' }, { key: 'levels', label: 'Levels', type: 'levels' }, { key: 'logger', label: 'Logger / context', type: 'text' }, { key: 'threshold', label: 'Fire above N lines', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   new_error_group: [],
   secret_leak: [],
-  anomaly: [{ key: 'signals', label: 'Signals', type: 'signals', hint: 'None ticked: every kind of anomaly' }],
+  anomaly: [{ key: 'signals', label: 'Signals', type: 'signals', hint: 'None ticked: every kind of anomaly' }, { key: 'grouped', label: 'Anomalies that happen together', type: 'grouped' }],
   rate_limited: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (% of requests) / anomaly floor', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
   rate_limited_users: [{ key: 'threshold', label: 'Fire above N users limited', type: 'number', hint: 'Many users limited at once: the limit may be too tight for normal use.' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   event_loop_delay: [{ key: 'threshold', label: 'p99 delay (ms)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
@@ -31,7 +31,7 @@ const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'te
   cpu: [{ key: 'threshold', label: 'CPU (%)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   custom_metric: [{ key: 'metric', label: 'Metric name', type: 'text' }, { key: 'agg', label: 'Aggregation', type: 'select', options: ['sum', 'avg', 'max', 'min'] }, { key: 'op', label: 'Fire when', type: 'select', options: ['>', '<'] }, { key: 'threshold', label: 'Threshold', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
 };
-const ANOMALY_SIGNALS: [string, string][] = [['latency', 'Slower'], ['errors', 'More failures'], ['traffic', 'Traffic'], ['rate_limited', '429s'], ['query_latency', 'Query regressions'], ['pool_wait', 'Connection waits']];
+const ANOMALY_SIGNALS: [string, string][] = [['latency', 'Slower'], ['errors', 'More failures'], ['traffic', 'Traffic'], ['rate_limited', '429s'], ['query_latency', 'Query regressions'], ['pool_wait', 'Connection waits'], ['cpu', 'CPU'], ['event_loop', 'Event loop'], ['memory', 'Memory']];
 const SCOPED = new Set(['rate_limited', 'rate_limited_users', 'anomaly', 'error_rate', 'p95_latency', 'avg_latency', 'throughput', 'job_failure_rate', 'job_queue_wait', 'silence', 'job_silence']);
 
 export default function Alerts() {
@@ -241,6 +241,8 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
             <Field key={p.key} label={p.label} hint={p.hint}>
               {p.type === 'select' ? (
                 <Select className="select" value={r.params[p.key] ?? p.options![0]} onChange={(e) => setP(p.key, e.target.value)}>{p.options!.map((o) => <option key={o}>{o}</option>)}</Select>
+              ) : p.type === 'grouped' ? (
+                <label className="flex items-center gap-2 min-h-[34px] text-[12.5px]"><input type="checkbox" checked={r.params.grouped !== false} onChange={(e) => setP('grouped', e.target.checked ? undefined : false)} />One notification per group, and one when all of it is over</label>
               ) : p.type === 'signals' ? (
                 <div className="flex flex-wrap gap-x-3 gap-y-1 min-h-[34px] items-center">{ANOMALY_SIGNALS.map(([id, label]) => (
                   <label key={id} className="flex items-center gap-1.5 text-[12.5px]"><input type="checkbox" checked={(r.params.signals || []).includes(id)} onChange={(e) => setP('signals', e.target.checked ? [...(r.params.signals || []), id] : (r.params.signals || []).filter((x: string) => x !== id))} />{label}</label>

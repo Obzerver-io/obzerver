@@ -51,7 +51,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **GraphQL** | A second tab under Requests. Each GraphQL request is named after its **operation** (`QUERY GetOrders`, `MUTATION PlaceOrder`; anonymous ones by their root fields) instead of `POST /graphql`, with a span for the operation and one per resolver, nested by field, so a field resolver that runs once per item shows up as `Order.items ×19`. A resolver that throws **fails the request even though HTTP says 200**; client errors (bad input, unauthenticated, not found) are recorded as handled. Works with Apollo Server, Mercurius, graphql-yoga and graphql-http, with no setup. |
 | **gRPC** | A third tab under Requests. Every method an app serves with `@grpc/grpc-js` is a request named `GRPC package.Service/Method`, in all four call styles (unary, server, client and bidirectional streaming), with the **gRPC status code** by name and messages counted each way. Codes like `NOT_FOUND`, `INVALID_ARGUMENT` and `ALREADY_EXISTS` are rejections; `UNAVAILABLE`, `INTERNAL`, `DEADLINE_EXCEEDED` and the like are failures (the HTTP equivalents gRPC's gateway uses). Outbound gRPC calls are traced like outbound HTTP, with the trace carried in the call's metadata, so a call between two apps is one trace. The client's own interceptors keep working. OpenTelemetry gRPC spans land in the same tab. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, database calls (Prisma, `pg`, postgres.js, `mysql2`, SQLite, Turso, Neon, PlanetScale, MongoDB, `ioredis`), and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
-| **Anomalies** | Found **without rules**. Each minute, the last 15 minutes of every route, job, SQL statement and connection pool are compared with what is normal for them **at this hour on this weekday** (median ± 3 MADs over past weeks, past days on a new install). Latency is judged against hours of **similar traffic**, so a slow peak hour is normal. Signals: slower, more failures, traffic up or down, **429s**, **query regressions** and **connection-pool waits**. An anomaly opens after 3 minutes and closes after 5 normal ones. On its own page, above the route or query it concerns, on the Overview, and in **plain words with what to do** in Simple mode; an *Anomalies* alert rule (in-app by default) notifies Slack, email or a webhook. |
+| **Anomalies** | Found **without rules**. Each minute, the last 15 minutes of every route, job, SQL statement and connection pool are compared with what is normal for them **at this hour on this weekday** (median ± 3 MADs over past weeks, past days on a new install). Latency is judged against hours of **similar traffic**, so a slow peak hour is normal. Signals: slower, more failures, traffic up or down, **429s**, **query regressions**, **connection-pool waits**, and each app's CPU, event loop and memory. An anomaly opens after 3 minutes and closes after 5 normal ones. Anomalies that **start together** and are tied (the same app, a route running the query that regressed or waiting on the saturated pool, an app calling another) are **grouped**, with what started first and a timeline; app **CPU, event loop delay and memory** are watched too, and an alert goes out once per group. On its own page, above the route or query it concerns, on the Overview, and in **plain words with what to do** in Simple mode; an *Anomalies* alert rule (in-app by default) notifies Slack, email or a webhook. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working) on a chart with the error rate and its change since the last period, filters by status code (400 … 429, 5xx) and search; grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. |
 | **Logs** | `console`, pino, Winston and `obzerver.log()`, with no setup, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
 | **Jobs** | **Automatic** for BullMQ workers, `node-cron` and `cron` (no code changes): every run is a job with its own trace, failures, queue wait and attempt number. Anything else: wrap it once with `obzerver.job()`. |
@@ -225,7 +225,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.21.0`), the minor line (`0.20`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.21.1`), the minor line (`0.20`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -243,7 +243,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.21.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.21.1`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -608,7 +608,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.21.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.21.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

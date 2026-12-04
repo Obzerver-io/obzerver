@@ -82,9 +82,9 @@ async function seed(): Promise<void> {
   // Long-term memory for the demo: roll up what was generated, then replay it over the 8 weeks before.
   rebuild(srv.db, Date.now() - hours * 3600e3);
   const n = seedHistory(srv.db, { days: 56 });
-  // Then the login attack (unusual against that history), and anomaly detection over the demo's last hours.
+  // Then the late scenarios (unusual against that history), and anomaly detection over the demo's last hours.
   const now = Date.now();
-  await generate(srv.ingest, { hours, rpm, now, release: r.release, attackOnly: true });
+  await generate(srv.ingest, { hours, rpm, now, release: r.release, late: true });
   rebuild(srv.db, now - 2 * 3600e3);
   const { replay } = await import('./anomalies.js');
   const opened = replay(srv.db, now - 4 * 3600e3, now);

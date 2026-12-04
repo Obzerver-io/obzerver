@@ -60,6 +60,8 @@ export interface RuleParams {
   speed?: BurnSpeed;
   /** anomaly rules: only these signals (all when empty). */
   signals?: string[];
+  /** anomaly rules: one notification per group of anomalies that happen together (default true). */
+  grouped?: boolean;
   /** Rules created from Simple mode's "Tell me when…" switches. */
   preset?: string;
 }
@@ -376,18 +378,35 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
     log?.(`secret leak: ${what}`);
   }
 
-  /** An anomaly opened or closed: every matching "anomaly" rule fires on open and resolves when none is left open. */
+  /**
+   * An anomaly opened or closed: every matching "anomaly" rule fires on open and resolves when none is left open.
+   * Grouped (the default), a rule notifies once per group of anomalies that happen together: not again when
+   * another member opens while one it matches is open, and "back to normal" only when the whole group is over.
+   */
   async function onAnomaly(t: AnomalyTransition): Promise<void> {
     const a = anomalyView(t.anomaly);
     const now = Date.now();
     for (const rule of loadRules().filter((r) => r.type === 'anomaly')) {
       const p = rule.params;
-      if ((p.service && p.service !== a.service) || (p.signals?.length && !p.signals.includes(a.signal)) || inMute(rule)) continue;
+      const matches = (o: { service: string; signal: string }) => (!p.service || o.service === p.service) && (!p.signals?.length || p.signals.includes(o.signal));
+      if (!matches(a) || inMute(rule)) continue;
+      // Its group as it is now: groups merge when later members open, so the one in the transition may be stale.
+      const gid = db.get<{ g: number }>('SELECT COALESCE(group_id, id) g FROM anomalies WHERE id = ?', a.id)?.g ?? a.id;
+      const others = p.grouped === false ? [] : db.all<{ id: number; service: string; signal: string; opened: number | null; ended: number | null; started: number }>(
+        "SELECT id, service, signal, opened, ended, started FROM anomalies WHERE COALESCE(group_id, id) = ? AND id != ? AND state != 'pending'", gid, a.id).filter(matches);
+      // Its group was already announced (or is announced by a member that opened before it, or with it but older).
+      if (t.kind === 'opened' && others.some((o) => o.opened != null && o.ended == null && (o.opened < a.opened || (o.opened === a.opened && o.id < a.id)))) continue;
+      // Part of the group is still unusual, or closes after it (or with it, and is newer): that one says it's over.
+      if (t.kind === 'closed' && others.some((o) => o.ended == null || o.ended > (a.ended ?? 0) || (o.ended === a.ended && o.id > a.id))) continue;
       const link = publicUrl ? withProject(`${publicUrl}/anomalies?id=${a.id}`) : null;
       const state = t.kind === 'opened' ? 'firing' : 'resolved';
+      const size = others.length + 1;
+      const since = Math.min(a.opened, ...others.map((o) => o.opened ?? o.started));
       const msg = t.kind === 'opened'
         ? `${a.title} (${a.service}): ${a.summary}. Compared with ${a.basisText}.`
-        : `Back to normal: ${a.title.charAt(0).toLowerCase()}${a.title.slice(1)} (${a.service}), after ${Math.max(1, Math.round(((a.ended ?? now) - a.opened) / 60000))} min.`;
+        : size > 1
+          ? `Back to normal: all ${size} anomalies that happened together in ${[...new Set([a.service, ...others.map((o) => o.service)])].join(', ')}, after ${Math.max(1, Math.round(((a.ended ?? now) - since) / 60000))} min.`
+          : `Back to normal: ${a.title.charAt(0).toLowerCase()}${a.title.slice(1)} (${a.service}), after ${Math.max(1, Math.round(((a.ended ?? now) - a.opened) / 60000))} min.`;
       const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, state, a.value, msg, '[]');
       const stillOpen = db.all<{ service: string; signal: string }>("SELECT service, signal FROM anomalies WHERE state = 'open'")
         .some((o) => (!p.service || o.service === p.service) && (!p.signals?.length || p.signals.includes(o.signal)));
