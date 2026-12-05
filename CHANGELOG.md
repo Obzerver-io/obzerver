@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.21.3
+
+SQL Server from Node.
+
+### Added
+- **SQL Server, instrumented automatically:** every statement sent through `tedious`, the driver under `mssql` (its default), TypeORM, Sequelize, Knex and MikroORM, is a query span, with nothing to configure:
+  - queries with parameters and without, stored procedures (`EXEC GetOrdersForCustomer`), prepared statements (each run, as its SQL, not `sp_execute`) and transactions (`BEGIN`, `COMMIT`, `ROLLBACK`);
+  - T-SQL values are taken out before anything leaves the process: `N'…'` strings, `0x…` binary values and `@parameters` become `?` (`@@ROWCOUNT` stays), the same shape the server gives SQL Server statements arriving over OpenTelemetry, so a Node app's and a .NET app's statements group alike;
+  - names like `SELECT Orders`, `MERGE Stock`, `EXEC usp_GetOrders` (schema and brackets left out), the database, host, row count and the ORM that sent it;
+  - `mssql`'s own check of a pooled connection (`SELECT 1`) isn't recorded.
+- **Connection-pool waits for `mssql`:** a call that waits for a free connection in `mssql`'s `ConnectionPool` gets a `connection wait (mssql)` span, with why (all connections busy, or one being opened), how many calls were ahead and the pool's size. They show in the Connection pools card and are watched by anomaly detection like the others. A free connection is never counted, even while `mssql` checks it.
+- `instrument.mssql` turns both off.
+
 ## v0.21.2
 
 Anomaly detection, part 3 of 3: the evidence for why. Detection (0.21.0, 0.21.1) says what is unusual; investigation says what the data points to, and keeps the two apart.

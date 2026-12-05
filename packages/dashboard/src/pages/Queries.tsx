@@ -19,7 +19,7 @@ export default function Queries() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Database size={18} className="text-brand" />} title="Queries & dependencies"
-        sub="Prisma calls, and statements from pg, postgres.js, mysql2, SQLite, Turso, Neon, PlanetScale, ioredis and MongoDB (and others over OpenTelemetry) with values taken out, plus outbound HTTP and gRPC calls."
+        sub="Prisma calls, and statements from pg, postgres.js, mysql2, SQL Server (mssql, tedious), SQLite, Turso, Neon, PlanetScale, ioredis and MongoDB (and others over OpenTelemetry) with values taken out, plus outbound HTTP and gRPC calls."
         right={<Seg value={tab} onChange={setTab} options={[{ id: 'db', label: <span className="inline-flex items-center gap-1.5"><Database size={12} />Database</span> }, { id: 'http', label: <span className="inline-flex items-center gap-1.5"><Globe size={12} />Outbound HTTP</span> }]} />} />
       {tab === 'db' && !!pools.data?.length && <PoolsCard rows={pools.data} />}
       {tab === 'db' ? (
@@ -27,7 +27,7 @@ export default function Queries() {
           {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Spinner /> : (
             <DataTable rows={q.data} initialSort="total" rowKey={(r: any) => r.id}
               onRow={(r: any) => nav(link(`/queries/${r.id}`))}
-              empty={<Empty title="No queries recorded">Prisma, pg, postgres.js, mysql2, SQLite, Turso, Neon, PlanetScale, MongoDB and ioredis are instrumented automatically when installed.</Empty>}
+              empty={<Empty title="No queries recorded">Prisma, pg, postgres.js, mysql2, SQL Server, SQLite, Turso, Neon, PlanetScale, MongoDB and ioredis are instrumented automatically when installed.</Empty>}
               cols={[
                 { key: 'st', label: 'Statement', render: (r: any) => (
                   <div className="max-w-[640px]">

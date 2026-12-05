@@ -8,11 +8,14 @@ const isEmitter = (v: unknown): v is Emitterish => !!v && typeof (v as Emitteris
 
 /**
  * Strip literal values from a statement so nothing sensitive leaves the process. Double quotes hold a value only in
- * MySQL; elsewhere ("User"."email" in Postgres, SQLite, SQL Server) they quote names, which stay.
+ * MySQL; elsewhere ("User"."email" in Postgres, SQLite, SQL Server) they quote names, which stay. T-SQL: N'…' strings,
+ * 0x… binary values and @parameters (@p1, @id) become ?, the shape the server gives SQL Server statements from
+ * OpenTelemetry, so both group alike.
  */
 export function normalizeSql(sql: string, system?: string): string {
-  let s = String(sql).replace(/'(?:[^'\\]|\\.|'')*'/g, '?');
+  let s = String(sql).replace(/\bN'(?:[^']|'')*'/g, '?').replace(/'(?:[^'\\]|\\.|'')*'/g, '?');
   if (system === 'mysql') s = s.replace(/"(?:[^"\\]|\\.)*"(?=\s*(?:=|,|\)|$))/g, '?');
+  if (system === 'mssql') s = s.replace(/(?<![\w\]@])@[A-Za-z_]\w*/g, '?').replace(/\b0x[0-9a-f]+/gi, '?');
   return s
     .replace(/\$\d+/g, '?')
     .replace(/\b\d+(?:\.\d+)?\b/g, '?')
@@ -26,8 +29,13 @@ export function normalizeSql(sql: string, system?: string): string {
 export function summarizeSql(sql: string): string {
   const s = String(sql).trim();
   const verb = (/^\s*(\w+)/.exec(s)?.[1] ?? 'QUERY').toUpperCase();
+  // A stored procedure call: "EXEC GetOrders" (schema and brackets left out).
+  if (verb === 'EXEC' || verb === 'EXECUTE' || verb === 'CALL') {
+    const proc = /^\s*\w+\s+((?:[[`"]?[\w$-]+[\]`"]?\s*\.\s*)*[[`"]?[\w$-]+[\]`"]?)/.exec(s)?.[1]?.split('.').pop()?.replace(/[`"[\]\s]/g, '');
+    return proc ? `${verb === 'CALL' ? 'CALL' : 'EXEC'} ${proc}` : verb;
+  }
   // The table's own name: quoted or not, without its schema (`main`.`User`, "public"."orders", [dbo].[Orders]).
-  const ref = /\b(?:from|into|update|join|table)\s+((?:[`"[]?[\w$-]+[`"\]]?\s*\.\s*)*[`"[]?[\w$-]+[`"\]]?)/i.exec(s)?.[1];
+  const ref = /\b(?:from|into|update|join|table|merge(?:\s+into)?)\s+((?:[`"[]?[\w$-]+[`"\]]?\s*\.\s*)*[`"[]?[\w$-]+[`"\]]?)/i.exec(s)?.[1];
   const table = ref?.split('.').pop()?.replace(/[`"[\]\s]/g, '');
   return table ? `${verb} ${table}` : verb;
 }

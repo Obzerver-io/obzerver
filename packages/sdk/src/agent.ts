@@ -18,6 +18,7 @@ import { patchPino, patchWinston } from './instrument/loggers';
 import { patchGrpc } from './instrument/grpc';
 import { patchMongo } from './instrument/mongo';
 import { patchPgPool, patchMysql2Pool } from './instrument/pools';
+import { patchTedious, patchMssqlPool } from './instrument/mssql';
 import { patchConsole } from './instrument/console';
 import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
 import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from './instrument/graphql';
@@ -64,18 +65,18 @@ export function shapeOf(v: unknown, depth = 0, indent = ''): string {
 }
 
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
-const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database'] as const;
+const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database', 'tedious', 'mssql'] as const;
 /** Packages that ship separate ESM builds: ESM imports are routed to the patched CommonJS copy. */
 // Packages whose ESM imports are routed through the resolve hook so they get patched
 // (dual packages would otherwise load an unpatched ESM copy, and CJS-only ones can
 // bypass Module._load when imported from ESM).
-const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database']);
+const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database', 'tedious', 'mssql']);
 type ModuleName = typeof MODULE_NAMES[number];
 /** Packages whose patch needs the path of the file that was loaded (to reach files next to it, or to tell builds apart). */
 const NEEDS_FILE = new Set<string>(['graphql', 'pino', 'postgres', '@libsql/client']);
 /** The `instrument` option that turns each package on or off, where it isn't the package's own name. */
 const OPTION_OF: Partial<Record<ModuleName, string>> = {
-  'node-cron': 'nodeCron', '@grpc/grpc-js': 'grpc', 'better-sqlite3': 'betterSqlite3', '@libsql/client': 'libsql', '@neondatabase/serverless': 'neon', '@planetscale/database': 'planetscale',
+  'node-cron': 'nodeCron', '@grpc/grpc-js': 'grpc', 'better-sqlite3': 'betterSqlite3', '@libsql/client': 'libsql', '@neondatabase/serverless': 'neon', '@planetscale/database': 'planetscale', tedious: 'mssql',
 };
 
 interface PackageJson { name?: string; version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
@@ -144,7 +145,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, pools: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, ...(options.instrument || {}) },
   };
 }
 
@@ -280,6 +281,7 @@ export class Agent implements AgentHooks {
       // Connection-pool waits, before the query patches (each patch leaves the module object as it was).
       if (ins.pools && ((name === 'pg' && ins.pg) || (name === '@neondatabase/serverless' && ins.neon)) && patchPgPool(exportsObj)) this.frameworks.add('pg pool');
       if (ins.pools && name === 'mysql2' && ins.mysql2 && patchMysql2Pool(exportsObj)) this.frameworks.add('mysql2 pool');
+      if (ins.pools && name === 'mssql' && ins.mssql && patchMssqlPool(exportsObj)) this.frameworks.add('mssql pool');
       if (name === 'express' && ins.express) instrumentExpress(this, exportsObj);
       else if (name === 'pg' && ins.pg && patchPg(exportsObj)) this.frameworks.add('pg');
       else if (name === 'mysql2' && ins.mysql2 && patchMysql2(exportsObj)) this.frameworks.add('mysql2');
@@ -298,6 +300,7 @@ export class Agent implements AgentHooks {
       else if (name === '@libsql/client' && ins.libsql && patchLibsql(file)) this.frameworks.add('libsql');
       else if (name === '@neondatabase/serverless' && ins.neon && patchPg(exportsObj)) this.frameworks.add('neon');
       else if (name === '@planetscale/database' && ins.planetscale && patchPlanetscale(exportsObj)) this.frameworks.add('planetscale');
+      else if (name === 'tedious' && ins.mssql && patchTedious(exportsObj)) this.frameworks.add('tedious');
       this.patched.add(exportsObj);
     } catch (e) { this.debug(`failed to instrument ${name}`, e); }
     return exportsObj;
