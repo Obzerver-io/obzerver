@@ -135,6 +135,8 @@ async function main() {
   const errors: string[] = [];
   page.on('pageerror', (e: Error) => errors.push(e.message));
   fs.mkdirSync(out, { recursive: true });
+  /** The bits of a DOM element used in page.evaluate (the scripts are type-checked without the DOM library). */
+  type DomEl = { scrollIntoView(o: object): void; parentElement: DomEl | null; scrollTop: number; scrollBy(x: number, y: number): void };
   const shot = async (name: string, url: string, prepare?: () => Promise<void>) => {
     await page.goto(BASE + url, { waitUntil: 'networkidle' });
     await wait(1200);
@@ -156,6 +158,22 @@ async function main() {
   await shot('requests', '/requests?range=24h');
   await shot('errors', '/errors?range=24h');
   await shot('anomalies', '/anomalies?range=24h');
+  // 0.21.2: a group's evidence (the pool saturation), and an error's "what stands out" and release fix.
+  await shot('anomaly-evidence', '/anomalies?range=24h', async () => {
+    const card = page.locator('section.card', { hasText: 'Calls are waiting for a free database connection' }).filter({ hasText: 'things unusual together' }).first();
+    await card.getByRole('button', { name: /Investigate/ }).click();
+    await wait(1500);
+    await card.evaluate((el: DomEl) => el.scrollIntoView({ block: 'start' }));
+  });
+  await shot('error-stands-out', '/errors/a1c0ffee00000001?range=24h', async () => {
+    // The page scrolls inside its main area: centring "What stands out" keeps the chart above and the fixes below.
+    await page.getByText('What stands out').first().evaluate((el: DomEl) => {
+      el.scrollIntoView({ block: 'center' });
+      let p = el.parentElement;
+      while (p && p.scrollTop === 0) p = p.parentElement;
+      p?.scrollBy(0, -70);
+    });
+  });
   await shot('rate-limited', `/operations/http/shop-api/${encodeURIComponent('POST /auth/login')}?range=1h`);
   // GraphQL: the operations tab, and one OrderHistory execution (the 1.5.0 N+1 behind Order.items).
   await shot('requests-graphql', '/requests?range=24h&tab=graphql');

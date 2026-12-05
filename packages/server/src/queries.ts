@@ -1386,18 +1386,19 @@ export function queries(db: Db, w: Window) {
  */
 export function pools(db: Db, w: Window) {
   const s = scope(w, 's', 'spans');
-  const rows = db.all<{ service: string; name: string; system: string | null; duration: number; error: number; waiting: number | null; size: number | null; trace_row: number; operation: string | null }>(
-    `SELECT s.service, s.name, s.system, s.duration, s.error, s.pool_waiting waiting, s.pool_size size, s.trace_row, s.operation FROM spans s WHERE s.kind = 'pool' AND ${s.sql}`, ...s.args);
+  const rows = db.all<{ service: string; name: string; system: string | null; duration: number; error: number; waiting: number | null; size: number | null; trace_row: number; operation: string | null; okind: string | null }>(
+    `SELECT s.service, s.name, s.system, s.duration, s.error, s.pool_waiting waiting, s.pool_size size, s.trace_row, s.operation,
+       (SELECT t.kind FROM traces t WHERE t.id = s.trace_row) okind FROM spans s WHERE s.kind = 'pool' AND ${s.sql}`, ...s.args);
   if (!rows.length) return [];
   const t = scope(w);
   const execs = new Map(db.all<{ service: string; n: number }>(`SELECT service, COUNT(*) n FROM traces WHERE kind IN ('http', 'job') AND ${t.sql} GROUP BY service`, ...t.args).map((r) => [r.service, r.n]));
   return [...group(rows, (r) => `${r.service}\u0000${r.name}`).values()].map((g) => {
     const d = g.map((r) => r.duration).sort(asc);
     const traces = new Set(g.map((r) => r.trace_row));
-    const byOp = new Map<string, { waits: number; total: number }>();
+    const byOp = new Map<string, { waits: number; total: number; kind: string }>();
     for (const r of g) {
       if (!r.operation) continue;
-      const o = byOp.get(r.operation) ?? { waits: 0, total: 0 };
+      const o = byOp.get(r.operation) ?? { waits: 0, total: 0, kind: r.okind === 'job' ? 'job' : 'http' };
       o.waits++; o.total += r.duration;
       byOp.set(r.operation, o);
     }
@@ -1409,7 +1410,7 @@ export function pools(db: Db, w: Window) {
       p95: round(percentile(d, 95)), max: round(d[d.length - 1]), total: round0(sum(d), 0),
       maxQueued: queued.length ? maxOf(queued) : null, size: sizes.length ? maxOf(sizes) : null,
       executions: traces.size, share: n ? round((traces.size / n) * 100, 1) : null,
-      operations: [...byOp].map(([name, o]) => ({ name, waits: o.waits, total: round0(o.total, 0) })).sort((a, b) => b.total - a.total).slice(0, 5),
+      operations: [...byOp].map(([name, o]) => ({ name, kind: o.kind, waits: o.waits, total: round0(o.total, 0) })).sort((a, b) => b.total - a.total).slice(0, 5),
     };
   }).sort((a, b) => b.total - a.total);
 }

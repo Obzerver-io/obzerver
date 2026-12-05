@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData } from '@obzerver/node/protocol';
 import type { Ingest } from './ingest.js';
 import { VERSION } from './version.js';
+import { weekdayFactor } from './history.js';
 import type { Db } from './db.js';
 import { saveSlo } from './slos.js';
 import { savePage, createIncident, updateIncident } from './status.js';
@@ -180,10 +181,14 @@ function baseTrace(t: TraceBuilder, fields: Partial<WireTrace> & Pick<WireTrace,
 }
 
 /** Diurnal traffic curve: busier during the day, quiet at night. */
+/** How long the 1.5.1 canary has been serving, at the end of the demo data. */
+const CANARY = 90 * 60000;
+
+/** Requests per minute, relative: a daily curve, lower on weekends (as in the seeded history). */
 const traffic = (ts: number): number => {
   const d = new Date(ts);
   const h = d.getUTCHours() + d.getUTCMinutes() / 60;
-  return 0.35 + 0.65 * Math.max(0, Math.sin(((h - 5) / 24) * 2 * Math.PI)) ** 1.2;
+  return (0.35 + 0.65 * Math.max(0, Math.sin(((h - 5) / 24) * 2 * Math.PI)) ** 1.2) * weekdayFactor(ts);
 };
 
 type Batch = Required<Pick<IngestPayload, 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics'>> & IngestPayload;
@@ -428,10 +433,13 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     }
   };
 
-  /** `forced`: this route instead of a random one; `attacker`: a caller hammering it (and being rate-limited). */
-  function shopRequest(ts: number, forced?: string, attacker?: string): void {
-    const version = ts >= release ? '1.5.0' : '1.4.0';
-    const batch = batchFor('shop-api', version, pick(shopInstances));
+  /**
+   * `forced`: this route instead of a random one; `attacker`: a caller hammering it (and being rate-limited);
+   * `canary`: served by the 1.5.1 canary (coupons fixed, the N+1 still there).
+   */
+  function shopRequest(ts: number, forced?: string, attacker?: string, canary = false): void {
+    const version = canary ? '1.5.1' : ts >= release ? '1.5.0' : '1.4.0';
+    const batch = batchFor('shop-api', version, canary ? 'shop-api-canary:1' : pick(shopInstances));
     const picked = chance(0.85) ? pick(USERS) : null;
     const userId = attacker ?? picked;
     let r = rnd();
@@ -464,7 +472,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         const s = svc('OrdersService.list');
         q(s, 'orders', 4);
         // v1.5.0 introduced an N+1: items loaded per order
-        const n = version === '1.5.0' ? 18 + Math.floor(rnd() * 25) : 1;
+        const n = version !== '1.4.0' ? 18 + Math.floor(rnd() * 25) : 1;
         if (n > 1) t.add(s, 'SELECT order_items', 'db', logn(1.1, 0.3) * n, { system: 'postgres', statement: SQL.orderItems, collapsed: n }, { count: n });
         else q(s, 'orderItems', 3);
         t.close(s);
@@ -480,7 +488,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         if ((attacker && chance(0.92)) || chance(0.006)) { const s = svc('AuthService.login'); t.add(s, 'redis INCR', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'INCR' }); status = 429; t.close(s); break; }
         const s = svc('AuthService.login'); q(s, 'user', 1.4); t.add(s, 'bcrypt.compare', 'function', logn(55, 0.15)); if (chance(0.08)) status = 401;
         // v1.5.0 left a debug line that logs failed logins with the password (the server catches and redacts it).
-        if (status === 401 && version === '1.5.0') log(batch, ts + t.cursor, 'warn', `Login failed for ${userId || 'maya@acme.io'} password: ${['hunter2', 'Winter2026!', 'qwerty123'][Math.floor(rnd() * 3)]}`, traceId, s.id, 'AuthService');
+        if (status === 401 && version !== '1.4.0') log(batch, ts + t.cursor, 'warn', `Login failed for ${userId || 'maya@acme.io'} password: ${['hunter2', 'Winter2026!', 'qwerty123'][Math.floor(rnd() * 3)]}`, traceId, s.id, 'AuthService');
         t.close(s); break;
       }
       case 'POST /checkout': {
@@ -557,9 +565,9 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     [0.08, 'mutation', 'ApplyCoupon', 'mutation ApplyCoupon($code: String!) { applyCoupon(code: $code) { total discount } }'],
     [0.06, 'query', null, '{ categories { slug name } }'],
   ];
-  function graphqlRequest(ts: number): void {
-    const version = ts >= release ? '1.5.0' : '1.4.0';
-    const batch = batchFor('shop-api', version, pick(shopInstances));
+  function graphqlRequest(ts: number, canary = false): void {
+    const version = canary ? '1.5.1' : ts >= release ? '1.5.0' : '1.4.0';
+    const batch = batchFor('shop-api', version, canary ? 'shop-api-canary:1' : pick(shopInstances));
     const userId = chance(0.8) ? pick(USERS) : null;
     let r = rnd();
     const [, type, operation, document] = GQL.find(([p]) => (r -= p) < 0) ?? GQL[0];
@@ -585,7 +593,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
         const me = resolver(op, 'Query.me'); q(me, 'user', 1.2); t.close(me, 0.05);
         const orders = resolver(op, 'User.orders'); q(orders, 'orders', 4); t.close(orders, 0.05);
         // 1.5.0: Order.items has no DataLoader, so it runs once per order.
-        const n = version === '1.5.0' ? 12 + Math.floor(rnd() * 9) : 1;
+        const n = version !== '1.4.0' ? 12 + Math.floor(rnd() * 9) : 1;
         if (n > 1) {
           const items = t.add(orders, 'Order.items', 'resolver', logn(1.4, 0.3) * n, { collapsed: n }, { count: n, advance: false });
           t.add(items, 'SELECT order_items', 'db', items.duration * 0.85, { system: 'postgres', statement: SQL.orderItems, collapsed: n }, { count: n, at: items.start + 0.05 });
@@ -667,6 +675,16 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     for (let m = Math.max(start, now - 50 * 60000); m < now; m += 60000) {
       for (let i = 0; i < Math.round(rpm * 0.6); i++) shopRequest(Math.min(now - 1, m + rnd() * 60000), 'POST /auth/login', chance(0.8) ? 'bot-7731@hooli.xyz' : 'scraper@globex.com');
     }
+    // The 1.5.1 canary's runtime (its requests come from the main loop).
+    for (let m = Math.max(start, now - CANARY); m < now; m += 60000) {
+      for (let s = 0; s < 60000 && m + s < now; s += 15000) {
+        batchFor('shop-api', '1.5.1', 'shop-api-canary:1').runtime.push({
+          ts: m + s, cpu: 18 + rnd() * 10, rss: (182 + rnd() * 8) * 1048576, heapUsed: 96 * 1048576, heapTotal: 140 * 1048576, external: 12e6,
+          elDelayP50: 10 + rnd() * 2, elDelayP99: 13 + rnd() * 6, elDelayMax: 30 + rnd() * 20, elu: 22 + rnd() * 8, gcCount: 4, gcMs: 9, handles: 41, inflight: 2,
+          cpuUser: 0.25 * 15000 * 0.8, cpuSystem: 0.25 * 15000 * 0.2, intervalMs: 15000, cores: 8, cpuLimit: 2, heapLimit: 2096 * 1048576, memLimit: 1024 * 1048576,
+        } as never);
+      }
+    }
     for (let m = Math.max(start, now - 25 * 60000); m < now; m += 60000) {
       for (let i = 0; i < Math.round(rpm * 0.15); i++) billingCall(null, Math.min(now - 1, m + rnd() * 60000), hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false, logn(650, 0.3));
       for (let s = 0; s < 60000 && m + s < now; s += 15000) {
@@ -681,10 +699,14 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     return { requests: 0, release };
   }
   for (let m = start; m < now; m += 60000) {
-    const n = Math.max(0, Math.round(rpm * traffic(m) * (0.8 + rnd() * 0.4)));
-    for (let i = 0; i < n; i++) shopRequest(m + rnd() * 60000);
+    const all = Math.max(0, Math.round(rpm * traffic(m) * (0.8 + rnd() * 0.4)));
+    // The last 90 minutes: shop-api 1.5.1 runs as a canary on one more instance and serves 40% of the shop's
+    // calls. It fixes coupons (the TypeError stops there) and keeps the N+1. Total traffic is unchanged.
+    const n = all;
+    const canary = () => m >= now - CANARY && chance(0.4);
+    for (let i = 0; i < n; i++) shopRequest(m + rnd() * 60000, undefined, undefined, canary());
     if (chance(0.12)) inventoryCall(null, m + rnd() * 60000, hex(16), 'WatchStock', null);
-    for (let i = 0; i < Math.round(n * 0.3); i++) graphqlRequest(m + rnd() * 60000);
+    for (let i = 0; i < Math.round(n * 0.3); i++) graphqlRequest(m + rnd() * 60000, canary());
     for (let i = 0; i < Math.round(n * 0.15); i++) billingCall(null, m + rnd() * 60000, hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false);
     for (let i = 0; i < Math.round(n * 0.08); i++) reportsCall(m + rnd() * 60000, chance(0.9) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.07); i++) accountsCall(m + rnd() * 60000, chance(0.8) ? pick(USERS) : null);

@@ -7,7 +7,7 @@ import { generate } from '../dist/seed.js';
 type Json = Record<string, any>;
 
 const clean = (n: number, now = Date.now()): IngestPayload => ({
-  sdk: { name: '@obzerver/node', version: '0.21.1' },
+  sdk: { name: '@obzerver/node', version: '0.21.2' },
   service: { id: 'site', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
   traces: Array.from({ length: n }, (_, i) => ({
     traceId: i.toString(16).padStart(32, '0'), spanId: i.toString(16).padStart(16, '0'), parentSpanId: null, kind: 'http', name: 'GET /', method: 'GET', route: '/', path: '/',
@@ -60,17 +60,19 @@ test('Simple mode: health, what broke, what changed, what to do', async (t) => {
     assert.ok(release && release.tone === 'bad', JSON.stringify(h.changed));
     assert.match(release.detail, /^Made things worse/);
     assert.equal(h.todo[0].title, 'Stop logging a password');
-    assert.ok(h.todo.some((x: Json) => x.title === 'Roll back shop-api to 1.4.0'));
+    // 1.5.1 (the canary) came after the bad release, so rolling back is no longer the advice; it fixed the TypeError.
+    assert.ok(!h.todo.some((x: Json) => x.title === 'Roll back shop-api to 1.4.0'));
+    assert.deepEqual(crash.badge, { text: 'Fixed in 1.5.1', tone: 'good' });
     assert.ok(h.todo.length <= 5 && h.todo.every((x: Json) => x.steps.length > 0));
     assert.ok(h.suggestions.length >= 4 && h.suggestions.length <= 6);
     // Releases: the bad one first for its app, with a before/after and what to do.
     const rels = (await (async () => { const r = await srv.app.inject({ url: `/api/simple/releases?range=${6 * 3600e3}` }); return r.json() as Json[]; })());
     const bad = rels.find((r) => r.service === 'shop-api' && r.version === '1.5.0')!;
-    assert.ok(bad.latest);
+    assert.ok(!bad.latest);
     assert.deepEqual([bad.verdict, bad.label, bad.tone], ['regression', 'Made things worse', 'bad']);
     assert.equal(bad.compare.find((c: Json) => c.label === 'Requests failing').tone, 'bad');
     assert.ok(bad.newErrors.some((e: Json) => e.class === 'TypeError'));
-    assert.match(bad.advice[0], /^Roll back to 1\.4\.0/);
+    assert.match(bad.advice[0], /^A later version replaced it/);
     const first = rels.find((r) => r.service === 'shop-api' && r.version === '1.4.0')!;
     assert.deepEqual([first.latest, first.verdict, first.newErrors.length, first.advice], [false, 'baseline', 0, null]);
     assert.equal(release.link, '/releases?release=shop-api%401.5.0');

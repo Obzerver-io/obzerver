@@ -7,6 +7,7 @@ import { num } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Spark, Empty, Seg, StateTag, OpName, Ago } from '../components/ui';
 import { STATUS, TimeChart, type SeriesDef } from '../components/charts';
 import { Input } from '../components/form';
+import { FIX_LOOK } from '../components/Investigate';
 
 const HANDLED_GRAY = '#5f5f72';
 const ERROR_SERIES: SeriesDef[] = [
@@ -74,6 +75,7 @@ export default function Errors() {
   const filters = { codes: codes.join(','), q: sp.get('q') || '' };
   const { data, error } = useApi<any[]>(`/api/errors${win.q({ handled, status, ...filters })}`, [win.tick]);
   const chart = useApi<ErrorsChartData>(`/api/errors/chart${win.q(filters)}`, [win.tick]);
+  const fixes = useApi<Record<string, { version: string; verdict: keyof typeof FIX_LOOK; reason: string }>>(`/api/errors/fixes${win.q()}`, [win.tick]);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Bug size={18} className="text-brand" />} title="Errors"
@@ -117,6 +119,11 @@ export default function Errors() {
                       <span className="font-medium" style={{ color: g.handled ? 'var(--color-ink)' : '#ff9b9b' }}>{g.class}</span>
                       {g.isNew && <StateTag kind="serious">new</StateTag>}
                       {g.status !== 'open' && <StateTag kind={g.status === 'resolved' ? 'good' : 'neutral'}>{g.status}</StateTag>}
+                      {fixes.data?.[g.fingerprint] && (fixes.data[g.fingerprint].verdict === 'fixed' || fixes.data[g.fingerprint].verdict === 'not_fixed' || fixes.data[g.fingerprint].verdict === 'better') && (
+                        <span title={fixes.data[g.fingerprint].reason}><StateTag kind={fixes.data[g.fingerprint].verdict === 'fixed' ? 'good' : fixes.data[g.fingerprint].verdict === 'not_fixed' ? 'serious' : 'neutral'}>
+                          {FIX_LOOK[fixes.data[g.fingerprint].verdict].text.toLowerCase()} in {fixes.data[g.fingerprint].version}
+                        </StateTag></span>
+                      )}
                     </div>
                     <div className="text-mute truncate text-[12px]">{g.message}</div>
                   </div>

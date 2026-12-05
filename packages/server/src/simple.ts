@@ -3,6 +3,8 @@
 import type { Db, Row } from './db.js';
 import * as Q from './queries.js';
 import { anomalyGroups } from './correlate.js';
+import type { AnomalyRow } from './anomalies.js';
+import { anomalyStandsOut, errorStandsOut, latestFix } from './investigate.js';
 import { secretGroups } from './secrets.js';
 import { RULE_TYPES, toRule, type Channel, type RuleParams, type RuleType } from './alerts.js';
 
@@ -12,6 +14,8 @@ export type Health = 'healthy' | 'attention' | 'broken' | 'idle' | 'no_data';
 export interface Vital { id: 'working' | 'speed' | 'traffic' | 'server'; label: string; value: string; note: string; tone: Tone; usual?: string | null }
 export interface Finding {
   id: string; kind: 'secret' | 'alert' | 'silent' | 'endpoint' | 'error' | 'jobs' | 'release' | 'new_errors' | 'traffic' | 'speed' | 'failures' | 'anomaly';
+  /** A short state next to the title: "Fixed in 1.5.1", "Still happening in 1.5.1". */
+  badge?: { text: string; tone: 'good' | 'bad' | 'neutral' };
   tone: Tone; title: string; detail: string; ts?: number | null; link?: string; ask?: string;
   count?: number; users?: number; isNew?: boolean; executionId?: number | null;
 }
@@ -154,10 +158,18 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
   const errs = ov.errorGroups.slice(0, 4);
   for (const g of errs) {
     const ex = db.get<{ id: number }>('SELECT id FROM traces WHERE fingerprint = ? AND ts >= ? ORDER BY ts DESC LIMIT 1', g.fingerprint, w.from - 86400e3)?.id ?? null;
+    // What it is tied to (a release, a server, a customer), over the last day, and whether a later release fixed it.
+    const fix = latestFix(db, g.fingerprint);
+    let tied = errorStandsOut(db, { from: w.to - 86400e3, to: w.to }, g.fingerprint)?.plain ?? null;
+    // Once a later release fixed it, "roll back or fix that release" is no longer the advice.
+    if (tied && fix?.verdict === 'fixed') tied = tied.replace(/^It only happens on version (\S+): roll back or fix that release\.$/, 'It only happened on version $1.');
+    const badge: Finding['badge'] = fix?.verdict === 'fixed' ? { text: `Fixed in ${fix.version}`, tone: 'good' }
+      : fix?.verdict === 'better' ? { text: `Rarer in ${fix.version}`, tone: 'neutral' }
+        : fix?.verdict === 'not_fixed' ? { text: `Still happening in ${fix.version}`, tone: 'bad' } : undefined;
     broke.push({
       id: `error:${g.fingerprint}`, kind: 'error', tone: g.count >= 10 || g.isNew ? 'bad' : 'warn', ts: g.lastSeen, count: g.count, users: g.users, isNew: g.isNew, executionId: ex,
       title: `${g.class}${g.operation ? ` in ${g.operation}` : ''}`,
-      detail: `${clip(g.message, 120)} · ${times(g.count)}${g.users ? `, ${plural(g.users, 'user')} affected` : ''}`,
+      detail: `${clip(g.message, 120)} · ${times(g.count)}${g.users ? `, ${plural(g.users, 'user')} affected` : ''}.${tied ? ` ${tied}` : ''}${fix?.verdict === 'fixed' ? ` ${fix.reason}` : ''}`, badge,
       link: `/errors/${g.fingerprint}`, ask: `Why does "${clip(g.class + ': ' + g.message, 90)}" happen${g.operation ? ` in ${g.operation}` : ''}, and how do I fix it?`,
     });
   }
@@ -210,7 +222,14 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
     const a = g.members.find((m) => m.id === g.first)!;
     const bad = g.members.some((m) => m.signal === 'errors' || m.signal === 'pool_wait' || (m.signal === 'traffic' && m.direction === 'down'));
     const many = g.members.length > 1;
-    changed.push({ id: `anomaly:${g.id}`, kind: 'anomaly', tone: bad ? 'bad' : 'warn', ts: g.opened, title: g.title, detail: `${g.plain} ${a.action}`,
+    // When the unusual calls are clearly tied to one release, server or customer, say so (and what to do).
+    let tied: string | null = null;
+    for (const m of g.members) {
+      const row = db.get<AnomalyRow>('SELECT * FROM anomalies WHERE id = ?', m.id);
+      tied = row ? anomalyStandsOut(db, row)?.plain ?? null : null;
+      if (tied) break;
+    }
+    changed.push({ id: `anomaly:${g.id}`, kind: 'anomaly', tone: bad ? 'bad' : 'warn', ts: g.opened, title: g.title, detail: `${g.plain} ${tied ?? a.action}`,
       link: many ? `/anomalies?id=${g.first}` : a.link, count: many ? g.members.length : undefined,
       ask: many ? `${g.members.length} things became unusual together in ${g.services.join(', ')}, starting with ${a.title.charAt(0).toLowerCase()}${a.title.slice(1)}. What is going on?`
         : a.signal === 'pool_wait' ? `Why are requests in ${a.service} waiting for a free database connection?`

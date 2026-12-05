@@ -16,7 +16,7 @@ import { Input } from '../../components/form';
 
 type Health = 'healthy' | 'attention' | 'broken' | 'idle' | 'no_data';
 interface Vital { id: string; label: string; value: string; note: string; tone: Tone; usual?: string | null }
-interface Finding { id: string; kind: string; tone: Tone; title: string; detail: string; ts?: number | null; link?: string; ask?: string; count?: number; users?: number; isNew?: boolean; executionId?: number | null }
+interface Finding { id: string; kind: string; tone: Tone; title: string; detail: string; ts?: number | null; link?: string; ask?: string; count?: number; users?: number; isNew?: boolean; executionId?: number | null; badge?: { text: string; tone: 'good' | 'bad' | 'neutral' } }
 interface Todo { id: string; urgency: 'now' | 'soon' | 'later'; title: string; why: string; steps: string[]; link?: string; linkLabel?: string; ask?: string; executionId?: number | null }
 interface SimpleHome {
   health: Health; headline: string; summary: string; vitals: Vital[]; timeline: Array<{ t: number; count: number; failed: number }>; bucketMs: number;
@@ -135,6 +135,7 @@ function FindingRow({ f, timeline }: { f: Finding; timeline?: boolean }) {
         <div className="flex items-center gap-2 flex-wrap">
           <span className="font-medium text-[13.5px]">{f.title}</span>
           {f.isNew && <span className="text-[10.5px] font-semibold px-1.5 py-px rounded-full" style={{ color: 'var(--tone)', background: 'var(--tone-bg)' }}>NEW</span>}
+          {f.badge && <span className="text-[11px] font-medium px-1.5 py-px rounded-full" style={{ color: f.badge.tone === 'good' ? '#5fd38a' : f.badge.tone === 'bad' ? '#ff8a8a' : '#7fb6ff', background: f.badge.tone === 'good' ? 'rgba(95,211,138,.12)' : f.badge.tone === 'bad' ? 'rgba(255,138,138,.12)' : 'rgba(127,182,255,.12)' }}>{f.badge.tone === 'good' ? '✓ ' : ''}{f.badge.text}</span>}
         </div>
         <div className="text-ink2 text-[12.5px] mt-0.5 leading-relaxed break-words">{f.detail}</div>
         {f.ts && <div className="text-mute text-[11.5px] mt-1">{timeline ? agoText(f.ts) : `last seen ${agoText(f.ts)}`}</div>}

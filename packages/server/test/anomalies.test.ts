@@ -23,13 +23,13 @@ function reqs(db: Db, { at, n, ms, name, status = () => 200, spread = 50 * 60000
     }
   });
 }
-function spans(db: Db, { at, n, kind, name, ms, statement = null, spread = 50 * 60000, waiting = null }:
-  { at: number; n: number; kind: string; name: string; ms: number; statement?: string | null; spread?: number; waiting?: number | null }) {
+function spans(db: Db, { at, n, kind, name, ms, statement = null, spread = 50 * 60000, waiting = null, operation = null }:
+  { at: number; n: number; kind: string; name: string; ms: number; statement?: string | null; spread?: number; waiting?: number | null; operation?: string | null }) {
   db.tx(() => {
     for (let i = 0; i < n; i++) {
       const ts = at + Math.floor((i / Math.max(1, n)) * spread);
-      db.run(`INSERT INTO spans(trace_row, trace_id, service, name, kind, ts, duration, self, count, error, system, statement, pool_waiting) VALUES(0, 't', 'shop', ?, ?, ?, ?, ?, 1, 0, 'postgres', ?, ?)`,
-        name, kind, ts, ms, ms, statement, waiting);
+      db.run(`INSERT INTO spans(trace_row, trace_id, service, name, kind, ts, duration, self, count, error, system, statement, pool_waiting, operation) VALUES(0, 't', 'shop', ?, ?, ?, ?, ?, 1, 0, 'postgres', ?, ?, ?)`,
+        name, kind, ts, ms, ms, statement, waiting, operation);
     }
   });
 }
@@ -63,8 +63,9 @@ function current(db: Db, now: number) {
   reqs(db, { at, n: 100, ms: 90, name: 'POST /login', status: (k) => (k % 3 === 0 ? 429 : 200), spread, user: (k) => `u${k % 4}` });
   reqs(db, { at, n: 5, ms: 90, name: 'GET /feed', spread });
   reqs(db, { at, n: 500, ms: (k) => 480 + (k % 10) * 4, name: 'GET /peak', spread });
-  spans(db, { at, n: 40, kind: 'db', name: 'SELECT orders', ms: 42, statement: SQL, spread });
-  spans(db, { at, n: 25, kind: 'pool', name: 'connection wait (postgres)', ms: 180, spread, waiting: 7 });
+  // POST /checkout runs the query that regressed and waits on the pool: the three are linked.
+  spans(db, { at, n: 40, kind: 'db', name: 'SELECT orders', ms: 42, statement: SQL, spread, operation: 'POST /checkout' });
+  spans(db, { at, n: 25, kind: 'pool', name: 'connection wait (postgres)', ms: 180, spread, waiting: 7, operation: 'POST /checkout' });
 }
 
 test('anomalies: every signal, judged against its own hour and load', () => {
@@ -98,9 +99,10 @@ test('anomalies: open after 3 runs in a row, close after 5 normal ones, alert on
   const now = floorHour(Date.now()) + 40 * 60000;
   history(db, floorHour(now));
   current(db, now);
-  db.run("UPDATE alert_rules SET params = ? WHERE type = 'anomaly'", JSON.stringify({ signals: ['latency', 'errors'] }));
+  const SIG = ['latency', 'query_latency', 'pool_wait'];
+  db.run("UPDATE alert_rules SET params = ? WHERE type = 'anomaly'", JSON.stringify({ signals: SIG }));
   // A second rule, one notification per anomaly instead of per group.
-  db.run("INSERT INTO alert_rules(name, type, params, channels, created) VALUES('Each', 'anomaly', ?, '[{\"type\":\"inapp\"}]', 0)", JSON.stringify({ signals: ['latency', 'errors'], grouped: false }));
+  db.run("INSERT INTO alert_rules(name, type, params, channels, created) VALUES('Each', 'anomaly', ?, '[{\"type\":\"inapp\"}]', 0)", JSON.stringify({ signals: SIG, grouped: false }));
   const alerts = createAlerts(db);
 
   for (let i = 0; i < OPEN_AFTER - 1; i++) assert.deepEqual(detect(db, now + i * 60000), [], 'still pending');
@@ -109,10 +111,10 @@ test('anomalies: open after 3 runs in a row, close after 5 normal ones, alert on
   assert.ok(opened.length >= 6, `opened ${opened.length}`);
   for (const t of opened) await alerts.onAnomaly(t);
   const events = (name: string) => db.all<Json>("SELECT e.state, e.message FROM alert_events e JOIN alert_rules r ON r.id = e.rule_id WHERE r.type = 'anomaly' AND r.name = ?", name);
-  assert.equal(events('Each').length, 2, 'only the signals the rule asks for');
+  assert.equal(events('Each').length, 3, 'only the signals the rule asks for');
   assert.ok(events('Each').every((e) => e.state === 'firing'));
   assert.match(events('Each').map((e) => e.message).join('\n'), /POST \/checkout is slower than usual \(shop\): Latency \(p95\) .* normal/);
-  assert.equal(events('Anomalies').length, 1, 'grouped: the same app at the same time is announced once');
+  assert.equal(events('Anomalies').length, 1, 'grouped: the route, the query it runs and the pool it waits on are announced once');
 
   const open = anomalies(db, { from: now - HOUR, to: now + HOUR }, { state: 'open' });
   const checkout = open.find((a: Json) => a.signal === 'latency')!;
@@ -132,10 +134,10 @@ test('anomalies: open after 3 runs in a row, close after 5 normal ones, alert on
   assert.equal(db.get<Json>("SELECT COUNT(*) n FROM anomalies WHERE key = 'x'")!.n, 0);
   for (const t of closed) await alerts.onAnomaly(t);
   const resolved = (name: string) => events(name).filter((e) => e.state === 'resolved');
-  assert.equal(resolved('Each').length, 2);
+  assert.equal(resolved('Each').length, 3);
   assert.match(resolved('Each')[0].message, /^Back to normal:/);
   assert.equal(resolved('Anomalies').length, 1, 'grouped: back to normal once, when the whole group is over');
-  assert.match(resolved('Anomalies')[0].message, /^Back to normal: all \d+ anomalies that happened together in shop/);
+  assert.match(resolved('Anomalies')[0].message, /^Back to normal: all 3 anomalies that happened together in shop/);
   assert.ok(db.all<Json>("SELECT state FROM alert_rules WHERE type = 'anomaly'").every((r) => r.state === 'ok'));
   const all = anomalies(db, { from: now - HOUR, to: now + HOUR });
   assert.ok(all.every((a: Json) => a.state === 'closed' && a.ended));

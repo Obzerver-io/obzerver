@@ -85,7 +85,7 @@ function PoolsCard({ rows }: { rows: any[] }) {
                 {r.share != null && r.share >= 10 && <StateTag kind="serious">saturated</StateTag>}</div>
               {r.operations?.length > 0 && (
                 <div className="text-mute text-[11px] mt-1 flex flex-wrap gap-x-2">Waited most:{r.operations.slice(0, 3).map((o: any) => (
-                  <button key={o.name} type="button" className="hover:text-ink underline-offset-2 hover:underline mono" onClick={() => nav(link(`/operations/http/${encodeURIComponent(r.service)}/${encodeURIComponent(o.name)}`))}>{o.name}</button>
+                  <button key={o.name} type="button" className="hover:text-ink underline-offset-2 hover:underline mono" onClick={() => nav(link(`/operations/${o.kind || 'http'}/${encodeURIComponent(r.service)}/${encodeURIComponent(o.name)}`))}>{o.name}</button>
                 ))}</div>
               )}
             </div>

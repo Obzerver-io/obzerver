@@ -2,6 +2,33 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.21.2
+
+Anomaly detection, part 3 of 3: the evidence for why. Detection (0.21.0, 0.21.1) says what is unusual; investigation says what the data points to, and keeps the two apart.
+
+### Added
+- **Investigate an anomaly group:** "Investigate: the evidence for why" on every group (on the Anomalies page and the Overview) opens numbered facts (E1, E2, …), each with a link to where it comes from:
+  - **what got slower, per request:** each step's own time before vs during, from sampled requests ("connection wait (postgres): 0 ms → 103 ms, +96 ms");
+  - **what stands out** in the slow, failing or rate-limited calls (below);
+  - how the members are tied, the releases that started serving around it, error groups first seen during it, and requests to open.
+
+  The window before is up to an hour before the group started.
+- **What stands out** (Logfire-style): the calls in question compared with the rest, by **release, instance, environment, tenant, user and route**. A value stands out when it is in most of the calls in question and rare in the rest (115/115 failing calls on 1.5.0, vs 355/1,727 completed calls). Advanced mode shows cards with both shares and a collapsible *Things we checked* (no users reported, every call has the same value, spread like normal). Simple mode shows one plain sentence with what to do, only when a value clearly stands out ("It only happens on version 1.5.0: roll back or fix that release."). On error groups (failing calls vs completed calls of the same routes) and anomalies (slow vs normal calls, failed vs not, 429s vs not, the period vs the one before).
+- **Did a release fix this?** Each release that came after an error group appeared is judged on its own requests to the routes the error failed on, against the rate before it: **Fixed** (not once where about 3 or more were expected), **Rarer**, **Still happening**, **Too early to tell** (with how many more requests would tell) or not enough data. On the error page (one row per release, with both rates), as a tag in the Errors list ("fixed in 1.5.1"), and as a badge on the error in Simple mode.
+- **Ask Obzeri explains with the evidence:** "Explain with Ask Obzeri" on the evidence; the assistant calls `list_anomalies` and `investigate_anomaly`, and its answer cites the facts.
+- **MCP:** `list_anomalies`, `investigate_anomaly`, `what_stands_out` (an error group or an anomaly) and `did_release_fix`.
+- **API:** `GET /api/anomalies/groups/:id/evidence`, `GET /api/anomalies/:id/standsout`, `GET /api/errors/:fp/standsout`, `GET /api/errors/:fp/fixes`, `GET /api/errors/fixes`.
+
+### Changed
+- **Anomalies are grouped on stronger ties only**, so unrelated routes of a busy app no longer chain into one large group:
+  - in one app, a route joins a query or a pool only when it ran that query or waited on that pool; app-level signals (CPU, event loop, memory) join anything in their app;
+  - across apps, the caller must be a route or job that actually called the other app, and the signals must fit (a slower callee can make its caller slower, failures cause failures, traffic follows traffic, 429s follow traffic).
+- The demo runs shop-api 1.5.1 as a canary for the last 90 minutes: it fixes the coupon TypeError (shown as *Fixed in 1.5.1*) and keeps the N+1. Demo traffic is lower on weekends, as in its history.
+
+### Fixed
+- The Connection pools card's "waited most" link opened a route's page for a job.
+- Ask Obzeri's setup text didn't mention Google Gemini.
+
 ## v0.21.1
 
 Anomaly detection, part 2 of 3: anomalies that happen together. (0.21.2 explains them.)

@@ -216,7 +216,7 @@ function SetUp({ onClose }: { onClose: () => void }) {
   const link = useLinkQS();
   return (
     <div className="flex flex-col gap-3 mt-2 text-[13px]">
-      <div className="text-ink2 leading-relaxed">Ask Obzeri needs a language model. Connect Anthropic (Claude) or any OpenAI-compatible endpoint, including a local model through Ollama, and it will answer questions from this project's telemetry.</div>
+      <div className="text-ink2 leading-relaxed">Ask Obzeri needs a language model. Connect Anthropic (Claude), Google Gemini or any OpenAI-compatible endpoint, including a local model through Ollama, and it will answer questions from this project's telemetry.</div>
       <div><button className="btn btn-primary" onClick={() => { onClose(); nav(link('/integrations/ai')); }}>Set up Ask Obzeri<ChevronRight size={13} /></button></div>
     </div>
   );

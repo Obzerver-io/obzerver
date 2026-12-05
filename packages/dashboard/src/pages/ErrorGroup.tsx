@@ -4,6 +4,7 @@ import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time, enc } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, Stat, StateTag, Empty, OpName, Ago } from '../components/ui';
+import { ErrorStandsOutCard, FixesCard } from '../components/Investigate';
 import { TimeChart, ChartCard, STATUS } from '../components/charts';
 import { StackTrace } from '../components/StackTrace';
 
@@ -50,6 +51,8 @@ export default function ErrorGroup() {
         <Stat label="Last seen" value={<span className="text-[16px]"><Ago ts={g.lastSeen} /></span>} />
       </div>
       <ChartCard title="Occurrences"><TimeChart data={data.series.points} series={[{ key: 'count', label: 'Occurrences', color: g.handled ? '#82829a' : STATUS.crit, type: 'bar' }]} height={130} fmt={(v) => num(v)} /></ChartCard>
+      <ErrorStandsOutCard fp={g.fingerprint} />
+      <FixesCard fp={g.fingerprint} />
       <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
         <Card title="Latest stack trace" sub={data.latest ? time(data.latest.ts, true) : undefined} className="@5xl:col-span-2">
           {data.latest ? <StackTrace frames={data.latest.frames} stack={data.latest.stack} /> : <Empty title="No occurrence stored" />}

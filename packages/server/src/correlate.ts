@@ -18,8 +18,13 @@ const isOp = (a: Pick<AnomalyRow, 'target'>) => a.target === 'http' || a.target 
 /** Two anomalies that started together (within SLACK_MS). */
 export const together = (a: Pick<AnomalyRow, 'started'>, b: Pick<AnomalyRow, 'started'>): boolean => Math.abs(a.started - b.started) <= SLACK_MS;
 
-/** What ties a route to a query it runs, or to a pool it waited on, in the window. */
+/**
+ * What ties two anomalies of the same app: a route and a query it runs, or a pool it waited on (with the count as
+ * evidence); two anomalies of one route; or the app's process (CPU, event loop, memory) and anything else in it.
+ * Two different routes, or a route and a pool or query it never touched, aren't linked just for being in one app.
+ */
 function sameApp(db: Db, a: AnomalyRow, b: AnomalyRow, from: number, to: number): Link | null {
+  if (a.target === b.target && a.name === b.name) return { id: b.id, kind: 'app', why: `the same ${isOp(a) ? 'route' : 'thing'}, at the same time` };
   const [op, dep] = isOp(a) && (b.target === 'query' || b.target === 'pool') ? [a, b] : isOp(b) && (a.target === 'query' || a.target === 'pool') ? [b, a] : [null, null];
   if (op && dep) {
     const n = dep.target === 'query'
@@ -31,8 +36,18 @@ function sameApp(db: Db, a: AnomalyRow, b: AnomalyRow, from: number, to: number)
         why: dep.target === 'query' ? `${op.name} runs this query (${n.toLocaleString('en-US')}× in the window)` : `${op.name} waited for a connection ${n.toLocaleString('en-US')}× in the window` };
     }
   }
-  return { id: b.id, kind: 'app', why: 'same app, at the same time' };
+  if (a.target === 'service' || b.target === 'service') return { id: b.id, kind: 'app', why: 'the same app\'s process, at the same time' };
+  return null;
 }
+
+/** Signals that can travel along a call: a slow or busy callee slows its callers, failures cause failures. */
+const COMPATIBLE: Record<string, Set<string>> = {
+  latency: new Set(['latency', 'cpu', 'event_loop', 'memory', 'pool_wait', 'query_latency']),
+  errors: new Set(['errors']),
+  traffic: new Set(['traffic']),
+  rate_limited: new Set(['traffic']),
+};
+const compatible = (caller: AnomalyRow, callee: AnomalyRow) => !!COMPATIBLE[caller.signal]?.has(callee.signal) && (caller.signal !== 'traffic' || caller.direction === callee.direction);
 
 /**
  * Calls from a route or job of one app to another app (or one of its routes), in the window. The caller must be
@@ -55,10 +70,10 @@ export function linksFor(db: Db, a: AnomalyRow, others: AnomalyRow[], at: number
   for (const b of others) {
     if (b.id === a.id || !together(a, b)) continue;
     const from = Math.min(a.started, b.started) - 5 * 60000;
-    if (a.service === b.service) { out.push(sameApp(db, a, b, from, at)!); continue; }
-    const ab = calls(db, a, b, from, at);
+    if (a.service === b.service) { const l = sameApp(db, a, b, from, at); if (l) out.push(l); continue; }
+    const ab = compatible(a, b) ? calls(db, a, b, from, at) : 0;
     if (ab > 0) { out.push({ id: b.id, kind: 'calls', why: `${what(a)} calls ${what(b)} (${ab.toLocaleString('en-US')}× in the window)` }); continue; }
-    const ba = calls(db, b, a, from, at);
+    const ba = compatible(b, a) ? calls(db, b, a, from, at) : 0;
     if (ba > 0) out.push({ id: b.id, kind: 'calls', why: `${what(b)} calls ${what(a)} (${ba.toLocaleString('en-US')}× in the window)` });
   }
   return out;

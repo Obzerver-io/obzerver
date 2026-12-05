@@ -8,6 +8,8 @@ import { pageView, toPage } from './status.js';
 import { secretGroups } from './secrets.js';
 import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
+import { anomalyGroups } from './correlate.js';
+import { anomalyStandsOutById, errorStandsOut, evidence, releaseFix, releaseFixes } from './investigate.js';
 
 const PROTOCOL = '2025-06-18';
 
@@ -201,6 +203,38 @@ const TOOLS: Tool[] = [
     },
   },
   {
+    name: 'list_anomalies',
+    description: 'Anomalies found without rules (each route, job, query, connection pool and app process compared with the same hour on the same weekday), grouped when they happened together. Each group: its members in the order they started (signal, value, usual range, how many times usual, since when), what started first, the links between members with their evidence, and one plain sentence. Detection only: use investigate_anomaly for evidence about why.',
+    inputSchema: schema({ minutes: { type: 'number', description: 'Look-back window in minutes (default 360)' }, service: common.service, state: { type: 'string', enum: ['open', 'all'], description: 'open = ongoing only (default all in the window)' } }),
+    run: (db, a) => {
+      const ww = Q.windowOf({ range: (Number(a.minutes) || 360) * 60000, service: a.service });
+      return anomalyGroups(db, ww, { state: a.state === 'open' ? 'open' : undefined }).map((g) => ({
+        groupId: g.id, state: g.state, started: new Date(g.started).toISOString(), services: g.services, title: g.title, plain: g.plain,
+        members: g.members.map((m) => ({ anomalyId: m.id, signal: m.signal, target: m.target, service: m.service, name: m.name, summary: m.summary, ratio: m.ratio, state: m.state, startedAfterFirstMin: Math.round(m.lagMs / 60000), version: m.version, links: m.links.filter((l) => l.kind !== 'app').map((l) => l.why) })),
+      }));
+    },
+  },
+  {
+    name: 'investigate_anomaly',
+    description: 'The evidence bundle for an anomaly group (groupId from list_anomalies): numbered facts (E1, E2…) built from the data, never guessed. They cover what stands out in the unusual calls (release, instance, environment, tenant, user), which steps of each route got slower per request (spans before vs during, calls per request: an N+1, a pool wait, a slow query), releases and new error groups around it, the links between its members, and sample executions to open. Explain the anomaly from these facts and cite their ids; say what is not supported by them.',
+    inputSchema: schema({ groupId: { type: 'number', description: 'From list_anomalies' } }, ['groupId']),
+    run: (db, a) => evidence(db, Number(a.groupId)) ?? { error: 'No such anomaly group' },
+  },
+  {
+    name: 'what_stands_out',
+    description: 'For an error group (fingerprint) or an anomaly of a route or job (anomalyId): which values its failing (or slow, or rate-limited) calls share that normal calls of the same routes don\'t, per dimension (release, instance, environment, tenant, user, route), as "value in n of N unusual calls vs m of M normal ones", plus the dimensions checked that did not stand out and why.',
+    inputSchema: schema({ fingerprint: { type: 'string' }, anomalyId: { type: 'number' }, minutes: { type: 'number', description: 'For an error: look-back window in minutes (default 1440)' } }),
+    run: (db, a) => a.anomalyId ? anomalyStandsOutById(db, Number(a.anomalyId)) ?? { error: 'Not a route or job anomaly' }
+      : a.fingerprint ? errorStandsOut(db, Q.windowOf({ range: (Number(a.minutes) || 1440) * 60000 }), String(a.fingerprint)) ?? { error: 'No such error group' }
+        : { error: 'Pass fingerprint or anomalyId' },
+  },
+  {
+    name: 'did_release_fix',
+    description: 'Did a release fix an error group? Judged on that release\'s own requests on the routes the error failed on, against its rate before: fixed (none where 3+ were expected), better (far rarer), not_fixed, too_early (with how many more requests would tell) or not_enough_data. Without version: every release of the app since the error began, newest first.',
+    inputSchema: schema({ fingerprint: { type: 'string' }, version: { type: 'string' } }, ['fingerprint']),
+    run: (db, a) => a.version ? releaseFix(db, String(a.fingerprint), String(a.version)) ?? { error: 'Unknown error group or release' } : releaseFixes(db, String(a.fingerprint)),
+  },
+  {
     name: 'get_history',
     description: 'Long-term daily history from roll-ups (up to the server\'s history period, usually 400 days; raw data is only kept for days). kind http/job: daily calls, failure rate, avg/p50/p95, plus per-version stats (which release was most stable) and top operations. dependency: one database/host/method by name. errors: daily unhandled errors and the top error groups with days seen and versions. runtime: daily CPU, memory and event-loop delay per service.',
     inputSchema: schema({
@@ -251,7 +285,7 @@ export function mcpHandler(db: Db, opts: McpOptions = {}): (msg: unknown) => Pro
           protocolVersion: params.protocolVersion || PROTOCOL,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'obzerver', version: VERSION },
-          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → get_baseline (what is normal now) → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. Nothing can be modified over MCP.',
+          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → get_baseline (what is normal now) → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. For something unusual: list_anomalies → investigate_anomaly (numbered evidence); for an error: what_stands_out and did_release_fix. Nothing can be modified over MCP.',
         });
       case 'ping':
         return reply({});

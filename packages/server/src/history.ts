@@ -637,6 +637,9 @@ export function usualWindow(db: Db, f: Filter, from: number, to: number): UsualW
  * each series' typical profile from before the demo's release, so one-off incidents in the generated day
  * don't become "normal" and the release's regression still stands out.
  */
+/** The demo's weekly rhythm: weekends get 55% of a weekday's traffic (the generator and the seeded history agree). */
+export const weekdayFactor = (ts: number): number => { const dow = new Date(ts).getUTCDay(); return dow === 0 || dow === 6 ? 0.55 : 1; };
+
 export function seedHistory(db: Db, { days = 56, now = Date.now() }: { days?: number; now?: number } = {}): number {
   const oldest = db.get<{ t: number | null }>('SELECT MIN(ts) t FROM traces')!.t;
   if (oldest == null) return 0;
@@ -676,7 +679,8 @@ export function seedHistory(db: Db, { days = 56, now = Date.now() }: { days?: nu
     const { rows, k } = hourRows(hod);
     const ops = new Map<string, number>();
     const svc = new Map<string, number>();
-    for (const r of rows) if (r.series === 'op') { const key = `op\u0000${r.service}\u0000${r.kind}\u0000${r.name}`; ops.set(key, (ops.get(key) || 0) + r.n * k); svc.set(r.service, (svc.get(r.service) || 0) + r.n * k); }
+    // Per weekday-hour: the generated hour's own weekday factor taken out, each seeded day's put back in below.
+    for (const r of rows) if (r.series === 'op') { const kk = k / weekdayFactor(r.t); const key = `op\u0000${r.service}\u0000${r.kind}\u0000${r.name}`; ops.set(key, (ops.get(key) || 0) + r.n * kk); svc.set(r.service, (svc.get(r.service) || 0) + r.n * kk); }
     return { ops, svc, rt: rows.filter((r) => r.series === 'rt') };
   });
 
@@ -684,8 +688,7 @@ export function seedHistory(db: Db, { days = 56, now = Date.now() }: { days?: nu
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   const out: HRow[] = [];
   for (let t = rawFrom - days * DAY; t < rawFrom; t += HOUR) {
-    const dow = new Date(t).getUTCDay();
-    const k = (dow === 0 || dow === 6 ? 0.55 : 1) * (0.88 + rnd() * 0.24);
+    const k = weekdayFactor(t) * (0.88 + rnd() * 0.24);
     const shape = shapes[(t / HOUR) % 24];
     for (const [key, n] of shape.ops) {
       const p = opProfile.get(key);
