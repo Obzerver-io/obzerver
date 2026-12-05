@@ -33,6 +33,14 @@ CREATE TABLE IF NOT EXISTS services (
   sdk TEXT, node TEXT, frameworks TEXT, instances TEXT
 );
 
+-- 0.21.4: the database servers each app talks to, one row per version seen (host and db '' when unknown). A second
+-- version of the same server is an upgrade (or a downgrade), shown like a release.
+CREATE TABLE IF NOT EXISTS db_servers (
+  service TEXT NOT NULL, system TEXT NOT NULL, host TEXT NOT NULL, db TEXT NOT NULL, version TEXT NOT NULL,
+  product TEXT, detail TEXT, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+  PRIMARY KEY (service, system, host, db, version)
+);
+
 -- Which environments each app reports from (production, staging…), for the dashboard's environment picker.
 CREATE TABLE IF NOT EXISTS service_envs (service TEXT NOT NULL, env TEXT NOT NULL, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY(service, env));
 

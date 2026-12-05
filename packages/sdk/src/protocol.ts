@@ -191,6 +191,20 @@ export interface WireMetric {
   kind?: 'additive' | 'ratio' | 'peak';
 }
 
+/** A database server and its version, as the driver learned it while connecting. */
+export interface WireDatabase {
+  /** As on db spans: postgres, mysql, mssql. */
+  system: string;
+  /** When the system's name isn't the product: MariaDB (system mysql). */
+  product?: string;
+  host?: string;
+  db?: string;
+  /** The version's numbers: 16.4, 8.0.36, 16.0.4135. */
+  version: string;
+  /** What the server said, with its build details. */
+  detail?: string;
+}
+
 export interface ServiceInfo {
   id: string;
   version: string | null;
@@ -200,6 +214,8 @@ export interface ServiceInfo {
   host?: string;
   pid?: number;
   frameworks?: string[];
+  /** The database servers it talks to and their versions (0.21.4). */
+  databases?: WireDatabase[];
 }
 
 export interface WireSecret {

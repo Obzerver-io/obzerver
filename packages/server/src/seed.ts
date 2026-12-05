@@ -2,7 +2,7 @@
 // every dashboard view has something to show. Payloads use the SDK wire types
 // and go through the same ingest path as live telemetry.
 import crypto from 'node:crypto';
-import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData } from '@obzerver/node/protocol';
+import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData, WireDatabase } from '@obzerver/node/protocol';
 import type { Ingest } from './ingest.js';
 import { VERSION } from './version.js';
 import { weekdayFactor } from './history.js';
@@ -184,8 +184,12 @@ function baseTrace(t: TraceBuilder, fields: Partial<WireTrace> & Pick<WireTrace,
 /** How long the 1.5.1 canary has been serving, at the end of the demo data. */
 const CANARY = 90 * 60000;
 
+/** Tests set this: the same traffic at any hour and day, so what they check doesn't depend on when they run. */
+let flat = false;
+
 /** Requests per minute, relative: a daily curve, lower on weekends (as in the seeded history). */
 const traffic = (ts: number): number => {
+  if (flat) return 1;
   const d = new Date(ts);
   const h = d.getUTCHours() + d.getUTCMinutes() / 60;
   return (0.35 + 0.65 * Math.max(0, Math.sin(((h - 5) / 24) * 2 * Math.PI)) ** 1.2) * weekdayFactor(ts);
@@ -195,6 +199,8 @@ type Batch = Required<Pick<IngestPayload, 'traces' | 'errors' | 'logs' | 'runtim
 
 export interface GenerateOptions {
   hours?: number; rpm?: number; now?: number; onProgress?: (fraction: number) => void;
+  /** The same traffic at every hour and day (tests: results that don't depend on when they run). */
+  flat?: boolean;
   /** When shop-api 1.5.0 shipped. Live top-ups pass the seed's, so the release doesn't move. */
   release?: number;
   /** Also generate the staging copy of shop-api (default true). */
@@ -208,7 +214,12 @@ export interface GenerateOptions {
   late?: boolean;
 }
 
-export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true, late = false }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
+export async function generate(ingest: Ingest, opts: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
+  flat = !!opts.flat;
+  try { return await generateAll(ingest, opts); } finally { flat = false; }
+}
+
+async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true, late = false }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
   const start = now - hours * 3600e3;
   const release = releaseAt ?? now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
   const batches = new Map<string, Batch>();
@@ -219,7 +230,7 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
       const frameworks = service === 'accounts-api' ? ['express@5', 'prisma', 'pg'] : service === 'blog-api' ? ['fastify@5', 'drizzle', 'libsql'] : service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
       b = service === 'reports-api'
         ? { sdk: { name: 'opentelemetry-dotnet', version: '1.10.0' }, service: { id: service, version, instance, environment: 'production', node: '.NET 9.0.4', frameworks: ['aspnetcore'] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] }
-        : { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
+        : { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks, databases: DATABASES[service] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
       batches.set(k, b);
     }
     return b;
@@ -275,6 +286,8 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
     const table = sql.includes('[Orders]') ? 'Orders' : sql.includes('[Reports]') ? 'Reports' : 'Exports';
     const verb = sql.split(' ')[0];
     const deadlock = op.startsWith('POST') && chance(0.02);
+    // Its DbConnectionInterceptor reports the opens that waited (most find a free connection and report nothing).
+    if (chance(0.06)) t.add(h, 'connection wait (mssql)', 'pool', logn(6, 0.7), { system: 'mssql', size: 100 });
     t.add(h, `${verb} ${table}`, 'db', table === 'Orders' ? logn(38, 0.5) : logn(2.5, 0.4), { system: 'mssql', statement: sql, ...(verb === 'SELECT' ? { rows: table === 'Orders' ? 50 : 1 } : {}) },
       deadlock ? { error: 'Transaction (Process ID 61) was deadlocked on lock resources with another process and has been chosen as the deadlock victim. Rerun the transaction.' } : {});
     t.close(h, 0.4);
@@ -798,7 +811,25 @@ export async function generate(ingest: Ingest, { hours = 24, rpm = 40, now = Dat
 }
 
 /** Example SLOs and a status page for the demo history (only when none exist yet). */
+/** The database servers each demo app reports (as the SDK learns them connecting). */
+const DATABASES: Record<string, WireDatabase[] | undefined> = (() => {
+  const shop: WireDatabase = { system: 'postgres', host: 'db-primary.internal', db: 'shop', version: '16.4', detail: '16.4 (Debian 16.4-1.pgdg120+2)' };
+  return {
+    'shop-api': [shop], 'shop-worker': [shop],
+    billing: [{ system: 'postgres', host: 'db-billing.internal', db: 'billing', version: '16.4', detail: '16.4 (Debian 16.4-1.pgdg120+2)' }],
+    'accounts-api': [{ system: 'postgres', host: 'db-accounts.internal', db: 'accounts', version: '15.8', detail: '15.8 (Debian 15.8-1.pgdg120+1)' }],
+  };
+})();
+
 export function seedConfig(db: Db): void {
+  // The shop's database was upgraded from PostgreSQL 15.8 three days ago.
+  if (!db.get("SELECT 1 FROM db_servers WHERE host = 'db-primary.internal' AND version = '15.8'")) {
+    const now = Date.now(), at = now - 3 * 86400e3 - 4 * 3600e3;
+    for (const service of ['shop-api', 'shop-worker']) {
+      db.run(`INSERT OR IGNORE INTO db_servers(service, system, host, db, version, product, detail, first_seen, last_seen) VALUES (?, 'postgres', 'db-primary.internal', 'shop', '15.8', NULL, '15.8 (Debian 15.8-1.pgdg120+1)', ?, ?)`, service, now - 56 * 86400e3, at - 60e3);
+      db.run(`UPDATE db_servers SET first_seen = ? WHERE service = ? AND host = 'db-primary.internal' AND version = '16.4'`, at, service);
+    }
+  }
   if (!db.get('SELECT 1 FROM slos LIMIT 1')) {
     saveSlo(db, { name: 'Checkout availability', description: 'Customers can place orders.', service: 'shop-api', operation: 'POST /checkout', target: 99.5, windowDays: 7 });
     saveSlo(db, { name: 'Product pages fast', service: 'shop-api', operation: 'GET /products', target: 99, latencyMs: 50, windowDays: 7 });

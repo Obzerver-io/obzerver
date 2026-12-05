@@ -19,6 +19,7 @@ import { patchGrpc } from './instrument/grpc';
 import { patchMongo } from './instrument/mongo';
 import { patchPgPool, patchMysql2Pool } from './instrument/pools';
 import { patchTedious, patchMssqlPool } from './instrument/mssql';
+import { databases } from './instrument/dbservers';
 import { patchConsole } from './instrument/console';
 import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
 import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from './instrument/graphql';
@@ -73,7 +74,7 @@ const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron
 const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database', 'tedious', 'mssql']);
 type ModuleName = typeof MODULE_NAMES[number];
 /** Packages whose patch needs the path of the file that was loaded (to reach files next to it, or to tell builds apart). */
-const NEEDS_FILE = new Set<string>(['graphql', 'pino', 'postgres', '@libsql/client']);
+const NEEDS_FILE = new Set<string>(['graphql', 'pino', 'postgres', '@libsql/client', 'tedious']);
 /** The `instrument` option that turns each package on or off, where it isn't the package's own name. */
 const OPTION_OF: Partial<Record<ModuleName, string>> = {
   'node-cron': 'nodeCron', '@grpc/grpc-js': 'grpc', 'better-sqlite3': 'betterSqlite3', '@libsql/client': 'libsql', '@neondatabase/serverless': 'neon', '@planetscale/database': 'planetscale', tedious: 'mssql',
@@ -256,6 +257,7 @@ export class Agent implements AgentHooks {
       service: {
         id: o.serviceId, version: o.serviceVersion, instance: o.instanceId, environment: o.environment, node: process.version, host: os.hostname(), pid: process.pid,
         get frameworks() { return [...frameworks]; },
+        get databases() { return databases(); },
       },
     };
     this.loadSpool();
@@ -300,7 +302,7 @@ export class Agent implements AgentHooks {
       else if (name === '@libsql/client' && ins.libsql && patchLibsql(file)) this.frameworks.add('libsql');
       else if (name === '@neondatabase/serverless' && ins.neon && patchPg(exportsObj)) this.frameworks.add('neon');
       else if (name === '@planetscale/database' && ins.planetscale && patchPlanetscale(exportsObj)) this.frameworks.add('planetscale');
-      else if (name === 'tedious' && ins.mssql && patchTedious(exportsObj)) this.frameworks.add('tedious');
+      else if (name === 'tedious' && ins.mssql && patchTedious(exportsObj, file)) this.frameworks.add('tedious');
       this.patched.add(exportsObj);
     } catch (e) { this.debug(`failed to instrument ${name}`, e); }
     return exportsObj;

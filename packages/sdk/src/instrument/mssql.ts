@@ -1,7 +1,10 @@
 // SQL Server: tedious, the driver under `mssql` (its default), TypeORM, Sequelize, Knex and MikroORM. Each statement,
 // batch, stored procedure call and prepared-statement run becomes a "db" span (system "mssql") with its values taken
 // out. `mssql`'s ConnectionPool (tarn) is watched for waits: a call that waits for a free connection gets a "pool" span.
+import { createRequire } from 'node:module';
+import * as path from 'node:path';
 import { nowMs, spanPlace, type Span } from '../context';
+import { noteServer } from './dbservers';
 import { querySpan } from './drivers';
 import { recordWait, type PoolState } from './pools';
 
@@ -63,8 +66,34 @@ function track(request: TdsRequest, span: Span | null): void {
   };
 }
 
+/**
+ * The server's version, from its login acknowledgement (16.0.4135 is SQL Server 2022). tedious doesn't keep it, so
+ * the token handler, next to its main file, is wrapped.
+ */
+function patchLoginAck(file: string | undefined): void {
+  if (!file) return;
+  let mod: Record<string, { prototype: Record<string, AnyFn> } | undefined> | null = null;
+  try { mod = createRequire(file)(path.join(path.dirname(file), 'token', 'handler.js')); } catch { return; }
+  const H = mod?.Login7TokenHandler;
+  const proto = H?.prototype;
+  if (!proto || typeof proto.onLoginAck !== 'function' || proto.onLoginAck[kPatched]) return;
+  const orig = proto.onLoginAck;
+  const fn: AnyFn = function (this: { connection?: TdsConnection }, token: { progName?: string; progVersion?: { major?: number; minor?: number; buildNumHi?: number; buildNumLow?: number } }, ...rest: unknown[]) {
+    const v = token?.progVersion;
+    if (v && typeof v.major === 'number') {
+      const build = ((v.buildNumHi ?? 0) << 8) | (v.buildNumLow ?? 0);
+      const c = this.connection;
+      noteServer('mssql', `${v.major}.${v.minor ?? 0}.${build}${token.progName ? ` (${token.progName.trim()})` : ''}`, { host: c?.config?.server, db: c?.config?.options?.database });
+    }
+    return orig.call(this, token, ...rest);
+  };
+  fn[kPatched] = true;
+  proto.onLoginAck = fn;
+}
+
 /** tedious's Connection: execSql (parameters), execSqlBatch (none), callProcedure, and execute (prepared). */
-export function patchTedious(tedious: unknown): boolean {
+export function patchTedious(tedious: unknown, file?: string): boolean {
+  patchLoginAck(file);
   const mod = tedious as { Connection?: { prototype: object }; default?: { Connection?: { prototype: object } } };
   const Connection = mod.Connection || mod.default?.Connection;
   if (!Connection) return false;

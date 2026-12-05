@@ -2,6 +2,27 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.21.4
+
+### Added
+- **Database versions:** the SDK reports each database server the app talks to and its version, learned for free while connecting (nothing is queried): PostgreSQL through `pg` (and Drizzle, Kysely, TypeORM, Prisma's pg adapter), MySQL and MariaDB through `mysql2`, SQL Server through `tedious`.
+  - A **Databases** card on the Queries page lists each server with its version, host, database and the apps using it. It also says when the server was upgraded or downgraded ("upgraded from 15.8, 3d ago"), and flags a window with more than one version in use (a rolling upgrade, or replicas on different versions).
+  - The Connection pools card shows the version next to the database ("PostgreSQL 16.4").
+  - An upgrade around an anomaly is part of its evidence ("PostgreSQL on db-primary (shop) went from 15.8 to 16.4 (upgrade) 12 min before this began").
+  - New: `GET /api/databases` and the MCP tool `list_databases`.
+  - postgres.js and MongoDB don't report a version, and apps over OpenTelemetry don't send one.
+- **Connection-pool waits from .NET (and any app over OpenTelemetry):**
+  - **Pool timeouts:** a pool that ran out is a failed connection wait in the Connection pools card, with nothing to add to the app. That covers SqlClient's `Timeout expired… obtaining a connection from the pool` and Npgsql's `connection pool has been exhausted`.
+  - **Every wait:** a span named `connection wait` (or with `obzerver.span.kind` = `pool`) is a wait for a pooled connection, like the Node SDK's. `docs/dotnet.md` has a 30-line EF Core `DbConnectionInterceptor` that times `Open()`, and a 4-line version for Dapper and plain `SqlConnection`. Opens under 1 ms (a free connection) are left out.
+  - The demo's ASP.NET Core app reports its waits.
+
+### Changed
+- **Requests, Jobs and Operations tables:** the name column has room on a laptop for the path next to a 429 tag (290px), and the number columns are tighter. "Last" no longer wraps.
+- **Custom metrics:** the metrics list is wider (300px), so names like `cache.hit_ratio` show in full.
+
+### Fixed
+- **Pointer cursor:** buttons and other clickable items across the dashboard showed the arrow cursor (the metrics list, the "Waited most" links, and more); they now show a pointer. Table headers you can't sort by keep the arrow.
+
 ## v0.21.3
 
 SQL Server from Node.

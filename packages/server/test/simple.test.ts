@@ -7,7 +7,7 @@ import { generate } from '../dist/seed.js';
 type Json = Record<string, any>;
 
 const clean = (n: number, now = Date.now()): IngestPayload => ({
-  sdk: { name: '@obzerver/node', version: '0.21.3' },
+  sdk: { name: '@obzerver/node', version: '0.21.4' },
   service: { id: 'site', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
   traces: Array.from({ length: n }, (_, i) => ({
     traceId: i.toString(16).padStart(32, '0'), spanId: i.toString(16).padStart(16, '0'), parentSpanId: null, kind: 'http', name: 'GET /', method: 'GET', route: '/', path: '/',
@@ -43,7 +43,7 @@ test('Simple mode: health, what broke, what changed, what to do', async (t) => {
   });
 
   await t.test('the demo: secrets first, then crashes, the bad release and a fix prompt', async () => {
-    await generate(srv.ingest, { hours: 6, rpm: 20 });
+    await generate(srv.ingest, { hours: 6, rpm: 20, flat: true });
     // The demo's leaking login is random; make sure one leak is there.
     const leak = { ...clean(1), service: { id: 'shop-api', version: '1.5.0', instance: 'h:1' }, traces: [], logs: [{ ts: Date.now(), level: 'debug', message: 'login attempt password=Sup3rS3cretValue!', logger: 'AuthService', traceId: null, spanId: null }] };
     assert.equal((await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: leak })).statusCode, 200);

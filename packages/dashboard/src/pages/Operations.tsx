@@ -136,12 +136,14 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
                 ? <Empty title="No GraphQL operations in this window">Nothing to set up: the SDK names each request after its operation with Apollo Server, Mercurius, graphql-yoga or graphql-http (graphql-js 16 or 17).</Empty>
                 : <Empty title={isJob ? 'No jobs in this window' : 'No requests in this window'}>{isJob ? 'Wrap processors with obzerver.bullmq(), obzerver.job() or obzerver.cron().' : 'Send some traffic to an instrumented app.'}</Empty>}
               cols={[
-                { key: 'name', label: isJob ? 'Job' : graphql ? 'Operation' : grpc ? 'Method' : 'Route', sort: (o) => o.name, render: (o) => (
-                  <div className="min-w-0 flex items-center gap-2"><OpName name={o.name} />
+                // The route gets 290px, room on a laptop for the path next to a 429 tag; the application column keeps
+                // the width it had.
+                { key: 'name', label: isJob ? 'Job' : graphql ? 'Operation' : grpc ? 'Method' : 'Route', width: 290, sort: (o) => o.name, render: (o) => (
+                  <div className="min-w-[220px] flex items-center gap-2"><OpName name={o.name} />
                     {(o as any).s429 > 0 && <span className="shrink-0" title={`${(o as any).s429} requests answered 429 Too Many Requests`}><StateTag kind="warn">429 ×{num((o as any).s429)}</StateTag></span>}
                   </div>
                 ) },
-                { key: 'service', label: 'Application', sort: (o) => o.service, render: (o) => <span className="text-ink2">{o.service}</span> },
+                { key: 'service', label: 'Application', width: 118, sort: (o) => o.service, render: (o) => <span className="text-ink2 inline-block min-w-[94px]">{o.service}</span> },
                 ...(isJob ? [{ key: 'queue', label: 'Queue', sort: (o: any) => o.queue || '', render: (o: any) => <span className="pill">{o.queue || 'default'}</span> }] : []),
                 { key: 'spark', label: 'Volume', render: (o) => <Spark data={o.spark} color={SERIES[0]} w={64} h={18} /> },
                 { key: 'calls', label: isJob ? 'Runs' : 'Calls', num: true, sort: (o) => o.calls, render: (o) => num(o.calls) },
@@ -157,7 +159,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
                 ) },
                 { key: 'fail', label: 'Failure', num: true, sort: (o) => o.failureRate, render: (o) => <span style={{ color: o.failureRate >= 5 ? '#ff7070' : o.failureRate > 1 ? '#ffb38a' : o.failureRate > 0 ? 'var(--color-ink2)' : 'var(--color-mute)' }}>{pct(o.failureRate)}</span> },
                 { key: 'time', label: 'Total time', num: true, sort: (o) => o.totalTime, render: (o) => <span className="inline-flex items-center gap-2"><span className="inline-block min-w-[52px]">{ms(o.totalTime)}</span><ShareBar value={o.totalTime} max={maxTime} w={50} /></span> },
-                { key: 'last', label: 'Last', num: true, sort: (o) => o.lastSeen, render: (o) => <span className="text-mute"><Ago ts={o.lastSeen} /></span> },
+                { key: 'last', label: 'Last', num: true, sort: (o) => o.lastSeen, render: (o) => <span className="text-mute whitespace-nowrap"><Ago ts={o.lastSeen} /></span> },
               ]} />
           )}
         </div>

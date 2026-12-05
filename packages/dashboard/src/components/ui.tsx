@@ -213,7 +213,7 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
           <tr>
             {cols.map((c) => (
               <th key={c.key} style={{ width: c.width }} className={`${c.num ? 'num' : ''} ${c.sort ? 'cursor-pointer select-none hover:text-ink' : ''}`}
-                onClick={() => { if (!c.sort) return; setPage(0); if (sort === c.key) setDir(dir === 'asc' ? 'desc' : 'asc'); else { setSort(c.key); setDir('desc'); } }}>
+                onClick={!c.sort ? undefined : () => { setPage(0); if (sort === c.key) setDir(dir === 'asc' ? 'desc' : 'asc'); else { setSort(c.key); setDir('desc'); } }}>
                 <span className="inline-flex items-center gap-0.5">{c.label}{sort === c.key && (dir === 'asc' ? <ChevronUp size={11} /> : <ChevronDown size={11} />)}</span>
               </th>
             ))}

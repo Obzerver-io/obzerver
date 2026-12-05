@@ -71,6 +71,7 @@ In `appsettings.json` or Kubernetes, the same names work as environment variable
 | Requests, named by route (`GET api/orders/{id}`) | ASP.NET Core spans |
 | Queries, named `SELECT Orders`, with SQL Server errors explained (`1205` deadlock, `2627` duplicate key, `-2` timeout…) | SqlClient spans |
 | Outbound calls by host | HttpClient spans |
+| Connection pools: pool timeouts, and every wait with the interceptor below | exception events; `connection wait` spans |
 | Errors grouped by exception type and your own frames | exception events |
 | Logs with level, category and the request they came from; `{Placeholders}` filled in | `ILogger` |
 | Runtime: CPU, working set, GC heap, collections, pause time, and the **thread pool** (queued work items, threads) | `System.Runtime` meter |
@@ -90,6 +91,73 @@ checkout.Record(elapsed.TotalMilliseconds);
 ```
 
 Register the meter's name with `.AddMeter("Shop")`. Counters show per interval; histograms show count, sum, average, min and max.
+
+## Connection-pool waits
+
+SqlClient doesn't report how long a request waited for a pooled connection, so on its own Obzerver can only see a pool that **ran out**: SqlClient's `Timeout expired. The timeout period elapsed prior to obtaining a connection from the pool` (and Npgsql's `The connection pool has been exhausted`) becomes a failed connection wait in the **Connection pools** card on the Queries page, with nothing to add to your app.
+
+To see every wait, time `Open()` with an EF Core interceptor:
+
+```csharp
+using System.Data.Common;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+
+/// Times each connection open: the wait for a free pooled connection (or for a new one when the pool is empty).
+public sealed class ConnectionWaitInterceptor : DbConnectionInterceptor
+{
+    public static readonly ActivitySource Source = new("Obzerver.ConnectionWait");
+    static readonly ConditionalWeakTable<DbConnection, Activity> Waits = new();
+
+    static void Start(DbConnection c)
+    {
+        var a = Source.StartActivity("connection wait");
+        if (a is null) return;
+        a.SetTag("db.system.name", "microsoft.sql_server");
+        if (c is SqlConnection) a.SetTag("db.client.connection.pool.max", new SqlConnectionStringBuilder(c.ConnectionString).MaxPoolSize);
+        Waits.AddOrUpdate(c, a);
+    }
+
+    static void Stop(DbConnection c, Exception? error)
+    {
+        if (!Waits.TryGetValue(c, out var a)) return;
+        Waits.Remove(c);
+        if (error is not null) a.SetStatus(ActivityStatusCode.Error, error.Message);
+        a.Dispose();
+    }
+
+    public override InterceptionResult ConnectionOpening(DbConnection c, ConnectionEventData e, InterceptionResult r) { Start(c); return r; }
+    public override ValueTask<InterceptionResult> ConnectionOpeningAsync(DbConnection c, ConnectionEventData e, InterceptionResult r, CancellationToken ct = default) { Start(c); return ValueTask.FromResult(r); }
+    public override void ConnectionOpened(DbConnection c, ConnectionEndEventData e) => Stop(c, null);
+    public override Task ConnectionOpenedAsync(DbConnection c, ConnectionEndEventData e, CancellationToken ct = default) { Stop(c, null); return Task.CompletedTask; }
+    public override void ConnectionFailed(DbConnection c, ConnectionErrorEventData e) => Stop(c, e.Exception);
+    public override Task ConnectionFailedAsync(DbConnection c, ConnectionErrorEventData e, CancellationToken ct = default) { Stop(c, e.Exception); return Task.CompletedTask; }
+}
+```
+
+Register it, and its source:
+
+```csharp
+builder.Services.AddDbContext<ShopContext>(o => o.UseSqlServer(cs).AddInterceptors(new ConnectionWaitInterceptor()));
+// in .WithTracing(t => t…)
+    .AddSource("Obzerver.ConnectionWait")
+```
+
+Each wait is then a `connection wait (mssql)` span inside its request, like the Node SDK's: how long it waited, and the pool's size (`Max Pool Size`). Opens that took under 1 ms (a free connection) are left out. The measured time also includes opening a new connection when the pool has none, and the first login after a restart.
+
+Without EF Core (Dapper, plain `SqlConnection`), wrap the open the same way:
+
+```csharp
+using (var wait = ConnectionWaitInterceptor.Source.StartActivity("connection wait"))
+{
+    wait?.SetTag("db.system.name", "microsoft.sql_server");
+    await conn.OpenAsync(ct);
+}
+```
+
+Any span named `connection wait` (or with `obzerver.span.kind` = `pool`) is read this way, from any language: `db.system.name` says which database, `db.client.connection.pool.max` (or `obzerver.pool.size`) the pool's size, and `obzerver.pool.waiting` how many calls were ahead of it, if your pool tells you.
 
 ## Users and tenants
 

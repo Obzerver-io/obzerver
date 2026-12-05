@@ -1,3 +1,4 @@
+import { noteServer } from './dbservers';
 import { als, startSpan, isThenable, type Span } from '../context';
 
 const kPatched = Symbol.for('obzerver.db.patched');
@@ -125,6 +126,17 @@ export function patchPg(pg: unknown): boolean {
   };
   query[kPatched] = true;
   Client.prototype.query = query;
+  // The server's version arrives with its connection parameters (server_version), free, while connecting.
+  const proto = Client.prototype as unknown as Record<string, AnyFn>;
+  if (typeof proto.connect === 'function' && !proto.connect[kPatched]) {
+    const connect = proto.connect;
+    const fn: AnyFn = function (this: { host?: string; database?: string; connection?: { on?(ev: string, fn: (m: { parameterName?: string; parameterValue?: string }) => void): unknown } }, ...args: unknown[]) {
+      this.connection?.on?.('parameterStatus', (m) => { if (m?.parameterName === 'server_version') noteServer('postgres', m.parameterValue, { host: this.host, db: this.database }); });
+      return connect.apply(this, args);
+    };
+    fn[kPatched] = true;
+    proto.connect = fn;
+  }
   return true;
 }
 
@@ -137,7 +149,10 @@ export function patchMysql2(mysql: unknown): boolean {
     while (proto && !Object.prototype.hasOwnProperty.call(proto, method)) proto = Object.getPrototypeOf(proto) as Record<string, AnyFn> | null;
     if (!proto || proto[method][kPatched]) continue;
     const orig = proto[method];
-    const fn: AnyFn = function (this: { config?: { database?: string; host?: string } }, ...args: unknown[]) {
+    const fn: AnyFn = function (this: { config?: { database?: string; host?: string }; _handshakePacket?: { serverVersion?: string } | null }, ...args: unknown[]) {
+      // The server's version is in the handshake ("8.0.36", "10.11.6-MariaDB-…").
+      const v = this._handshakePacket?.serverVersion;
+      if (v) noteServer('mysql', v, { host: this.config?.host, db: this.config?.database, product: /mariadb/i.test(v) ? 'MariaDB' : undefined });
       const sql = args[0] as string | { sql?: string } | undefined;
       const text = typeof sql === 'string' ? sql : sql?.sql;
       if (!text) return orig.apply(this, args);

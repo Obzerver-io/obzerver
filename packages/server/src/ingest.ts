@@ -41,6 +41,9 @@ function httpStatus(v: unknown): number | null {
 
 export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewErrorGroup?: (g: NewErrorGroup) => void; onSecret?: (e: SecretGroupEvent) => void } = {}): Ingest {
   const st = {
+    dbServer: db.prepare(`INSERT INTO db_servers(service, system, host, db, version, product, detail, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(service, system, host, db, version) DO UPDATE SET last_seen = MAX(db_servers.last_seen, excluded.last_seen),
+        first_seen = MIN(db_servers.first_seen, excluded.first_seen), detail = COALESCE(excluded.detail, db_servers.detail), product = COALESCE(excluded.product, db_servers.product)`),
     upsertService: db.prepare(`INSERT INTO services(id, first_seen, last_seen, environment, sdk, node, frameworks, instances)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET last_seen = excluded.last_seen, environment = excluded.environment, sdk = excluded.sdk,
@@ -111,6 +114,11 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       for (const [k, t] of Object.entries(instances)) if (now - t > 86400000) delete instances[k];
       st.upsertService.run(service, now, now, str(svc.environment, 50), payload.sdk ? (payload.sdk.version ? `${payload.sdk.name}@${payload.sdk.version}` : String(payload.sdk.name)) : null,
         str(svc.node, 30), JSON.stringify(Array.isArray(svc.frameworks) ? svc.frameworks.slice(0, 20) : []), JSON.stringify(instances));
+      for (const d of list(svc.databases).slice(0, 50)) {
+        const x = (d || {}) as unknown as Record<string, unknown>;
+        const system = str(x.system, 30), dbVersion = str(x.version, 40);
+        if (system && dbVersion) st.dbServer.run(service, system, str(x.host, 200) ?? '', str(x.db, 200) ?? '', dbVersion, str(x.product, 40), str(x.detail, 200), now, now);
+      }
 
       // This batch's share of its version's totals.
       const v = { first: Infinity, last: -Infinity, http: 0, httpFirst: Infinity, httpLast: -Infinity, sampled: 0 };

@@ -162,7 +162,7 @@ function MetricList({ rows, names, selected, onSelect }: { rows: any[]; names: s
     series = s.data.series.slice(0, 8).map((x: any, i: number) => ({ key: `s${i}`, label: Object.entries(x.labels).map(([k, v]) => `${k}=${v}`).join(', ') || current, color: SERIES[i], type: x.type === 'counter' ? 'bar' : 'line', stack: x.type === 'counter' ? 'c' : undefined }));
   }
   return (
-    <div className="grid grid-cols-[260px_1fr] gap-3 items-start">
+    <div className="grid grid-cols-[300px_1fr] gap-3 items-start">
       <Card pad={false} title="Metrics">
         <div className="py-1.5 max-h-[70vh] overflow-auto">
           {names.map((n) => {
@@ -170,7 +170,7 @@ function MetricList({ rows, names, selected, onSelect }: { rows: any[]; names: s
             const t = row.type;
             return (
               <button key={n} ref={(el) => { if (el) itemRefs.current.set(n, el); else itemRefs.current.delete(n); }} onClick={() => onSelect(n)}
-                className={`w-full text-left px-3.5 py-2 flex items-center justify-between gap-2 border-l-2 ${n === current ? 'bg-[#1d1d27] border-l-brand' : 'border-l-transparent hover:bg-[#16161e]'}`}>
+                className={`w-full text-left px-3.5 py-2 flex items-center justify-between gap-2 border-l-2 ${n === current ? 'bg-[#1d1d27] border-l-brand cursor-default' : 'border-l-transparent cursor-pointer hover:bg-[#16161e]'}`}>
                 <span className="mono text-[12px] truncate">{n}</span><MetricType type={t} kind={row.kind} small />
               </button>
             );

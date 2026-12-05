@@ -1,4 +1,5 @@
 // Read-only MCP server (Streamable HTTP, stateless JSON responses).
+import { databases } from './dbservers.js';
 import * as Q from './queries.js';
 import { verifyFix } from './issues.js';
 import type { Db } from './db.js';
@@ -227,6 +228,12 @@ const TOOLS: Tool[] = [
     run: (db, a) => a.anomalyId ? anomalyStandsOutById(db, Number(a.anomalyId)) ?? { error: 'Not a route or job anomaly' }
       : a.fingerprint ? errorStandsOut(db, Q.windowOf({ range: (Number(a.minutes) || 1440) * 60000 }), String(a.fingerprint)) ?? { error: 'No such error group' }
         : { error: 'Pass fingerprint or anomalyId' },
+  },
+  {
+    name: 'list_databases',
+    description: 'The database servers the apps talk to, with their versions as the drivers learned them while connecting (PostgreSQL through pg, MySQL/MariaDB through mysql2, SQL Server through tedious), the apps using each, and the version before (an upgrade or downgrade, and when). Versions aren\'t known for postgres.js, MongoDB or apps over OpenTelemetry.',
+    inputSchema: schema({ minutes: { type: 'number' }, service: { type: 'string' } }),
+    run: (db, a) => { const w = Q.windowOf({ range: (Number(a.minutes) || 7 * 24 * 60) * 60000, service: a.service }); return databases(db, { from: w.from, to: w.to, service: a.service ? String(a.service) : undefined }); },
   },
   {
     name: 'did_release_fix',

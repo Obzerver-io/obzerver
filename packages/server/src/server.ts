@@ -19,6 +19,7 @@ import { createIngest, type Ingest } from './ingest.js';
 import * as A from './anomalies.js';
 import * as C from './correlate.js';
 import * as I from './investigate.js';
+import * as DS from './dbservers.js';
 import { detect as detectAnomalies } from './anomalies.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
@@ -262,7 +263,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, dbservers: DS, maintenance: { retention, pruneSpanTrees } } as const;
   const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
     reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
 
@@ -645,6 +646,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/functions', async (req) => await read('queries', 'functions', w(req.query)));
   app.get<WQ>('/api/queries', async (req) => await read('queries', 'queries', w(req.query)));
   app.get<WQ>('/api/pools', async (req) => await read('queries', 'pools', w(req.query)));
+  // 0.21.4: database servers and their versions, as the apps report them.
+  app.get<WQ>('/api/databases', async (req) => { const x = w(req.query); return await read('dbservers', 'databases', { from: x.from, to: x.to, service: x.service }); });
   app.get<WQ>('/api/ratelimited', async (req) => await read('queries', 'rateLimited', w(req.query), { name: req.query.name, service: req.query.op_service }));
   app.get<WQ & IdParam>('/api/queries/:id', async (req, reply) => {
     const r = await read<{ found: boolean }>('queries', 'queryDetail', w(req.query), req.params.id);

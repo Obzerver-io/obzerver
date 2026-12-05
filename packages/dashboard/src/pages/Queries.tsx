@@ -1,9 +1,9 @@
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Database, Globe, Hourglass } from 'lucide-react';
+import { Database, Globe, Hourglass, Server } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Seg, dbLabel } from '../components/ui';
+import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Seg, dbLabel, Ago } from '../components/ui';
 
 export default function Queries() {
   const win = useWin();
@@ -16,12 +16,14 @@ export default function Queries() {
   const q = useApi<any[]>(tab === 'db' ? `/api/queries${win.q()}` : null, [win.tick, tab]);
   const o = useApi<any[]>(tab === 'http' ? `/api/outbound${win.q()}` : null, [win.tick, tab]);
   const pools = useApi<any[]>(tab === 'db' ? `/api/pools${win.q()}` : null, [win.tick, tab]);
+  const dbs = useApi<DbServer[]>(tab === 'db' ? `/api/databases${win.q()}` : null, [win.tick, tab]);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Database size={18} className="text-brand" />} title="Queries & dependencies"
         sub="Prisma calls, and statements from pg, postgres.js, mysql2, SQL Server (mssql, tedious), SQLite, Turso, Neon, PlanetScale, ioredis and MongoDB (and others over OpenTelemetry) with values taken out, plus outbound HTTP and gRPC calls."
         right={<Seg value={tab} onChange={setTab} options={[{ id: 'db', label: <span className="inline-flex items-center gap-1.5"><Database size={12} />Database</span> }, { id: 'http', label: <span className="inline-flex items-center gap-1.5"><Globe size={12} />Outbound HTTP</span> }]} />} />
-      {tab === 'db' && !!pools.data?.length && <PoolsCard rows={pools.data} />}
+      {tab === 'db' && !!dbs.data?.length && <DatabasesCard rows={dbs.data} />}
+      {tab === 'db' && !!pools.data?.length && <PoolsCard rows={pools.data} dbs={dbs.data ?? []} />}
       {tab === 'db' ? (
         <Card pad={false}>
           {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Spinner /> : (
@@ -70,8 +72,44 @@ export default function Queries() {
   );
 }
 
+interface DbServer {
+  system: string; label: string; host: string | null; db: string | null; version: string; detail: string | null; services: string[];
+  versions: string[]; previous: { version: string; changedAt: number; direction: 'upgrade' | 'downgrade' } | null; lastSeen: number;
+}
+
+/** "PostgreSQL 16.4" for one app's database system, when it talks to one version of it. */
+function versionOf(dbs: DbServer[], service: string, system: string): string | null {
+  const v = [...new Set(dbs.filter((d) => d.system === system && d.services.includes(service)).map((d) => d.version))];
+  return v.length === 1 ? v[0] : null;
+}
+
+/** The database servers the apps talk to, their versions (as the drivers learned them connecting), and upgrades. */
+function DatabasesCard({ rows }: { rows: DbServer[] }) {
+  return (
+    <Card pad={false} title={<span className="inline-flex items-center gap-2"><Server size={14} className="text-mute" />Databases</span>}
+      sub="Versions as the apps' drivers learned them while connecting">
+      <div className="flex flex-col">
+        {rows.map((d) => (
+          <div key={`${d.system}|${d.host}|${d.db}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2.5 border-t border-line first:border-t-0 text-[12.5px]">
+            <span className="pill whitespace-nowrap" title={d.detail ?? undefined}>{d.label} <span className="mono text-ink">{d.versions.length > 1 ? d.versions.join(', ') : d.version}</span></span>
+            {(d.host || d.db) && <span className="mono text-ink2">{d.host}{d.db ? <span className="text-mute">{d.host ? ' / ' : ''}{d.db}</span> : null}</span>}
+            <span className="text-mute">{d.services.join(', ')}</span>
+            {d.versions.length > 1 && <StateTag kind="warn">{d.versions.length} versions in this window</StateTag>}
+            {d.previous && (
+              <span className="ml-auto inline-flex items-center gap-1.5 text-mute" title={new Date(d.previous.changedAt).toLocaleString()}>
+                <StateTag kind={d.previous.direction === 'upgrade' ? 'neutral' : 'warn'}>{d.previous.direction === 'upgrade' ? 'upgraded' : 'downgraded'} from {d.previous.version}</StateTag>
+                <Ago ts={d.previous.changedAt} />
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 /** Waits for a free database connection: the time inside a request before its query could start. */
-function PoolsCard({ rows }: { rows: any[] }) {
+function PoolsCard({ rows, dbs }: { rows: any[]; dbs: DbServer[] }) {
   const nav = useNavigate();
   const link = useLinkQS();
   return (
@@ -81,7 +119,7 @@ function PoolsCard({ rows }: { rows: any[] }) {
         cols={[
           { key: 'p', label: 'Pool', sort: (r: any) => r.name, render: (r: any) => (
             <div>
-              <div className="flex items-center gap-2"><span className="pill whitespace-nowrap">{dbLabel(r.system)}</span><span className="text-ink2">{r.service}</span>
+              <div className="flex items-center gap-2"><span className="pill whitespace-nowrap">{dbLabel(r.system)}{versionOf(dbs, r.service, r.system) ? ` ${versionOf(dbs, r.service, r.system)}` : ''}</span><span className="text-ink2">{r.service}</span>
                 {r.share != null && r.share >= 10 && <StateTag kind="serious">saturated</StateTag>}</div>
               {r.operations?.length > 0 && (
                 <div className="text-mute text-[11px] mt-1 flex flex-wrap gap-x-2">Waited most:{r.operations.slice(0, 3).map((o: any) => (

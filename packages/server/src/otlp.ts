@@ -335,10 +335,37 @@ const exceptionMessage = (s: OtelSpan): string | null => {
   return ev ? str(ev.attrs['exception.message']) : null;
 };
 
+/** Our system names for OpenTelemetry's (microsoft.sql_server is mssql). */
+const dbSystem = (system: string) => (system === 'microsoft.sql_server' || system === 'sqlserver' ? 'mssql' : system);
+
+/**
+ * A wait for a pooled connection, as an app reports it (0.21.4): a span named "connection wait" or with
+ * obzerver.span.kind = pool, from .NET a DbConnectionInterceptor timing Open(). Its database is db.system(.name);
+ * the pool's size db.client.connection.pool.max (or obzerver.pool.size); how many waited ahead obzerver.pool.waiting.
+ */
+export const isPoolWait = (s: OtelSpan) => str(s.attrs['obzerver.span.kind']) === 'pool' || /^connection wait\b/i.test(s.name);
+
+/** A pool that ran out: SqlClient's "Timeout expired… obtaining a connection from the pool", Npgsql's exhausted pool. */
+export function poolTimeout(message: string | null): string | null {
+  if (!message) return null;
+  if (/obtaining a connection from the pool/i.test(message)) return 'mssql';
+  if (/connection pool has been exhausted/i.test(message)) return 'postgres';
+  return null;
+}
+
 /** What kind of Obzerver span an OpenTelemetry span is, and the attributes the dashboard reads. */
 function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
   const a = s.attrs;
   const system = str(first(a, 'db.system.name', 'db.system'));
+  if (isPoolWait(s)) {
+    const sys = system ? dbSystem(system) : 'db';
+    const reason = str(a['obzerver.pool.reason']);
+    return { kind: 'pool', name: `connection wait (${sys})`, attrs: {
+      system: sys, size: num(first(a, 'db.client.connection.pool.max', 'obzerver.pool.size')) ?? undefined,
+      waiting: num(a['obzerver.pool.waiting']) ?? undefined, reason: reason === 'queued' || reason === 'connecting' ? reason : undefined,
+      pool: str(a['db.client.connection.pool.name']) ?? undefined,
+    } };
+  }
   if (system) {
     const statement = str(first(a, 'db.query.text', 'db.statement'));
     const table = str(first(a, 'db.collection.name', 'db.sql.table', 'db.mongodb.collection'));
@@ -350,7 +377,7 @@ function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
     if (system === 'redis') return { kind: 'db', name: statement ? `redis ${statement.split(' ')[0].toUpperCase()}` : s.name, attrs: { system, statement: statement?.split(' ')[0].toUpperCase(), table } };
     // SQL: values taken out, named like the Node SDK names queries (SELECT orders).
     const shape = statement ? sqlShape(statement, system) : null;
-    const sqlSystem = system === 'microsoft.sql_server' || system === 'sqlserver' ? 'mssql' : system;
+    const sqlSystem = dbSystem(system);
     return { kind: 'db', name: shape ? sqlName(shape) : s.name, attrs: { system: sqlSystem, statement: shape ?? undefined, table, ...(num(a['db.response.returned_rows']) != null ? { rows: num(a['db.response.returned_rows']) } : {}) } };
   }
   if (s.kind === CLIENT && str(a['rpc.system']) === 'grpc') {
@@ -428,6 +455,8 @@ function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used
   for (const s of all) {
     const isRoot = s === entry;
     const m = isRoot ? { kind: (job ? 'job' : 'request') as SpanKind, name, attrs: {} } : spanOf(s);
+    // An Open() that found a free connection waited for nothing: left out, as the SDK leaves out waits under 1 ms.
+    if (m.kind === 'pool' && s.status !== 2 && s.end - s.start < 1) continue;
     spans.push({
       id: s.spanId, parentId: isRoot ? null : parentOf(s), name: m.name, kind: m.kind,
       start: us(Math.max(0, s.start - t0)), duration: us(Math.max(0, s.end - s.start)), self: us(selfOf(s)), count: 1,
@@ -436,6 +465,19 @@ function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used
     });
   }
 
+  // A pool that ran out shows as its exception (SqlClient's "Timeout expired… from the pool"): a failed wait from
+  // where the span began to the exception, unless the app reported its waits itself (that wait is already failed).
+  if (!spans.some((x) => x.kind === 'pool' && x.error)) {
+    for (const s of all) {
+      const ev = s.events.find((e) => e.name === 'exception' && poolTimeout(str(e.attrs['exception.message'])));
+      if (!ev) continue;
+      const sys = poolTimeout(str(ev.attrs['exception.message']))!;
+      const end = Math.min(Math.max(ev.time || s.end, s.start), s.end);
+      spans.push({ id: `${s.spanId}p`, parentId: s.spanId, name: `connection wait (${sys})`, kind: 'pool', start: us(Math.max(0, s.start - t0)), duration: us(end - s.start), self: us(end - s.start), count: 1,
+        attrs: { system: sys, reason: 'queued' }, error: (str(ev.attrs['exception.message']) ?? 'pool timeout').slice(0, 300) });
+      break;
+    }
+  }
   const failed = job ? entry.status === 2 : (status != null ? status >= 500 : entry.status === 2);
   const userId = str(first(a, 'enduser.id', 'user.id'));
   // The tenant can be set on whichever span was active when the app knew it (often a middleware's).

@@ -17,7 +17,7 @@ const calls = (n: number, ts: number) => Array.from({ length: n }, (_, i) => {
 test('errors: status-code chips, search, and the chart', async () => {
   const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0 });
   const send = async (traces: Json[], errors: Json[]) => assert.equal((await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' },
-    payload: { sdk: { name: '@obzerver/node', version: '0.21.3' }, service: { id: 'shop', version: '1.0.0', instance: 'shop:1' }, traces, errors, logs: [], runtime: [] } })).statusCode, 200);
+    payload: { sdk: { name: '@obzerver/node', version: '0.21.4' }, service: { id: 'shop', version: '1.0.0', instance: 'shop:1' }, traces, errors, logs: [], runtime: [] } })).statusCode, 200);
   // This hour: 100 calls; 3 × 500, 2 × 503, 4 × 429, 1 × 401, 1 job error. The hour before: 100 calls, 22 errors.
   await send(calls(100, now - 30e3), [
     ...Array.from({ length: 3 }, () => err(500, 'DbTimeout', 'pool exhausted', false)),

@@ -27,7 +27,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
   await t.test('accepts gzipped SDK payloads', async () => {
     const now = Date.now();
     const payload: IngestPayload = {
-      sdk: { name: '@obzerver/node', version: '0.21.3' },
+      sdk: { name: '@obzerver/node', version: '0.21.4' },
       service: { id: 'api', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
       traces: [{
         traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http', name: 'GET /x', method: 'GET', route: '/x', path: '/x', status: 500, ts: now, duration: 12,
@@ -49,7 +49,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
   });
 
   await t.test('demo history powers every read endpoint', async () => {
-    await generate(srv.ingest, { hours: 6, rpm: 20 });
+    await generate(srv.ingest, { hours: 6, rpm: 20, flat: true });
     const q = `?range=${6 * 3600e3}`;
     for (const url of ['/api/meta', `/api/overview${q}`, `/api/operations${q}`, `/api/operations${q}&kind=job`, `/api/traces${q}`, `/api/errors${q}`, `/api/logs${q}`,
       `/api/functions${q}`, `/api/queries${q}`, `/api/outbound${q}`, `/api/users${q}`, `/api/runtime${q}`, `/api/metrics${q}`, '/api/releases', `/api/map${q}`, '/api/alerts', '/api/issues', '/api/settings']) {
@@ -92,7 +92,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const call = (body: unknown) => send('POST', '/mcp', body, { authorization: `Bearer ${token}` });
     const init = (await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
     assert.equal(init.result.serverInfo.name, 'obzerver');
-    assert.equal(init.result.serverInfo.version, '0.21.3');
+    assert.equal(init.result.serverInfo.version, '0.21.4');
     assert.equal((await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
     const tools = (await call({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json().result.tools as Json[];
     assert.ok(tools.length >= 20 && tools.every((x) => x.annotations.readOnlyHint));
@@ -296,7 +296,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const locked = await createServer({ dbFile: ':memory:', password: 'pw', port: 0 });
     const h = await locked.app.inject({ url: '/healthz' });
     assert.equal(h.statusCode, 200);
-    assert.deepEqual([h.json().ok, h.json().version], [true, '0.21.3']);
+    assert.deepEqual([h.json().ok, h.json().version], [true, '0.21.4']);
     await locked.app.close();
   });
 

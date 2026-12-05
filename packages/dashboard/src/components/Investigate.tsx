@@ -131,7 +131,7 @@ interface Evidence {
   facts: { id: string; kind: string; text: string; link?: string }[];
 }
 
-const KIND_TITLE: Record<string, string> = { link: 'How they are tied', step: 'What got slower, per request', stands_out: 'What stands out', release: 'Releases around it', new_error: 'New errors around it', sample: 'Requests to open' };
+const KIND_TITLE: Record<string, string> = { link: 'How they are tied', step: 'What got slower, per request', stands_out: 'What stands out', release: 'Releases and database upgrades around it', new_error: 'New errors around it', sample: 'Requests to open' };
 const fmt = (v: number) => (v >= 1000 ? `${Math.round(v / 100) / 10} s` : `${v >= 10 ? Math.round(v) : Math.round(v * 10) / 10} ms`);
 
 /** The evidence for one anomaly group, as numbered facts, with what changed per step and what stands out. */

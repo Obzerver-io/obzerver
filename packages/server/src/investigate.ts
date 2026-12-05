@@ -6,6 +6,7 @@
 //   • The evidence bundle for an anomaly group: what stands out, which steps of each route got slower per request,
 //     releases and new errors around it, sample traces; numbered facts the AI investigation cites.
 import type { Db, Param } from './db.js';
+import { changes as dbChanges, serverName } from './dbservers.js';
 import { type AnomalyRow, type AnomalyView } from './anomalies.js';
 import { groupsOf as groupsOfRows, withGroup, type AnomalyGroup } from './correlate.js';
 
@@ -310,6 +311,11 @@ export function evidence(db: Db, groupId: number, now = Date.now()): Evidence | 
   const releases = db.all<{ service: string; version: string; first: number }>(
     `SELECT service, version, MIN(ts) first FROM traces WHERE service IN (${services.map(() => '?').join(', ')}) AND version IS NOT NULL GROUP BY service, version HAVING MIN(ts) >= ? AND MIN(ts) <= ? ORDER BY first`,
     ...services, from - 2 * 3600e3, to);
+  // A database upgraded (or downgraded) around it, as its apps reported.
+  for (const c of dbChanges(db, { from: from - 2 * 3600e3, to, services })) {
+    const m = Math.round(Math.abs(from - c.ts) / 60000);
+    fact('release', `${serverName(c)} went from ${c.from} to ${c.to} (${c.direction}) ${m} min ${c.ts <= from ? 'before this began' : 'after this began'}, as ${c.services.join(', ')} reported`, '/queries');
+  }
   for (const v of releases) {
     const m = Math.round(Math.abs(from - v.first) / 60000);
     fact('release', `${v.service} ${v.version} started serving ${m} min ${v.first <= from ? 'before this began' : 'after this began'}`, '/releases');

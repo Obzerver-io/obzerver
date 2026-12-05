@@ -1,4 +1,7 @@
 @import "tailwindcss";
+
+/* Tailwind v4 gives buttons the default cursor: anything clickable shows a pointer (a utility like cursor-default still wins). */
+@layer base { button:not(:disabled), [role="button"] { cursor: pointer; } }
 /* Scan this folder wherever the build runs from (the demo builds from packages/demo). */
 @source "./";
 
