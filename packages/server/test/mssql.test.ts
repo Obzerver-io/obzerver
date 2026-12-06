@@ -146,7 +146,7 @@ test('sessions lead to the requests that sent them (SPID, start time, app instan
   const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
   const t0 = Date.now() - 30000;
   const ingest = (instance: string, traces: Json[]) => srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
-    sdk: { name: '@obzerver/node', version: '0.22.1' }, service: { id: 'shop-api', version: '2.1.0', instance }, traces, errors: [], logs: [], runtime: [], metrics: [],
+    sdk: { name: '@obzerver/node', version: '0.22.2' }, service: { id: 'shop-api', version: '2.1.0', instance }, traces, errors: [], logs: [], runtime: [], metrics: [],
   } });
   const trace = (id: string, name: string, ts: number, spans: Json[]) => ({
     traceId: id.repeat(32).slice(0, 32), spanId: id.repeat(16).slice(0, 16), parentSpanId: null, kind: 'http', name, method: name.split(' ')[0], route: name.split(' ')[1], path: name.split(' ')[1],

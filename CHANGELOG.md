@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.22.2
+
+The SQL Server collector, part 2: deadlocks.
+
+### Added
+- **Deadlocks**, read from SQL Server's own records: the built-in `system_health` session keeps a report of every deadlock. The collector reads new ones every 30–60 s on the same read-only login, from its event files (after the file and offset it read last; from the start again if that file has rolled away) or, where those aren't readable (Azure SQL Managed Instance), its ring buffer. Nothing to set up on the server, and deadlocks from before Obzerver was connected come in too.
+- **On the SQL Server page:** a Deadlocks count among the numbers at the top, and a **Deadlocks** list grouped by the statements involved (the same deadlock again is one row), with the pattern, how often and when last. Open one for:
+  - **the pattern and its fix:** two transactions taking the same locks in **opposite order**; **read then update** in one transaction (shared locks converted); **a scan** locking more than it needs (usually a missing index); **serializable range locks**; a **parallel query** deadlocking with itself. Where it can, in this deadlock's own terms ("session 92 locked Reports, then wanted Exports; session 95 locked Exports, then wanted Reports").
+  - **a lock graph:** sessions and the locks each held and wanted.
+  - **each session:** the victim (rolled back) or the one that went on, its statement (values taken out), the locks it held and wanted on which table and index, its isolation level, how long it waited, and **the request that ran it** (by session ID and when its batch started; the report's local times are turned into UTC).
+  - **the other times it happened**, and the report as SQL Server wrote it, as an **.xdl** file that SSMS opens as its graph.
+- **The SQL Server page has tabs:** **Blocking**, **Deadlocks** and **Waits** (the tab is in the address: `/sqlserver/deadlocks`). The status and the numbers at the top stay above them, and each number opens its tab. Red counts show while something is blocked and when there were deadlocks in the window. Older `?episode=` and `?deadlock=` links open the right tab.
+- **A request's page** says when its query was the **victim of a deadlock** (error 1205), or was in one and went on, with a link to it.
+- **MCP:** `sqlserver_deadlocks` (the groups, or one deadlock with each side and its request); Ask Obzeri can use it.
+- **API:** `GET /api/sqlserver/deadlocks`, `/deadlocks/:id`, `/deadlocks/:id/xdl`, and `GET /api/executions/:id/deadlocks`.
+- **The demo** has deadlocks every few hours: an export (UPDATE Reports, then INSERT Exports) against a report deletion (DELETE Exports, then DELETE Reports).
+- `scripts/mssql-check.ts` makes a real deadlock between two jobs and checks the collector reads it, with both sessions, the victim tied to the job that got error 1205, the pattern, and the .xdl.
+
 ## v0.22.1
 
 Small changes to how you find your way around: connecting an app gets its own place, for every language Obzerver

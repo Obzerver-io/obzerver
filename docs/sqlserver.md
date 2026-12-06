@@ -8,8 +8,8 @@ It is not a replacement for SSMS or a DBA's tools. It answers the questions an a
 is this request slow? who is it waiting on? which request left a transaction open?*) and ties every SQL Server
 session to the request that sent its statement.
 
-0.22.0 covers blocking and wait stats. Deadlocks, plans and plan regressions (Query Store), and resources and anomaly
-detection on blocking and waits come in the next releases.
+It covers blocking, wait stats (0.22.0) and deadlocks (0.22.2). Plans and plan regressions (Query Store), and resources
+and anomaly detection on blocking and waits come in the next releases.
 
 ## Set it up
 
@@ -26,7 +26,8 @@ GRANT VIEW SERVER STATE TO obzerver;
 
 That is all it needs: no database user, no access to any data. It connects to `master` (or the database you name)
 and reads `sys.dm_exec_sessions`, `sys.dm_exec_requests`, `sys.dm_exec_connections`, `sys.dm_exec_sql_text`,
-`sys.dm_os_wait_stats` and `sys.dm_os_sys_info`. Its session runs with `SET LOCK_TIMEOUT 2000`,
+`sys.dm_os_wait_stats` and `sys.dm_os_sys_info`, and the deadlock reports of the built-in `system_health` session
+(`sys.fn_xe_file_target_read_file`, or its ring buffer on Managed Instance). Its session runs with `SET LOCK_TIMEOUT 2000`,
 `SET DEADLOCK_PRIORITY LOW` and `READ UNCOMMITTED`, so it can't become part of the blocking it watches.
 
 If the login can change data (a sysadmin, `db_owner`, `db_datawriter`…), it still works, and the dashboard says so.
@@ -78,11 +79,26 @@ task waiting the whole time). The table has each wait type with what it means, i
 spent waiting for a CPU, and the change from the same length of time before. A restart or `DBCC SQLPERF(…, CLEAR)`
 resets the counters: the collector notices and starts measuring again.
 
+**Deadlocks** (0.22.2): SQL Server already records every deadlock in its built-in `system_health` session, so there is
+nothing to set up, and deadlocks from before Obzerver was connected come in too (as far back as the server keeps
+them, typically days). The collector reads new reports every 30 seconds to a minute. Deadlocks between the same
+statements are one row, with how often and when last. Open one for:
+- what it is and what usually fixes it: **opposite lock order** (two code paths taking the same locks in reverse),
+  **read then update** in one transaction (shared locks converted), **a scan** (page or table locks: usually a missing
+  index), **serializable range locks** (TransactionScope's default), or a **parallel query** deadlocking with itself.
+  In this deadlock's own terms where it can: "session 92 locked Reports, then wanted Exports; session 95…";
+- a graph of who held which lock and wanted which;
+- each session: victim or not, its statement, the locks it held and wanted (on which table and index), its isolation
+  level, how long it waited, and the request that ran it;
+- the other times it happened, and the report as SQL Server wrote it (**.xdl**: SSMS opens it as its graph).
+
+A request that was a deadlock victim says so on its page (error 1205), with a link to the deadlock.
+
 **On a request's page**: when one of its statements was caught in blocking (as the one waiting or the one holding
 others up), a line says so and links to the episode.
 
 **Over MCP and in Ask Obzeri**: `sqlserver_blocking` (the chains now and the episodes, or one episode with every
-session it held up) and `sqlserver_waits`.
+session it held up), `sqlserver_deadlocks` and `sqlserver_waits`.
 
 ## How sessions lead to requests
 
@@ -111,6 +127,7 @@ app, and the link to the request appears in the history once it has finished.
 | `mssql_servers` | the servers, their status and the latest snapshot | until removed |
 | `mssql_blocking` | blocking episodes (with the chain at its worst and the sessions held up) | `OBZERVER_RETENTION_DAYS`, an ongoing one until it ends |
 | `mssql_waits` | wait-stats deltas, one row per wait type that changed per sample | `OBZERVER_RETENTION_DAYS` |
+| `mssql_deadlocks` | deadlock reports, parsed (and the report itself, for the .xdl) | `OBZERVER_RETENTION_DAYS` |
 
 Removing a server deletes what was collected from it.
 
@@ -129,6 +146,7 @@ node scripts/mssql-check.ts --url 'mssql://sa:Secret123!@localhost:1433'   # a s
 It sets up a test database and a read-only login (and confirms the login can't read or change data), starts an
 Obzerver server collecting from it every 2 seconds, and runs a small app with the Node SDK where one job holds a
 transaction open while two others wait on it. Then it checks the live chain, the episode afterwards with each session
-tied to its job, the session IDs on the SDK's spans, the lock waits in the wait stats, and the connection test's
+tied to its job, the session IDs on the SDK's spans, a real deadlock between two jobs (read from `system_health`, the
+victim tied to the job that got error 1205), the lock waits in the wait stats, and the connection test's
 answers for the read-only login, an admin login and a login without `VIEW SERVER STATE`. On Apple Silicon, Docker
 Desktop runs the image with Rosetta. The first run pulls the image (about 1.5 GB).

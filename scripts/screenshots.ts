@@ -160,7 +160,11 @@ async function main() {
   await shot('anomalies', '/anomalies?range=24h');
   // 0.21.2: a group's evidence (the pool saturation), and an error's "what stands out" and release fix.
   await shot('anomaly-evidence', '/anomalies?range=24h', async () => {
-    const card = page.locator('section.card', { hasText: 'Calls are waiting for a free database connection' }).filter({ hasText: 'things unusual together' }).first();
+    // The demo's baselines follow the time of day: at some hours the pool saturation is grouped with what rose with
+    // it, at others it stands alone. Prefer the group; take it alone otherwise.
+    const pool = page.locator('section.card', { hasText: 'Calls are waiting for a free database connection' });
+    const grouped = pool.filter({ hasText: 'things unusual together' });
+    const card = (await grouped.count()) ? grouped.first() : pool.first();
     await card.getByRole('button', { name: /Investigate/ }).click();
     await wait(1500);
     await card.evaluate((el: DomEl) => el.scrollIntoView({ block: 'start' }));
@@ -196,7 +200,7 @@ async function main() {
   });
   // SQL Server (0.22.0): who blocks whom right now, each session tied to its request; then what the server waits on.
   await shot('sqlserver', '/sqlserver?range=24h&mode=advanced');
-  await shot('sqlserver-waits', '/sqlserver?range=24h&mode=advanced', async () => {
+  await shot('sqlserver-waits', '/sqlserver/waits?range=24h&mode=advanced', async () => {
     await page.locator('text=What SQL Server waits on').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await page.mouse.wheel(0, -20);
     await wait(500);
@@ -215,6 +219,14 @@ async function main() {
   await shot('service-map', '/map?range=24h');
   await shot('slo', '/slos?range=24h');
   await shot('integrations', '/integrations');
+  // 0.22.2: a deadlock, opened.
+  const dls = await (await fetch(`${BASE}/api/sqlserver/deadlocks?range=86400000`)).json() as { groups: Array<{ lastId: number }> };
+  if (dls.groups[0]) {
+    await shot('sqlserver-deadlock', `/sqlserver/deadlocks?range=24h&mode=advanced&deadlock=${dls.groups[0].lastId}`, async () => {
+      await page.locator('text=Deadlock:').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+      await wait(500);
+    });
+  }
   // 0.22.1: connecting an app on its own page, by language and framework.
   await shot('setup', '/setup?mode=advanced');
   await shot('api-keys', '/settings?mode=advanced', async () => {

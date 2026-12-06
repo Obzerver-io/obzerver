@@ -15,7 +15,9 @@
 //   4. checks what the collector saw: the live chain (the idle head with its open transaction, the two blocked
 //      sessions with their lock waits and statements), the blocking episode afterwards, each session tied to the job
 //      that sent its statement by session ID, lock waits in the wait stats, and the connection test's answers for the
-//      read-only login, an admin login (a warning) and a login without VIEW SERVER STATE (an error saying what to grant).
+//      read-only login, an admin login (a warning) and a login without VIEW SERVER STATE (an error saying what to grant);
+//   5. (0.22.2) two more jobs deadlock on purpose: the collector reads the report from system_health, with both
+//      sessions, the victim tied to the job that got error 1205, the pattern, and the .xdl download.
 //
 // On Apple Silicon, Docker Desktop runs the image with Rosetta (Settings → General → "Use Rosetta"). The first run
 // pulls the image (about 1.5 GB). Exit code 0 when every check passes.
@@ -104,8 +106,23 @@ if (flag('app')) {
   await sleep(Number(opt('hold') ?? 9000));
   commit();
   await Promise.all([holding, blockedWrite, blockedRead]);
+  // 0.22.2: a deadlock. Each job locks one row, then wants the other's.
+  const a = await connect(t), b = await connect(t);
+  const dlIds = { a: await spid(a), b: await spid(b) };
+  process.stdout.write(`DLSPIDS ${JSON.stringify(dlIds)}\n`);
+  const upd = (c: Conn, sku: string) => c.run('UPDATE dbo.Stock SET qty = qty + @n WHERE sku = @sku', [['n', 'int', 0], ['sku', 'nvarchar', sku]]);
+  const outcome: Record<string, string> = {};
+  const side = (name: string, c: Conn, first: string, second: string, lead: number) => obzerver.job(name, async () => {
+    await c.run('BEGIN TRANSACTION');
+    await upd(c, first);
+    await sleep(lead);
+    try { await upd(c, second); await c.run('COMMIT TRANSACTION'); outcome[name] = 'committed'; }
+    catch (e) { outcome[name] = /deadlock/i.test(String((e as Error).message)) ? 'victim' : String((e as Error).message); await c.run('IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION').catch(() => {}); throw e; }
+  })().catch(() => {});
+  await Promise.all([side('deadlock-a', a, 'A-100', 'B-200', 600), side('deadlock-b', b, 'B-200', 'A-100', 900)]);
+  process.stdout.write(`DLOUTCOME ${JSON.stringify(outcome)}\n`);
   await obzerver.flush();
-  for (const c of [holder, writer, reader]) c.close();
+  for (const c of [holder, writer, reader, a, b]) c.close();
   process.stdout.write('APP DONE\n');
   process.exit(0);
 }
@@ -264,7 +281,30 @@ try {
     check(back.some((x: Json) => x.role === 'blocked' && x.id === ep.id), 'the job\'s page links back to the episode', back);
   }
 
-  // ---- 5. wait stats
+  // ---- 5. deadlocks (0.22.2), read from system_health
+  const dlSpids = JSON.parse(/DLSPIDS (.*)/.exec(out)?.[1] ?? '{}') as { a: number; b: number };
+  const dlOutcome = JSON.parse(/DLOUTCOME (.*)/.exec(out)?.[1] ?? '{}') as Record<string, string>;
+  check(Object.values(dlOutcome).sort().join() === 'committed,victim', 'the app\'s two jobs deadlocked: one was the victim, the other committed', dlOutcome);
+  step('Waiting for the collector to read the deadlock from system_health (it reads every 30 s)…');
+  let dl: Json | null = null;
+  for (let i = 0; i < 90 && !dl; i++) {
+    const l = await get(`/api/sqlserver/deadlocks?range=${10 * 60000}`);
+    if (l.groups?.length) dl = await get(`/api/sqlserver/deadlocks/${l.groups[0].lastId}`); else await sleep(1000);
+  }
+  if (check(!!dl, 'deadlocks: the report was read', null)) {
+    const sessions = dl!.processes.map((p: Json) => p.session).sort();
+    check(sessions.join() === [dlSpids.a, dlSpids.b].sort().join(), 'deadlocks: both sessions, by session ID', { sessions, dlSpids });
+    const victimJob = Object.entries(dlOutcome).find(([, v]) => v === 'victim')?.[0];
+    const v = dl!.processes.find((p: Json) => p.victim);
+    check(v?.link?.execution?.operation === victimJob, 'deadlocks: the victim leads to the job that got error 1205', { victim: v?.session, link: v?.link, victimJob });
+    check(dl!.processes.every((p: Json) => p.link?.execution), 'deadlocks: both sides lead to their jobs', dl!.processes.map((p: Json) => p.link));
+    check(dl!.pattern === 'opposite-order' && /Stock/.test(dl!.here ?? ''), 'deadlocks: opposite lock order, on Stock', { pattern: dl!.pattern, here: dl!.here });
+    check(dl!.processes.every((p: Json) => p.statement === 'UPDATE dbo.Stock SET qty = qty + ? WHERE sku = ?'), 'deadlocks: the statements, values taken out', dl!.processes.map((p: Json) => p.statement));
+    const xdl = await (await fetch(`${base}/api/sqlserver/deadlocks/${dl!.id}/xdl`)).text();
+    check(/^<deadlock[\s>]/.test(xdl), 'deadlocks: the .xdl download is the report SSMS opens');
+  }
+
+  // ---- 6. wait stats
   let waits: Json | null = null;
   for (let i = 0; i < 30; i++) {
     waits = await get(`/api/sqlserver/waits?range=${10 * 60000}`);

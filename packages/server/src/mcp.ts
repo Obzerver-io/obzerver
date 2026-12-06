@@ -1,6 +1,7 @@
 // Read-only MCP server (Streamable HTTP, stateless JSON responses).
 import { databases } from './dbservers.js';
 import * as MS from './mssql.js';
+import * as DL from './mssqldeadlock.js';
 import * as Q from './queries.js';
 import { verifyFix } from './issues.js';
 import type { Db } from './db.js';
@@ -253,6 +254,19 @@ const TOOLS: Tool[] = [
         now: live.chains.map((c) => ({ blocked: c.blocked, maxWaitMs: c.maxWaitMs, cycle: c.cycle || undefined, head: mcpNode(c.head) })),
         episodes: MS.blocking(db, { server: a.server, from: now - (Number(a.minutes) || 1440) * 60000, to: now, limit: 50, now }).map(mcpEpisode),
       };
+    },
+  },
+  {
+    name: 'sqlserver_deadlocks',
+    description: 'SQL Server deadlocks, from the SQL Server collector (system_health\'s deadlock reports): grouped by the statements involved, with how often, when last, the pattern (opposite lock order, read-then-update, a scan, serializable range locks, parallelism) and what usually fixes it. deadlockId: one deadlock with each session (victim or not, statement, lock held and wanted, table and index, isolation level) and the request that ran it.',
+    inputSchema: schema({ server: { type: 'string' }, minutes: { type: 'number', description: 'Default 1440' }, deadlockId: { type: 'number' } }),
+    run: (db, a) => {
+      if (a.deadlockId) {
+        const d = DL.deadlock(db, Number(a.deadlockId));
+        return d ? { ...d, processes: d.processes.map(({ link, ...p }) => ({ ...p, ...mcpLink(link) })) } : { error: 'No such deadlock' };
+      }
+      const now = Date.now();
+      return DL.deadlocks(db, { server: a.server, from: now - (Number(a.minutes) || 1440) * 60000, to: now });
     },
   },
   {

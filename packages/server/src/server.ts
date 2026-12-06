@@ -21,6 +21,7 @@ import * as C from './correlate.js';
 import * as I from './investigate.js';
 import * as DS from './dbservers.js';
 import * as MS from './mssql.js';
+import * as DL from './mssqldeadlock.js';
 import { CollectorManager, testConnection, type Connect as MssqlConnect } from './mssqlcollector.js';
 import { detect as detectAnomalies } from './anomalies.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
@@ -289,7 +290,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, dbservers: DS, mssql: MS, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, dbservers: DS, mssql: MS, mssqldeadlock: DL, maintenance: { retention, pruneSpanTrees } } as const;
   const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
     reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
 
@@ -723,6 +724,16 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<IdParam>('/api/sqlserver/blocking/:id', async (req, reply) => (await read('mssql', 'blockingEpisode', Number(req.params.id))) ?? notFound(reply));
   app.get<SrvQ>('/api/sqlserver/waits', async (req) => await read('mssql', 'waits', srvWin(req.query)));
   app.get<IdParam>('/api/executions/:id/sqlserver', async (req) => await read('mssql', 'blockingForExecution', Number(req.params.id)));
+  // 0.22.2: deadlocks.
+  app.get<SrvQ>('/api/sqlserver/deadlocks', async (req) => await read('mssqldeadlock', 'deadlocks', srvWin(req.query)));
+  app.get<IdParam>('/api/sqlserver/deadlocks/:id', async (req, reply) => (await read('mssqldeadlock', 'deadlock', Number(req.params.id))) ?? notFound(reply));
+  /** The report as SQL Server wrote it: save as .xdl and SSMS draws its graph. */
+  app.get<IdParam>('/api/sqlserver/deadlocks/:id/xdl', async (req, reply) => {
+    const xml = await read('mssqldeadlock', 'deadlockXml', Number(req.params.id));
+    if (!xml) return notFound(reply);
+    return reply.header('content-type', 'application/xml').header('content-disposition', `attachment; filename="deadlock-${req.params.id}.xdl"`).send(xml);
+  });
+  app.get<IdParam>('/api/executions/:id/deadlocks', async (req) => await read('mssqldeadlock', 'deadlocksForExecution', Number(req.params.id)));
   app.get<WQ>('/api/ratelimited', async (req) => await read('queries', 'rateLimited', w(req.query), { name: req.query.name, service: req.query.op_service }));
   app.get<WQ & IdParam>('/api/queries/:id', async (req, reply) => {
     const r = await read<{ found: boolean }>('queries', 'queryDetail', w(req.query), req.params.id);

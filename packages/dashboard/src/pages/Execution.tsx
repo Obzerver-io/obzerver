@@ -19,6 +19,7 @@ export default function Execution() {
   const { data, error } = useApi<any>(`/api/executions/${id}`, [id]);
   // 0.22.0: SQL Server blocking its statements were caught in (as the one waiting, or the one holding others up).
   const sqlBlocking = useApi<SqlBlock[]>(`/api/executions/${id}/sqlserver`, [id]);
+  const sqlDeadlocks = useApi<SqlDeadlock[]>(`/api/executions/${id}/deadlocks`, [id]);
   const [creating, setCreating] = useState(false);
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
@@ -76,7 +77,7 @@ export default function Execution() {
           )}
         </div>
       </div>
-      {!!sqlBlocking.data?.length && <SqlBlocking rows={sqlBlocking.data} />}
+      {(!!sqlBlocking.data?.length || !!sqlDeadlocks.data?.length) && <SqlBlocking rows={sqlBlocking.data ?? []} deadlocks={sqlDeadlocks.data ?? []} />}
 
       {/* A request with a body: Request details takes two columns, the other two cards stack beside it.
           Otherwise the three cards sit side by side at the same height. */}
@@ -370,7 +371,9 @@ const RPC_TYPES: Record<string, string> = { unary: 'unary (one message each way)
 interface SqlBlock { id: number; server: string; role: 'blocked' | 'blocker'; session: number; start: number; waitMs: number | null; waitType: string | null }
 
 /** Links to the SQL Server blocking this request was part of: it waited on another session, or held others up. */
-function SqlBlocking({ rows }: { rows: SqlBlock[] }) {
+interface SqlDeadlock { id: number; server: string; ts: number; victim: boolean; session: number }
+
+function SqlBlocking({ rows, deadlocks }: { rows: SqlBlock[]; deadlocks: SqlDeadlock[] }) {
   const link = useLinkQS();
   return (
     <div className="card px-3.5 py-2.5 flex flex-col gap-1.5 text-[12.5px]" style={{ borderColor: '#5a3a2a' }}>
@@ -380,7 +383,16 @@ function SqlBlocking({ rows }: { rows: SqlBlock[] }) {
           {r.role === 'blocked'
             ? <span>Its query was blocked on SQL Server{r.waitMs ? <> for at least <b className="text-ink">{ms(r.waitMs)}</b></> : null}{r.waitType ? <> (<span className="mono">{r.waitType}</span>)</> : null}: session {r.session} waited on another session.</span>
             : <span>Its session {r.session} held up other SQL Server sessions{r.waitMs ? <>, the longest for <b className="text-ink">{ms(r.waitMs)}</b></> : null}.</span>}
-          <Link className="link" to={link(`/sqlserver?server=${enc(r.server)}&episode=${r.id}`)}>See the blocking →</Link>
+          <Link className="link" to={link(`/sqlserver/blocking?server=${enc(r.server)}&episode=${r.id}`)}>See the blocking →</Link>
+        </div>
+      ))}
+      {deadlocks.map((r) => (
+        <div key={`dl${r.id}:${r.session}`} className="flex flex-wrap items-center gap-2">
+          <Lock size={13} style={{ color: r.victim ? '#ff8a8a' : '#ffb38a' }} />
+          {r.victim
+            ? <span>Its query was <b className="text-ink">the victim of a deadlock</b> on SQL Server: session {r.session} was rolled back (error 1205).</span>
+            : <span>Its query was in a deadlock on SQL Server (session {r.session}); the other side was rolled back.</span>}
+          <Link className="link" to={link(`/sqlserver/deadlocks?server=${enc(r.server)}&deadlock=${r.id}`)}>See the deadlock →</Link>
         </div>
       ))}
     </div>

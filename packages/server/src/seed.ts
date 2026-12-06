@@ -9,7 +9,7 @@ import { weekdayFactor } from './history.js';
 import type { Db } from './db.js';
 import { saveSlo } from './slos.js';
 import { savePage, createIncident, updateIncident } from './status.js';
-import { seedSqlServer, type BlockingScenario } from './mssqlseed.js';
+import { seedSqlServer, type BlockingScenario, type DeadlockScenario } from './mssqlseed.js';
 
 const hex = (n: number): string => crypto.randomBytes(n).toString('hex');
 let seed = 42;
@@ -23,6 +23,8 @@ const rnd2 = (): number => { seed2 = (seed2 * 1664525 + 1013904223) % 4294967296
 const logn2 = (median: number, spread = 0.5): number => median * Math.exp(spread * Math.sqrt(-2 * Math.log(rnd2() + 1e-9)) * Math.cos(2 * Math.PI * rnd2()));
 /** The blocking the last run generated (exports holding up sales reports), for seedConfig to turn into the collector's view. */
 export const blockingScenarios: BlockingScenario[] = [];
+/** The deadlocks the last run generated (an export and a report deletion taking the same two locks in opposite order). */
+export const deadlockScenarios: DeadlockScenario[] = [];
 const ALNUM = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789';
 /** A Stripe-style object id: prefix plus 20 letters and digits. */
 const stripeId = (prefix: string): string => prefix + Array.from({ length: 20 }, () => ALNUM[Math.floor(rnd() * ALNUM.length)]).join('');
@@ -228,7 +230,7 @@ export async function generate(ingest: Ingest, opts: GenerateOptions = {}): Prom
 
 async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true, late = false }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
   const start = now - hours * 3600e3;
-  if (!late) { blockingScenarios.length = 0; seed2 = 22; }
+  if (!late) { blockingScenarios.length = 0; deadlockScenarios.length = 0; seed2 = 22; }
   const release = releaseAt ?? now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
   const batches = new Map<string, Batch>();
   const batchFor = (service: string, version: string, instance: string): Batch => {
@@ -359,6 +361,47 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         parentSpanId: null, method: 'GET', route: 'api/reports/sales', path: '/api/reports/sales', status: 200, userId: USERS[Math.floor(rnd2() * USERS.length)], failed: false }));
     }
     blockingScenarios.push(scenario);
+  }
+
+  /**
+   * 0.22.2: a deadlock. An export marks its report (UPDATE Reports) and then records the export (INSERT Exports);
+   * deleting a report removes its exports first (DELETE Exports) and then the report (DELETE Reports). Run at the same
+   * moment on the same report, each holds the row the other needs next. SQL Server ends one (error 1205); the other
+   * goes on once the victim's locks are released.
+   */
+  function reportsDeadlock(ts: number, exportIsVictim: boolean): void {
+    const a = 52 + Math.floor(rnd2() * 70), b = a + 3;
+    const markSql = 'UPDATE [dbo].[Reports] SET [LastExportAt] = ? WHERE [Id] = ?';
+    const insSql = 'INSERT INTO [dbo].[Exports] ([ReportId], [Format], [RequestedBy]) VALUES (?, ?, ?)';
+    const delExpSql = 'DELETE FROM [dbo].[Exports] WHERE [ReportId] = ?';
+    const delRepSql = 'DELETE FROM [dbo].[Reports] WHERE [Id] = ?';
+    const detect = 5000 + rnd2() * 300; // the deadlock monitor runs every 5 s
+    const sc: DeadlockScenario = { ts: ts + detect + 40, sides: [] };
+    const side = (op: string, route: string, method: string, ctrl: string, spid: number, first: string, firstName: string, second: string, secondName: string, victim: boolean, start: number) => {
+      const traceId = hex(16);
+      const t = new TraceBuilder(op);
+      const h = t.add(t.root, ctrl, 'handler', 0, undefined, { advance: false });
+      t.cursor = h.start + 0.3;
+      const s1 = t.add(h, firstName, 'db', logn2(2.5, 0.3), { system: 'mssql', statement: first, spid });
+      const waited = detect - (s1.start + s1.duration) + (victim ? 0 : 60);
+      const s2 = t.add(h, secondName, 'db', waited, { system: 'mssql', statement: second, spid });
+      const msg = `Transaction (Process ID ${spid}) was deadlocked on lock resources with another process and has been chosen as the deadlock victim. Rerun the transaction.`;
+      if (victim) s2.error = `SqlException: ${msg}`;
+      t.close(h, 0.4);
+      const total = t.finish(t.cursor + 0.3);
+      const batch = batchFor('reports-api', '3.1.0', 'reports-api-5f8c:1');
+      const tr = baseTrace(t, { traceId, kind: 'http', name: op, ts: Math.round(start), duration: total, parentSpanId: null, method, route, path: route.replace('{id}', String(300 + Math.floor(rnd2() * 400))),
+        status: victim ? 500 : 200, userId: USERS[Math.floor(rnd2() * USERS.length)], failed: victim });
+      if (victim) {
+        Object.assign(tr, { errorClass: 'SqlException', errorMessage: msg });
+        log(batch, start + total, 'error', `Failed executing DbCommand: ${msg}`, traceId, h.id, 'Microsoft.EntityFrameworkCore.Database.Command');
+      }
+      batch.traces.push(tr);
+      sc.sides.push({ session: spid, victim, batchStart: start + s2.start, firstStart: start + s1.start, first, second, op, waitMs: Math.round(waited) });
+    };
+    side('POST api/reports/{id}/export', 'api/reports/{id}/export', 'POST', 'ExportsController.Create', a, markSql, 'UPDATE Reports', insSql, 'INSERT Exports', exportIsVictim, ts);
+    side('DELETE api/reports/{id}', 'api/reports/{id}', 'DELETE', 'ReportsController.Delete', b, delExpSql, 'DELETE Exports', delRepSql, 'DELETE Reports', !exportIsVictim, ts + 8 + rnd2() * 20);
+    deadlockScenarios.push(sc);
   }
 
   /** The accounts service: Prisma on PostgreSQL. Each Prisma call is an "orm" span with the SQL it ran under it. */
@@ -784,6 +827,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     for (let i = 0; i < Math.round(n * 0.15); i++) billingCall(null, m + rnd() * 60000, hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false);
     for (let i = 0; i < Math.round(n * 0.08); i++) reportsCall(m + rnd() * 60000, chance(0.9) ? pick(USERS) : null);
     // Every hour and three quarters or so, an export holds up the sales reports for a while.
+    // About every three hours, an export and a report deletion deadlock.
+    if (Math.floor(m / 60000) % 173 === 41) reportsDeadlock(m + rnd2() * 50000, rnd2() < 0.7);
     if (Math.floor(m / 60000) % 107 === 0 && m < now - 15 * 60000) reportsBlocking(m + rnd2() * 30000, Math.min(95000, Math.max(4000, logn2(16000, 0.7))), 1 + Math.floor(rnd2() * 4));
     for (let i = 0; i < Math.round(n * 0.07); i++) accountsCall(m + rnd() * 60000, chance(0.8) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.05); i++) blogCall(m + rnd() * 60000, chance(0.3) ? pick(USERS) : null);
@@ -888,7 +933,7 @@ const DATABASES: Record<string, WireDatabase[] | undefined> = (() => {
 
 export function seedConfig(db: Db): void {
   // 0.22.0: a SQL Server the collector "polls": the reports database, with the blocking generated above and a day of wait stats.
-  seedSqlServer(db, blockingScenarios);
+  seedSqlServer(db, blockingScenarios, deadlockScenarios);
   // The shop's database was upgraded from PostgreSQL 15.8 three days ago.
   if (!db.get("SELECT 1 FROM db_servers WHERE host = 'db-primary.internal' AND version = '15.8'")) {
     const now = Date.now(), at = now - 3 * 86400e3 - 4 * 3600e3;

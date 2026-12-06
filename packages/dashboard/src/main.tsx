@@ -136,6 +136,7 @@ function App() {
             <Route path="queries" element={<Queries />} />
             <Route path="queries/:id" element={<QueryDetail />} />
             <Route path="sqlserver" element={<SqlServer />} />
+            <Route path="sqlserver/:tab" element={<SqlServer />} />
             <Route path="outbound/:id" element={<OutboundDetail />} />
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:id" element={<UserDetail />} />

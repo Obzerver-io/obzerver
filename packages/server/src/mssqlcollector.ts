@@ -7,6 +7,7 @@ import {
   SESSION_SETUP, SQL_INFO, SQL_UPTIME, SQL_BLOCKING, SQL_WAITS, parseInfo, infoProblem, parseSessions, recordBlocking, parseWaits, waitDeltas, recordWaits,
   saveStatus, targets, syncEnvTargets, targetsFromEnv, productName, type DmvRow, type MssqlTarget, type ServerInfo, type ServerStatus, type WaitBase,
 } from './mssql.js';
+import { deadlockFileSql, SQL_DEADLOCKS_RING, recordDeadlocks, cursorOf, saveCursor } from './mssqldeadlock.js';
 
 /** A connection that runs a batch and hands back its rows (a column name → value object per row). */
 export interface DmvSource {
@@ -109,6 +110,9 @@ export class Collector {
   private timers: NodeJS.Timeout[] = [];
   private busy = false;
   private waitsBusy = false;
+  private dlBusy = false;
+  /** system_health's event files can't be read here (Managed Instance): its ring buffer instead. */
+  private dlRing = false;
   private base: WaitBase | null = null;
   private fails = 0;
   private nextConnect = 0;
@@ -123,8 +127,10 @@ export class Collector {
     const tick = (fn: () => Promise<void>, s: number) => { const t = setInterval(() => { void fn(); }, s * 1000); t.unref(); this.timers.push(t); };
     tick(() => this.pollBlocking(), this.target.intervalS);
     tick(() => this.pollWaits(), this.target.waitsS);
-    // The first poll right away, and the first wait sample (the base the next one is measured against).
-    void this.pollBlocking().then(() => this.pollWaits());
+    tick(() => this.pollDeadlocks(), Math.max(this.target.waitsS, 30));
+    // The first poll right away, the first wait sample (the base the next one is measured against), and the
+    // deadlocks system_health has kept so far.
+    void this.pollBlocking().then(() => this.pollWaits()).then(() => this.pollDeadlocks());
   }
 
   stop(): void {
@@ -190,6 +196,23 @@ export class Collector {
     }
   }
 
+  async pollDeadlocks(): Promise<void> {
+    if (this.dlBusy || this.stopped) return;
+    this.dlBusy = true;
+    try {
+      const src = await this.source();
+      if (!src) return;
+      const r = await readDeadlocks(src, this.withDb, this.target.id, this.dlRing);
+      this.dlRing = r.source === 'ring';
+      if (r.added) this.log(`sqlserver [${this.target.name}]: ${r.added} new deadlock${r.added === 1 ? '' : 's'}`);
+    } catch (e) {
+      // Deadlocks are an extra: a failure here doesn't stop blocking and waits.
+      if (!this.stopped) this.log(`sqlserver [${this.target.name}]: can't read deadlocks: ${explainError(e, this.target)}`);
+    } finally {
+      this.dlBusy = false;
+    }
+  }
+
   async pollWaits(): Promise<void> {
     if (this.waitsBusy || this.stopped) return;
     this.waitsBusy = true;
@@ -210,6 +233,33 @@ export class Collector {
       this.waitsBusy = false;
     }
   }
+}
+
+export interface DeadlockPoll { added: number; source: 'file' | 'ring' }
+
+/** Read the deadlock reports system_health recorded since the last read, and keep the new ones. */
+export async function readDeadlocks(src: DmvSource, withDb: WithDb, server: string, ring: boolean): Promise<DeadlockPoll> {
+  let fileError: unknown = null;
+  if (!ring) {
+    const cur = withDb((db) => cursorOf(db, server));
+    let rows: DmvRow[] | null = null;
+    try { rows = await src.query(deadlockFileSql(cur.file, cur.offset)); }
+    catch (e) {
+      fileError = e;
+      // The file read last time may have rolled away: read what is there now (reports already kept are skipped).
+      if (cur.file) { try { rows = await src.query(deadlockFileSql(null, null)); fileError = null; } catch { /* the ring buffer, then */ } }
+    }
+    if (rows) {
+      const added = withDb((db) => recordDeadlocks(db, server, rows!));
+      const last = rows[rows.length - 1];
+      if (last?.file_name) withDb((db) => saveCursor(db, server, String(last.file_name), Number(last.file_offset)));
+      return { added, source: 'file' };
+    }
+  }
+  try {
+    const rows = await src.query(SQL_DEADLOCKS_RING);
+    return { added: withDb((db) => recordDeadlocks(db, server, rows)), source: 'ring' };
+  } catch (e) { throw fileError ?? e; }
 }
 
 const configKey = (t: MssqlTarget) => JSON.stringify([t.host, t.port, t.user, t.password, t.database, t.encrypt, t.trustServerCertificate, t.intervalS, t.waitsS, t.minWaitMs]);

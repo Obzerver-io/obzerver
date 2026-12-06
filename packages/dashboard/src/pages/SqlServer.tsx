@@ -2,9 +2,9 @@
 // window (each episode with the sessions it held up), and what the server waits on, with every session tied to the
 // app and request that sent its statement.
 import { useEffect, useState, type ReactNode } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Server, Lock, Hourglass, Pencil, Plus, Trash2, PlugZap, CornerDownRight, ArrowRight, CircleAlert, CircleCheck, Activity } from 'lucide-react';
-import { api, useApi } from '../lib/api';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Server, Lock, Swords, Download, Lightbulb, Hourglass, Pencil, Plus, Trash2, PlugZap, CornerDownRight, ArrowRight, CircleAlert, CircleCheck, Activity } from 'lucide-react';
+import { api, useApi, currentProject } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Stat, Ago, HoverTip, Modal, Field, CopyButton, ShareBar } from '../components/ui';
@@ -46,7 +46,7 @@ interface Waits {
   types: Array<{ type: string; category: Cat; help: string | null; waitMs: number; signalMs: number; tasks: number; share: number; avgMs: number | null; signalShare: number; prevWaitMs: number | null }>;
   signalShare: number; totalWaitMs: number; coveredMs: number;
 }
-interface Summary { blockedNow: number; maxWaitNowMs: number; episodes: number; blockedTimeMs: number; worstWaitMs: number; topCategory: { category: Cat; label: string; share: number } | null }
+interface Summary { deadlocks: number; blockedNow: number; maxWaitNowMs: number; episodes: number; blockedTimeMs: number; worstWaitMs: number; topCategory: { category: Cat; label: string; share: number } | null }
 
 const CAT_COLOR: Record<Cat, string> = { lock: '#d03b3b', io: '#3987e5', cpu: '#c98500', memory: '#9085e9', latch: '#d55181', network: '#199e70', parallelism: '#6fc8e8', other: '#82829a' };
 const CAT_LABEL: Record<Cat, string> = { lock: 'Locks', io: 'Disk I/O', cpu: 'CPU', memory: 'Memory', latch: 'Latches', network: 'Network (client)', parallelism: 'Parallelism', other: 'Other' };
@@ -99,7 +99,16 @@ function ServerScreen({ s }: { s: ServerView }) {
   const live = useApi<Live>(`/api/sqlserver/live?server=${encodeURIComponent(s.id)}`, [win.tick]);
   const eps = useApi<Episode[]>(`/api/sqlserver/blocking${q}`, [win.tick]);
   const waits = useApi<Waits>(`/api/sqlserver/waits${q}`, [win.tick]);
+  const dls = useApi<DeadlockList>(`/api/sqlserver/deadlocks${q}`, [win.tick]);
   const episode = Number(sp.get('episode')) || null;
+  const deadlockId = Number(sp.get('deadlock')) || null;
+  // Tabs (0.22.2): the tab is in the path; an old ?deadlock= or ?episode= link lands on its tab.
+  const params = useParams();
+  const nav = useNavigate();
+  const linkQS = useLinkQS();
+  const tab: Tab = TABS.includes(params.tab as Tab) ? params.tab as Tab : deadlockId ? 'deadlocks' : 'blocking';
+  const go = (t: Tab) => { if (t !== tab) nav(linkQS(`/sqlserver/${t}${sp.get('server') ? `?server=${encodeURIComponent(sp.get('server')!)}` : ''}`)); };
+  const openDl = (id: number | null) => { const n = new URLSearchParams(sp); if (id) n.set('deadlock', String(id)); else n.delete('deadlock'); setSp(n, { replace: true }); };
   const open = (id: number | null) => { const n = new URLSearchParams(sp); if (id) n.set('episode', String(id)); else n.delete('episode'); setSp(n, { replace: true }); };
   // Live: poll as often as the collector does while the page is open.
   useEffect(() => {
@@ -109,22 +118,41 @@ function ServerScreen({ s }: { s: ServerView }) {
   const d = sum.data;
   return (
     <>
+      <div className="flex flex-wrap gap-2 -mt-3" role="tablist" aria-label="SQL Server">
+        {([['blocking', 'Blocking', Lock, d?.blockedNow || null], ['deadlocks', 'Deadlocks', Swords, d?.deadlocks || null], ['waits', 'Waits', Hourglass, null]] as const).map(([k, label, Icon, n]) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => go(k)}
+            className={`group flex items-center gap-2 h-9 px-3 rounded-lg border text-[13px] font-semibold transition-colors ${tab === k ? 'border-brand/60 bg-[rgba(255,61,127,.08)] text-ink cursor-default' : 'border-line text-ink2 cursor-pointer hover:bg-[#1b1b25] hover:border-line2 hover:text-ink'}`}>
+            <Icon size={14} className={tab === k ? 'text-brand' : 'text-mute'} />{label}
+            {n != null && <span className={`text-[11px] font-medium px-1.5 rounded-full tabular-nums ${tab === k ? 'bg-[rgba(255,61,127,.18)] text-ink' : 'bg-[#1d1d27] text-mute group-hover:bg-[#2a2a37] group-hover:text-ink2'}`}>{n}</span>}
+          </button>
+        ))}
+      </div>
       <StatusStrip s={s} />
-      <div className="grid grid-cols-2 @3xl:grid-cols-5 gap-3">
-        <Stat label="Blocked now" value={d ? num(d.blockedNow) : '—'} color={d?.blockedNow ? '#ff8a8a' : undefined} sub={d?.blockedNow ? `longest waiting ${dur(d.maxWaitNowMs)}` : 'no session waiting on another'} />
-        <Stat label="Blocking episodes" value={d ? num(d.episodes) : '—'} sub="in this window" />
-        <Stat label="Time held up" value={d ? dur(d.blockedTimeMs) : '—'} sub="sum of the blocked sessions' waits" />
-        <Stat label="Longest wait" value={d ? dur(d.worstWaitMs) : '—'} sub="one session, in one episode" />
-        <Stat label="Waited on most" value={d?.topCategory ? d.topCategory.label : '—'} color={d?.topCategory ? CAT_COLOR[d.topCategory.category] : undefined}
+      <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
+        <Stat onClick={() => go('blocking')} label="Blocked now" value={d ? num(d.blockedNow) : '—'} color={d?.blockedNow ? '#ff8a8a' : undefined} sub={d?.blockedNow ? `longest waiting ${dur(d.maxWaitNowMs)}` : 'no session waiting on another'} />
+        <Stat onClick={() => go('blocking')} label="Blocking episodes" value={d ? num(d.episodes) : '—'} sub="in this window" />
+        <Stat onClick={() => go('blocking')} label="Time held up" value={d ? dur(d.blockedTimeMs) : '—'} sub="sum of the blocked sessions' waits" />
+        <Stat onClick={() => go('blocking')} label="Longest wait" value={d ? dur(d.worstWaitMs) : '—'} sub="one session, in one episode" />
+        <Stat onClick={() => go('deadlocks')} label="Deadlocks" value={d ? num(d.deadlocks) : '—'} color={d?.deadlocks ? '#ff8a8a' : undefined} sub={d?.deadlocks ? 'each ended one request with an error' : 'none in this window'} />
+        <Stat onClick={() => go('waits')} label="Waited on most" value={d?.topCategory ? d.topCategory.label : '—'} color={d?.topCategory ? CAT_COLOR[d.topCategory.category] : undefined}
           sub={d?.topCategory ? `${pct(d.topCategory.share, 0)} of all waiting` : 'no wait stats yet'} />
       </div>
-      <LiveCard live={live} s={s} onEpisode={open} />
-      <HistoryCard eps={eps} selected={episode} onSelect={open} />
-      {episode != null && <EpisodeCard id={episode} onClose={() => open(null)} />}
-      <WaitsCard waits={waits} />
+      {tab === 'blocking' && <>
+        <LiveCard live={live} s={s} onEpisode={open} />
+        <HistoryCard eps={eps} selected={episode} onSelect={open} />
+        {episode != null && <EpisodeCard id={episode} onClose={() => open(null)} />}
+      </>}
+      {tab === 'deadlocks' && <>
+        <DeadlocksCard list={dls} selected={deadlockId} onSelect={openDl} />
+        {deadlockId != null && <DeadlockCard id={deadlockId} onSelect={openDl} />}
+      </>}
+      {tab === 'waits' && <WaitsCard waits={waits} />}
     </>
   );
 }
+
+type Tab = 'blocking' | 'deadlocks' | 'waits';
+const TABS: Tab[] = ['blocking', 'deadlocks', 'waits'];
 
 // ---------------------------------------------------------------- status
 
@@ -487,5 +515,135 @@ function ServerForm({ current, onSaved }: { current: ServerView | null; onSaved:
         {current && <button type="button" className="btn btn-ghost ml-auto" disabled={busy} onClick={remove}><Trash2 size={13} />Remove</button>}
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- deadlocks (0.22.2)
+
+type Pattern = 'opposite-order' | 'read-then-update' | 'scan' | 'serializable' | 'parallelism' | 'other';
+interface DeadlockGroup { signature: string; title: string; pattern: Pattern; patternTitle: string; count: number; first: number; last: number; lastId: number; statements: string[]; objects: string[]; victimStatement: string | null }
+interface DeadlockList { server: string | null; total: number; groups: DeadlockGroup[] }
+interface DlProcess {
+  id: string; session: number | null; victim: boolean; statement: string | null; name: string | null; waitMode: string | null; waitResource: string | null; waitMs: number | null;
+  isolation: string | null; database: string | null; login: string | null; host: string | null; program: string | null; pid: number | null; transactions: number | null; batchStart: number | null;
+  holds: Array<{ resource: string; mode: string }>; wants: Array<{ resource: string; mode: string; convert: boolean }>; link: Link | null;
+}
+interface DlResource { id: string; kind: string; object: string | null; index: string | null; mode: string | null; label: string }
+interface DeadlockDetail { here: string | null; id: number; server: string; ts: number; title: string; pattern: Pattern; help: { title: string; fix: string }; processes: DlProcess[]; resources: DlResource[]; others: Array<{ id: number; ts: number }> }
+
+const LOCK_MODE: Record<string, string> = { S: 'shared (read)', U: 'update', X: 'exclusive (write)', IS: 'intent shared', IX: 'intent exclusive', SIX: 'shared + intent exclusive', 'Sch-S': 'schema stability', 'Sch-M': 'schema change', 'RangeS-S': 'range shared', 'RangeS-U': 'range update', 'RangeI-N': 'range insert', 'RangeX-X': 'range exclusive' };
+const mode = (m: string | null | undefined) => (m ? <HoverTip tip={`${m}: ${LOCK_MODE[m] ?? 'lock mode'}`} underline="hover"><span className="mono">{m}</span></HoverTip> : null);
+
+function DeadlocksCard({ list, selected, onSelect }: { list: { data: DeadlockList | null; error: Error | null }; selected: number | null; onSelect: (id: number | null) => void }) {
+  const l = list.data;
+  return (
+    <Card pad={false} title={<span className="inline-flex items-center gap-2"><Swords size={14} className="text-mute" />Deadlocks</span>}
+      sub="Two transactions each waiting for the other: SQL Server ends one (error 1205). The same statements again are one row.">
+      {list.error ? <ErrorBox error={list.error} /> : !l ? <Spinner /> : (
+        <DataTable rows={l.groups} initialSort="last" rowKey={(g: DeadlockGroup) => g.signature} paged noun="deadlocks"
+          onRow={(g: DeadlockGroup) => onSelect(selected === g.lastId ? null : g.lastId)}
+          empty={<Empty title="No deadlocks in this window">SQL Server records every deadlock (its system_health session); they show here as the collector reads them.</Empty>}
+          cols={[
+            { key: 'title', label: 'Between', render: (g: DeadlockGroup) => (
+              <div className="flex flex-col gap-0.5 max-w-[520px]">
+                <span className="mono text-[12.5px] text-ink" style={selected === g.lastId ? { color: 'var(--color-brand)' } : undefined}>{g.title}</span>
+                <span className="text-mute text-[11.5px] truncate" title={g.statements.join('\n')}>{g.objects.join(', ') || g.statements[0]}</span>
+              </div>
+            ) },
+            { key: 'pattern', label: 'Pattern', render: (g: DeadlockGroup) => <span className="text-ink2 text-[12px]">{g.patternTitle}</span> },
+            { key: 'count', label: 'Times', num: true, sort: (g: DeadlockGroup) => g.count, render: (g: DeadlockGroup) => <span style={{ color: g.count > 1 ? '#ff8a8a' : undefined }}>{num(g.count)}</span> },
+            { key: 'last', label: 'Last', num: true, sort: (g: DeadlockGroup) => g.last, render: (g: DeadlockGroup) => <span className="whitespace-nowrap"><Ago ts={g.last} /></span> },
+          ]} />
+      )}
+    </Card>
+  );
+}
+
+/** Who held what and wanted what: sessions on the left, the locked resources on the right. */
+function DeadlockGraph({ d }: { d: DeadlockDetail }) {
+  const ps = d.processes, rs = d.resources;
+  const rowH = 74, h = Math.max(ps.length, rs.length) * rowH + 30, W = 760;
+  const py = (i: number) => 30 + i * rowH + (Math.max(ps.length, rs.length) - ps.length) * rowH / 2;
+  const ry = (i: number) => 30 + i * rowH + (Math.max(ps.length, rs.length) - rs.length) * rowH / 2;
+  const PX = 20, PW = 250, RX = W - 290, RW = 270, BH = 46;
+  const rIdx = new Map(rs.map((r, i) => [r.id, i]));
+  return (
+    <svg viewBox={`0 0 ${W} ${h}`} className="w-full max-w-[760px]" role="img" aria-label="Deadlock graph">
+      <defs>
+        <marker id="dl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8aa0" /></marker>
+        <marker id="dl-arrow-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ffb38a" /></marker>
+      </defs>
+      {ps.flatMap((p, i) => [
+        ...p.holds.map((hd, k) => { const j = rIdx.get(hd.resource); if (j == null) return null; const y1 = ry(j) + BH / 2 - 8, y2 = py(i) + BH / 2 - 8;
+          return <g key={`h${i}${k}`}><path d={`M${RX},${y1} C${RX - 120},${y1} ${PX + PW + 120},${y2} ${PX + PW + 4},${y2}`} fill="none" stroke="#8a8aa0" strokeWidth="1.5" markerEnd="url(#dl-arrow)" />
+            <text x={RX - 10} y={y1 - 6} fill="#9a9ab0" fontSize="11" textAnchor="end">held {hd.mode}</text></g>; }),
+        ...p.wants.map((w, k) => { const j = rIdx.get(w.resource); if (j == null) return null; const y1 = py(i) + BH / 2 + 8, y2 = ry(j) + BH / 2 + 8;
+          return <g key={`w${i}${k}`}><path d={`M${PX + PW},${y1} C${PX + PW + 120},${y1} ${RX - 120},${y2} ${RX - 4},${y2}`} fill="none" stroke="#ffb38a" strokeWidth="1.5" strokeDasharray="5 4" markerEnd="url(#dl-arrow-w)" />
+            <text x={PX + PW + 10} y={y1 + 15} fill="#ffb38a" fontSize="11">wants {w.mode}{w.convert ? ' (convert)' : ''}</text></g>; }),
+      ])}
+      {ps.map((p, i) => (
+        <g key={p.id}>
+          <rect x={PX} y={py(i)} width={PW} height={BH} rx="8" fill={p.victim ? 'rgba(208,59,59,.16)' : '#17171f'} stroke={p.victim ? '#d03b3b' : '#33333f'} />
+          <text x={PX + 12} y={py(i) + 19} fill="#e8e8f0" fontSize="12.5" fontWeight="600">Session {p.session ?? '?'}{p.victim ? '  ✕ victim' : ''}</text>
+          <text x={PX + 12} y={py(i) + 36} fill="#9a9ab0" fontSize="11.5" fontFamily="ui-monospace, monospace">{(p.name ?? p.statement ?? '').slice(0, 34)}</text>
+        </g>
+      ))}
+      {rs.map((r, i) => (
+        <g key={r.id}>
+          <rect x={RX} y={ry(i)} width={RW} height={BH} rx="4" fill="#14141b" stroke="#44445a" />
+          <text x={RX + 12} y={ry(i) + 19} fill="#e8e8f0" fontSize="12.5">{r.label.slice(0, 36)}</text>
+          <text x={RX + 12} y={ry(i) + 36} fill="#9a9ab0" fontSize="11">{r.kind === 'key' ? 'row lock' : `${r.kind} lock`}{r.object ? ` · database ${r.object.split('.')[0]}` : ''}</text>
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+function DeadlockCard({ id, onSelect }: { id: number; onSelect: (id: number | null) => void }) {
+  const r = useApi<DeadlockDetail>(`/api/sqlserver/deadlocks/${id}`, [id]);
+  const d = r.data;
+  return (
+    <Card pad={false} title={<span className="inline-flex items-center gap-2"><Swords size={14} className="text-mute" />Deadlock: <span className="mono">{d?.title ?? '…'}</span></span>}
+      sub={d ? <><Ago ts={d.ts} />{d.others.length ? <>, and {d.others.length} other {d.others.length === 1 ? 'time' : 'times'} with the same statements</> : null}</> : null}
+      right={<div className="flex items-center gap-2">
+        {d && <a className="btn h-7" href={`/api/sqlserver/deadlocks/${d.id}/xdl?project=${encodeURIComponent(currentProject())}`} title="The report as SQL Server wrote it: SSMS opens .xdl files as a graph"><Download size={13} />.xdl</a>}
+        <button type="button" className="btn btn-ghost h-7" onClick={() => onSelect(null)}>Close</button>
+      </div>}>
+      {r.error ? <ErrorBox error={r.error} /> : !d ? <Spinner /> : (
+        <div className="flex flex-col">
+          <div className="flex items-start gap-2.5 px-3.5 py-3 border-b border-line text-[12.5px]">
+            <Lightbulb size={15} className="mt-0.5 shrink-0" style={{ color: '#fab219' }} />
+            <div><div className="text-ink font-medium">{d.help.title}</div><div className="text-ink2 mt-0.5 leading-relaxed">{d.help.fix}</div>{d.here && <div className="text-ink mt-1">{d.here}</div>}</div>
+          </div>
+          <div className="px-3.5 py-3 border-b border-line overflow-x-auto"><DeadlockGraph d={d} /></div>
+          <DataTable rows={d.processes} initialSort="victim" rowKey={(p: DlProcess) => p.id}
+            cols={[
+              { key: 'victim', label: 'Session', sort: (p: DlProcess) => (p.victim ? 0 : 1), render: (p: DlProcess) => (
+                <span className="inline-flex items-center gap-2"><span className="pill mono">{p.session ?? '?'}</span>{p.victim ? <StateTag kind="crit">victim, rolled back</StateTag> : <StateTag kind="neutral">went on</StateTag>}</span>
+              ) },
+              { key: 'st', label: 'Statement', render: (p: DlProcess) => (
+                <div className="flex flex-col gap-0.5 max-w-[320px]">
+                  <span className="mono text-[12px] truncate" title={p.statement ?? undefined}>{p.statement ?? '—'}</span>
+                  <span className="text-mute text-[11.5px]">{p.isolation ?? 'isolation unknown'}{p.waitMs != null ? `, waited ${dur(p.waitMs)}` : ''}</span>
+                </div>
+              ) },
+              { key: 'locks', label: 'Held → wanted', render: (p: DlProcess) => {
+                const lab = (rid: string) => d.resources.find((x) => x.id === rid)?.label ?? rid;
+                return <div className="flex flex-col gap-0.5 text-[12px] whitespace-nowrap">
+                  {p.holds.map((h) => <span key={`h${h.resource}`} className="text-ink2">held {mode(h.mode)} on {lab(h.resource)}</span>)}
+                  {p.wants.map((w) => <span key={`w${w.resource}`} style={{ color: '#ffb38a' }}>wanted {mode(w.mode)} on {lab(w.resource)}</span>)}
+                </div>;
+              } },
+              { key: 'req', label: 'Request', render: (p: DlProcess) => <SessionLink link={p.link} /> },
+            ]} />
+          {d.others.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-2.5 border-t border-line text-[12px]">
+              <span className="text-mute mr-1">Same deadlock:</span>
+              {d.others.slice(0, 12).map((o) => <button key={o.id} type="button" className="pill hover:text-ink" onClick={() => onSelect(o.id)}><Ago ts={o.ts} /></button>)}
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }

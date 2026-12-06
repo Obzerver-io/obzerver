@@ -69,6 +69,12 @@ CREATE TABLE IF NOT EXISTS mssql_waits (
 );
 CREATE INDEX IF NOT EXISTS mssql_waits_server_ts ON mssql_waits(server, ts);
 CREATE INDEX IF NOT EXISTS mssql_waits_ts ON mssql_waits(ts);
+-- 0.22.2: deadlocks, from system_health's xml_deadlock_report. signature: the same statements again (one group).
+CREATE TABLE IF NOT EXISTS mssql_deadlocks (
+  id INTEGER PRIMARY KEY, server TEXT NOT NULL, ts INTEGER NOT NULL, hash TEXT NOT NULL, signature TEXT NOT NULL, title TEXT, pattern TEXT,
+  victims INTEGER, processes TEXT, resources TEXT, xml TEXT, UNIQUE(server, hash)
+);
+CREATE INDEX IF NOT EXISTS mssql_deadlocks_server_ts ON mssql_deadlocks(server, ts);
 
 -- Which environments each app reports from (production, staging…), for the dashboard's environment picker.
 CREATE TABLE IF NOT EXISTS service_envs (service TEXT NOT NULL, env TEXT NOT NULL, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY(service, env));
@@ -319,6 +325,8 @@ export class Db {
     const add: Record<string, Array<[string, string]>> = {
       traces: [...ENV, ['tenant_id', 'TEXT'], ['rpc_code', 'INTEGER']], spans: [...ENV, ['status', 'INTEGER'], ['rows', 'INTEGER'], ['error_text', 'TEXT'], ['rpc_code', 'INTEGER'], ['orm', 'TEXT'], ['via', 'TEXT'], ['pool_waiting', 'INTEGER'], ['pool_size', 'INTEGER'], ['session_id', 'INTEGER']],
       // 0.21.1: anomalies that happened together share a group; links say why.
+      // 0.22.2: where reading SQL Server's deadlock reports got to.
+      mssql_servers: [['dl_file', 'TEXT'], ['dl_offset', 'INTEGER']],
       anomalies: [['group_id', 'INTEGER'], ['links', 'TEXT']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'], ['tp_queue', 'REAL'], ['tp_threads', 'REAL'], ['platform', 'TEXT'],
@@ -551,7 +559,7 @@ export function retention(db: Db, days: number, now = Date.now()): void {
       if (ids.length < RETENTION_SLICE) return;
     }
   };
-  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events', 'mssql_waits']) slice(t, cutoff);
+  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events', 'mssql_waits', 'mssql_deadlocks']) slice(t, cutoff);
   // Blocking episodes go with the window too (an open one is kept, however long it has lasted).
   db.run('DELETE FROM mssql_blocking WHERE ts < ? AND ended IS NOT NULL', cutoff);
   // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.

@@ -3,6 +3,7 @@
 // wait), replayed as the polls that would have caught it, through the same code a real poll goes through; the wait
 // stats are a day of one-minute samples shaped like the demo's traffic, with lock waits where the blocking was.
 import type { Db } from './db.js';
+import { recordDeadlocks } from './mssqldeadlock.js';
 import { parseSessions, recordBlocking, recordWaits, saveStatus, saveTarget, toTarget, target as getTarget, type DmvRow, type WaitSample } from './mssql.js';
 
 export interface BlockingScenario {
@@ -22,7 +23,33 @@ const salesText = (shaped: string) => {
 let r = 7;
 const rnd = (): number => { r = (r * 1664525 + 1013904223) % 4294967296; return r / 4294967296; };
 
-export function seedSqlServer(db: Db, scenarios: BlockingScenario[], now = Date.now()): void {
+/** A deadlock the demo generated: its two sides, each with its two statements (the second is where it waited). */
+export interface DeadlockScenario {
+  ts: number;
+  sides: Array<{ session: number; victim: boolean; batchStart: number; firstStart: number; first: string; second: string; op: string; waitMs: number }>;
+}
+
+const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** Server-local time as the reports write it (the demo server runs on UTC). */
+const local = (ms: number) => new Date(ms).toISOString().replace('Z', '').slice(0, 23);
+const efText = (shaped: string) => { let i = 0; const body = shaped.replace(/\?/g, () => `@p${i++}`); return `(${Array.from({ length: i }, (_, k) => `@p${k} int`).join(',')})SET NOCOUNT ON;\n${body};`; };
+
+/** The deadlock report system_health would have written for a demo deadlock. */
+export function deadlockReport(sc: DeadlockScenario): string {
+  const [a, b] = sc.sides;
+  const pid = (x: { session: number }) => `process${x.session.toString(16)}a2c4e8c8`;
+  const proc = (x: DeadlockScenario['sides'][number], waitRes: string, mode: string) =>
+    `<process id="${pid(x)}" taskpriority="0" logused="${300 + x.session}" waitresource="${waitRes}" waittime="${x.waitMs}" ownerId="${880000 + x.session}" transactionname="user_transaction" lasttranstarted="${local(x.firstStart)}" lockMode="${mode}" status="suspended" spid="${x.session}" sbid="0" ecid="0" priority="0" trancount="2" lastbatchstarted="${local(x.batchStart)}" lastbatchcompleted="${local(x.batchStart - 2)}" clientapp="Core Microsoft SqlClient Data Provider" hostname="reports-api-5f8c" hostpid="1" loginname="reports_app" isolationlevel="read committed (2)" currentdb="7" currentdbname="Reports"><executionStack><frame procname="adhoc" line="2" stmtstart="58">unknown</frame></executionStack><inputbuf>${xmlEsc(efText(x.second))}</inputbuf></process>`;
+  const reports = 'KEY: 7:72057594046316544 (1b7a3e0f2c9d)', exports = 'KEY: 7:72057594046382080 (9c2e44a1b7f0)';
+  return `<event name="xml_deadlock_report" package="sqlserver" timestamp="${new Date(sc.ts).toISOString()}"><data name="xml_report"><value><deadlock><victim-list><victimProcess id="${pid(a.victim ? a : b)}"/></victim-list><process-list>`
+    + proc(a, exports, 'X') + proc(b, reports, 'X')
+    + `</process-list><resource-list>`
+    + `<keylock hobtid="72057594046316544" dbid="7" objectname="Reports.dbo.Reports" indexname="PK_Reports" id="lockR${a.session}" mode="X"><owner-list><owner id="${pid(a)}" mode="X"/></owner-list><waiter-list><waiter id="${pid(b)}" mode="X" requestType="wait"/></waiter-list></keylock>`
+    + `<keylock hobtid="72057594046382080" dbid="7" objectname="Reports.dbo.Exports" indexname="IX_Exports_ReportId" id="lockE${b.session}" mode="X"><owner-list><owner id="${pid(b)}" mode="X"/></owner-list><waiter-list><waiter id="${pid(a)}" mode="X" requestType="wait"/></waiter-list></keylock>`
+    + `</resource-list></deadlock></value></data></event>`;
+}
+
+export function seedSqlServer(db: Db, scenarios: BlockingScenario[], deadlockScenarios: DeadlockScenario[] = [], now = Date.now()): void {
   if (getTarget(db, 'sql-reports')) return;
   r = 7;
   const t = toTarget({ name: 'sql-reports', host: 'sql-reports.internal', port: 1433, user: 'obzerver', password: '', database: 'master', trustServerCertificate: true, demo: true });
@@ -72,6 +99,9 @@ export function seedSqlServer(db: Db, scenarios: BlockingScenario[], now = Date.
   } else {
     recordBlocking(db, t, now, []);
   }
+
+  // Deadlocks: the reports system_health would have kept, read the way the collector reads them.
+  recordDeadlocks(db, t.id, deadlockScenarios.map((sc) => ({ event_xml: deadlockReport(sc), tz_offset_min: 0 })));
 
   // Wait stats: a sample a minute for the last day.
   const lockMs = (from: number, to: number) => {

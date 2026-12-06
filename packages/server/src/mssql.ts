@@ -130,6 +130,7 @@ export function saveTarget(db: Db, t: MssqlTarget): void {
 export function deleteTarget(db: Db, id: string): boolean {
   return db.tx(() => {
     db.run('DELETE FROM mssql_waits WHERE server = ?', id);
+    db.run('DELETE FROM mssql_deadlocks WHERE server = ?', id);
     db.run('DELETE FROM mssql_blocking WHERE server = ?', id);
     return db.run('DELETE FROM mssql_servers WHERE id = ?', id).changes > 0;
   });
@@ -809,13 +810,15 @@ export function waits(db: Db, q: { server?: string | null; from: number; to: num
 
 export interface Summary {
   server: string | null; blockedNow: number; maxWaitNowMs: number; episodes: number; blockedTimeMs: number; worstWaitMs: number;
+  /** Deadlocks in the window (0.22.2). */
+  deadlocks: number;
   topCategory: { category: WaitCategory; label: string; share: number } | null;
 }
 
 /** The numbers at the top of the SQL Server page. */
 export function summary(db: Db, q: { server?: string | null; from: number; to: number; now?: number }): Summary {
   const r = pickServer(db, q.server);
-  if (!r) return { server: null, blockedNow: 0, maxWaitNowMs: 0, episodes: 0, blockedTimeMs: 0, worstWaitMs: 0, topCategory: null };
+  if (!r) return { server: null, blockedNow: 0, maxWaitNowMs: 0, episodes: 0, blockedTimeMs: 0, worstWaitMs: 0, deadlocks: 0, topCategory: null };
   const now = q.now ?? Date.now();
   const snap = parse<LiveSnapshot | null>(r.live, null);
   const fresh = snap && (r.demo || now - snap.ts <= STALE(r.interval_s));
@@ -826,6 +829,7 @@ export function summary(db: Db, q: { server?: string | null; from: number; to: n
   return {
     server: r.id, blockedNow: fresh ? snap!.chains.reduce((a, c) => a + c.blocked, 0) : 0, maxWaitNowMs: fresh ? snap!.chains.reduce((a, c) => Math.max(a, c.maxWaitMs), 0) : 0,
     episodes: e?.n ?? 0, blockedTimeMs: e?.t ?? 0, worstWaitMs: e?.w ?? 0,
+    deadlocks: db.get<{ n: number }>('SELECT COUNT(*) n FROM mssql_deadlocks WHERE server = ? AND ts > ? AND ts <= ?', r.id, q.from, q.to)?.n ?? 0,
     topCategory: top && top.waitMs > 0 ? { category: top.category, label: top.label, share: top.share } : null,
   };
 }
