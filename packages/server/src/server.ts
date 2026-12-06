@@ -736,10 +736,15 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return reply.header('content-type', 'application/xml').header('content-disposition', `attachment; filename="deadlock-${req.params.id}.xdl"`).send(xml);
   });
   app.get<IdParam>('/api/executions/:id/llm', async (req) => await read('llm', 'forExecution', Number(req.params.id)));
-  app.get<WQ & { Querystring: { by?: 'model' | 'operation' } }>('/api/llm/usage', async (req) => { const x = w(req.query); return await read('llm', 'usage', { from: x.from, to: x.to, by: req.query.by }); });
-  app.get<WQ & { Querystring: { sort?: 'recent' | 'slow' | 'cost' | 'failed' } }>('/api/llm/calls', async (req) => { const x = w(req.query); return await read('llm', 'recentCalls', { from: x.from, to: x.to, sort: req.query.sort, limit: 50 }); });
+  const llmWin = (q: Q.WindowQuery) => { const x = w(q); return { from: x.from, to: x.to, service: x.service, env: x.env }; };
+  app.get<WQ & { Querystring: { by?: 'model' | 'operation' } }>('/api/llm/usage', async (req) => await read('llm', 'usage', { ...llmWin(req.query), by: req.query.by }));
+  app.get<WQ>('/api/llm/overview', async (req) => await read('llm', 'overview', llmWin(req.query)));
+  app.get<WQ & { Querystring: { sort?: 'recent' | 'slow' | 'cost' | 'failed'; model?: string; operation?: string } }>('/api/llm/calls', async (req) =>
+    await read('llm', 'recentCalls', { ...llmWin(req.query), sort: req.query.sort, model: req.query.model || null, operation: req.query.operation || null, limit: 200 }));
   // Prices: the built-in table and this project's overrides (USD per million tokens). Already-stored calls keep their cost.
-  app.get('/api/llm/prices', async () => ({ asOf: PRICES_AS_OF, builtIn: BUILT_IN_PRICES, overrides: overridesOf(db) }));
+  app.get('/api/llm/prices', async () => ({ asOf: PRICES_AS_OF, builtIn: BUILT_IN_PRICES, overrides: overridesOf(db),
+    // Models called in the last 30 days with no price: what to add.
+    unpriced: db.all<{ model: string; calls: number }>('SELECT model, COUNT(*) calls FROM llm_calls WHERE cost IS NULL AND model IS NOT NULL AND ts > ? GROUP BY model ORDER BY calls DESC LIMIT 50', Date.now() - 30 * 86400e3) }));
   app.put<{ Body: Record<string, Price> }>('/api/llm/prices', async (req, reply) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     for (const [k, p] of Object.entries(body)) {

@@ -2,6 +2,32 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.23.1
+
+LLM calls, part 2: see it.
+
+### Added
+- **LLM calls page**, under Activity after Traces, with two tabs (styled like Requests and SQL Server):
+  - **Calls:**
+    - cost (with the change from the window before), calls, failures, provider 429s and the median time to first token
+    - cost over time by model, and calls and failures over time
+    - every call (newest, slowest, most expensive or failed), with its model, tool calls, the route or job that made it, tokens (cached), cost, first token and latency
+    - opening a call goes to its request with that call open in the waterfall
+  - **Models:** each model's calls, failures and 429s, tokens in (cache share) and out, cost per call, p50/p95, first token and cost. Opening one lists its calls.
+- **Settings → LLM prices:**
+  - the built-in prices, which you can search, each with an Override link
+  - models called in the last 30 days with no price, one click from adding one
+  - your own prices (input, output, cache read, cache write), saved for the project
+- `?span=` opens a span in a request's waterfall and scrolls to it.
+- API:
+  - `GET /api/llm/overview`
+  - `GET /api/llm/calls` with `model`, and the `service` and `env` filters
+  - `GET /api/llm/prices` lists unpriced models
+- The demo's assistant sorts each question with gpt-5.4-mini first, and sometimes sums the conversation up on Gemini 2.5 Flash.
+
+### Fixed
+- **A model was priced as another model whose name it starts with:** `gpt-5.5-mini` was charged as `gpt-5.5`. Only a date or version after the name (`-20261001`, `-2026-11-12`, `@20261001`, `-latest`, `-001`) now counts as the same model. Another word makes another model, which stays unpriced until you add it.
+
 ## v0.23.0
 
 LLM calls, part 1: capture. Every call to a language model, with its conversation, tokens, cost and timing, in the

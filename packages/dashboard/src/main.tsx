@@ -16,6 +16,7 @@ import Operations from './pages/Operations';
 import Operation from './pages/Operation';
 import Execution from './pages/Execution';
 import Traces from './pages/Traces';
+import LlmCalls from './pages/LlmCalls';
 import Errors from './pages/Errors';
 import Secrets from './pages/Secrets';
 import ErrorGroup from './pages/ErrorGroup';
@@ -121,6 +122,8 @@ function App() {
             <Route path="operations/:kind/:service/:name" element={<Operation />} />
             <Route path="executions/:id" element={<Execution />} />
             <Route path="traces" element={<Traces />} />
+            <Route path="llm" element={<LlmCalls />} />
+            <Route path="llm/:tab" element={<LlmCalls />} />
             <Route path="traces/:traceId" element={<TraceRedirect />} />
             <Route path="map" element={<ServiceMap />} />
             <Route path="anomalies" element={<Anomalies />} />

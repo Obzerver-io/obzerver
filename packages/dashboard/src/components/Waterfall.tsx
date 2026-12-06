@@ -1,4 +1,5 @@
-import { useMemo, useState, Fragment } from 'react';
+import { useMemo, useState, useEffect, Fragment } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network, Hourglass, Sparkles } from 'lucide-react';
 import { ms } from '../lib/format';
 import { CopyButton } from './ui';
@@ -116,7 +117,13 @@ export function Waterfall({ spans, logs = [], highlightSelf = true }: { spans: W
   const rows = useMemo(() => order(spans), [spans]);
   const total = Math.max(1, ...spans.map((s) => s.start + s.duration));
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [open, setOpen] = useState<string | null>(null);
+  // ?span= opens a span (the LLM calls page links to the call itself, 0.23.1).
+  const [sp] = useSearchParams();
+  const [open, setOpen] = useState<string | null>(() => (sp.get('span') && spans.some((x) => x.id === sp.get('span')) ? sp.get('span') : null));
+  useEffect(() => {
+    const id = sp.get('span');
+    if (id && open === id) setTimeout(() => document.querySelector(`[data-span="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' }), 50);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const multiService = new Set(spans.map((s) => s.service).filter(Boolean)).size > 1;
   const maxSelf = Math.max(...spans.filter((s) => !s.root).map((s) => s.self), 0);
   const hidden = new Set<string>();
@@ -151,7 +158,7 @@ export function Waterfall({ spans, logs = [], highlightSelf = true }: { spans: W
           const isOpen = open === s.id;
           return (
             <Fragment key={s.id}>
-              <div className={`flex items-center gap-1 px-2 py-[5px] border-b border-[#1c1c25] cursor-pointer min-w-0 ${isOpen ? 'bg-[#1a1a24]' : 'hover:bg-[#16161e]'}`} style={{ paddingLeft: 8 + depth * 14 }} onClick={() => setOpen(isOpen ? null : s.id)}>
+              <div data-span={s.id} className={`flex items-center gap-1 px-2 py-[5px] border-b border-[#1c1c25] cursor-pointer min-w-0 ${isOpen ? 'bg-[#1a1a24]' : 'hover:bg-[#16161e]'}`} style={{ paddingLeft: 8 + depth * 14 }} onClick={() => setOpen(isOpen ? null : s.id)}>
                 {hasKids ? (
                   <button className="text-mute hover:text-ink shrink-0" onClick={(e) => { e.stopPropagation(); const n = new Set(collapsed); n.has(s.id) ? n.delete(s.id) : n.add(s.id); setCollapsed(n); }}>
                     {collapsed.has(s.id) ? <ChevronRight size={13} /> : <ChevronDown size={13} />}

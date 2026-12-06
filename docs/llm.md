@@ -74,6 +74,22 @@ Obzerver reads these attributes:
 
 Their usage is kept and priced the same way.
 
+## The LLM calls page
+
+**LLM calls** sits under Activity, after Traces. It has two tabs:
+
+- **Calls:**
+  - totals for the window: cost (with the change from the window before), calls, failures, provider 429s and the median time to first token
+  - cost over time by model, and calls and failures over time
+  - every call: newest, slowest, most expensive or failed. Opening one takes you to its request with that call open in the waterfall.
+- **Models:** each model's calls, failures and 429s, tokens in (and how much came from the cache) and out, cost per call, p50 and p95 latency, time to first token, and total cost. Opening one lists its calls.
+
+The page follows the environment and application pickers at the top, like every other page.
+
+![The LLM calls page](screenshots/llm-calls.png)
+
+![Models](screenshots/llm-models.png)
+
 ## Prices
 
 Costs use prices built into the server, in USD per million tokens, for:
@@ -86,26 +102,38 @@ Prices are as of 2026-12-06. They include cache reads, cache writes and the high
 
 A model with no known price shows its tokens with the cost left empty (never $0), and the request's total says how many calls were unpriced.
 
-To add a price, or to override one (for a negotiated rate or a fine-tuned model):
+To add a price, or to override one (for a negotiated rate, or a fine-tuned or self-hosted model), use **Settings → LLM prices**:
+
+- The card lists the built-in prices, which you can search, with an **Override** link on each.
+- It lists models called in the last 30 days that have no price, one click from adding one.
+- It holds your own prices: input, output, cache read and cache write.
+
+![LLM prices in Settings](screenshots/settings-llm-prices.png)
+
+A dated or versioned name is priced as its model: `claude-sonnet-5-5-20261001`, `gpt-5.5-2026-11-12`, `…@20261001`, `-latest`, `-001`. Another word after the name makes it another model: `gpt-5.5-mini` is not `gpt-5.5`. Such a model stays unpriced until you add it, rather than being priced wrong.
+
+The same through the API:
 
 ```sh
 curl -X PUT http://localhost:4319/api/llm/prices -H 'content-type: application/json' \
   -d '{"my-finetune": {"input": 3, "output": 12}, "gpt-5.5": {"input": 4, "output": 24, "cacheRead": 0.4}}'
 ```
 
-`cacheRead`, `cacheWrite` and `long` are optional. Calls stored before a change keep the cost they were given. Settings gets a page for this in 0.23.1.
+`cacheRead`, `cacheWrite` and `long` are optional. Calls stored before a change keep the cost they were given.
 
 ## MCP and API
 
 - **MCP:** `llm_usage` gives calls, failures, provider 429s, tokens and cost, by model or by operation. It can also list single calls (the slowest, the most expensive, the failed) with the request that made each. Ask Obzeri uses it too.
 - **API:**
   - `GET /api/executions/:id/llm`
+  - `GET /api/llm/overview` (totals, the window before, the time series)
   - `GET /api/llm/usage?by=model|operation`
-  - `GET /api/llm/calls?sort=recent|slow|cost|failed`
+  - `GET /api/llm/calls?sort=recent|slow|cost|failed&model=`
+
+Each takes the dashboard's window (`range` or `from`/`to`) and the `service` and `env` filters.
   - `GET /api/llm/prices` and `PUT /api/llm/prices`
 
 ## Coming next
 
-- **0.23.1:** an AI section with an LLM calls page, a Models page, and prices in Settings.
 - **0.23.2:** cost per user, tenant and route, tied to Usage budgets, and secret-leak reports from prompts.
 - **0.23.3:** alerts on cost spikes, error rates, 429s and slow first tokens, and LLM SLOs.

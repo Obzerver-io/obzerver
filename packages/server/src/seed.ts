@@ -496,6 +496,10 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         toolCalls: (attrs.toolCalls as number) ?? 0, ttftMs: (attrs.ttftMs as number) ?? null, status: error ? 429 : 200, error: error ?? null } as never);
       return sp;
     };
+    // A cheap model sorts the question first.
+    call('chat gpt-5.4-mini', { provider: 'openai', api: 'chat', model: 'gpt-5.4-mini', responseModel: 'gpt-5.4-mini-2026-03-17', stream: false, inputTokens: Math.round(logn(210, 0.1)), outputTokens: 4,
+      finishReason: 'stop', settings: { temperature: 0, maxTokens: 8 }, messages: [{ role: 'system', content: 'Classify the message as one of: order, billing, shipping, other. Reply with the word only.' }, { role: 'user', content: q }],
+      output: { role: 'assistant', content: q.includes('charged') ? 'billing' : q.includes('#') ? 'order' : 'shipping' } }, logn(380, 0.3));
     const emb = Math.round(logn(14, 0.2));
     call('embeddings text-embedding-3-small', { provider: 'openai', api: 'embeddings', model: 'text-embedding-3-small', inputTokens: emb, stream: false }, logn(95, 0.3));
     t.add(h, 'SELECT help_articles', 'db', logn(6, 0.4), { system: 'postgresql', statement: 'SELECT id, title, body FROM help_articles ORDER BY embedding <=> $1 LIMIT $2' });
@@ -523,6 +527,10 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         void first;
       }
     }
+    // Now and then the conversation is summed up for the support ticket, on Gemini.
+    if (chance(0.25)) call('chat gemini-2.5-flash', { provider: 'google', api: 'chat', model: 'gemini-2.5-flash', stream: false, inputTokens: Math.round(logn(900, 0.2)), outputTokens: Math.round(logn(70, 0.2)),
+      finishReason: 'STOP', settings: { temperature: 0.3 }, messages: [{ role: 'user', content: `Summarize this support conversation in one sentence for the ticket:\n${q}` }],
+      output: { role: 'assistant', content: 'Customer asked about an order; the assistant looked it up and gave the delivery date.' } }, logn(700, 0.3));
     t.close(h, 0.3);
     const total = t.finish(t.cursor + 0.4);
     b.traces.push(baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method: 'POST', route: '/assistant/chat', path: '/assistant/chat', status: 200, userId, failed: false }));

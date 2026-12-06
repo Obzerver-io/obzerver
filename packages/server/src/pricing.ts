@@ -86,7 +86,12 @@ export const BUILT_IN_PRICES: Record<string, Price> = {
 /** "openai/gpt-4o" (OpenRouter), "models/gemini-2.5-flash", "anthropic.claude-…": the model's own name. */
 export const canonicalModel = (m: string): string => m.trim().toLowerCase().replace(/^models\//, '').replace(/^[a-z0-9-]+\//, '').replace(/^(?:us|eu|apac)\.anthropic\.|^anthropic\./, '').replace(/-v\d+:\d+$/, '');
 
-/** The price for a model: an override first, then the longest built-in name it is, or starts with plus "-". */
+/** What may follow a model's name and still be that model: a date or version snapshot (claude-sonnet-5-5-20261001,
+ *  gpt-5.5-2026-11-12, gemini-3-pro-preview-11-2026, @20261001, -latest, -001). Not another word: gpt-5.5-mini is a
+ *  different model from gpt-5.5, and stays unpriced rather than priced wrong. */
+const SNAPSHOT = /^(?:[-@](?:\d{4}-?\d{2}-?\d{2}|\d{2,8}|latest|v\d+(?:\.\d+)*|preview(?:-\d{2}-\d{2,4})?|exp(?:-\d{2,4}(?:-\d{2})?)?))+$/;
+
+/** The price for a model: an override first, then the longest built-in name it is, or is plus a snapshot suffix. */
 export function priceOf(model: string | null | undefined, overrides: Record<string, Price> = {}): { key: string; price: Price; source: 'override' | 'built-in' } | null {
   if (!model) return null;
   const m = canonicalModel(model);
@@ -94,7 +99,7 @@ export function priceOf(model: string | null | undefined, overrides: Record<stri
     let best: string | null = null;
     for (const k of Object.keys(table)) {
       const key = k.toLowerCase();
-      if ((m === key || m.startsWith(`${key}-`) || m.startsWith(`${key}@`)) && (!best || key.length > best.length)) best = k;
+      if ((m === key || (m.startsWith(key) && SNAPSHOT.test(m.slice(key.length)))) && (!best || key.length > best.length)) best = k;
     }
     return best;
   };

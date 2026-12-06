@@ -204,6 +204,13 @@ async function main() {
     await page.locator('[role=tablist][aria-label="SQL Server"]').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await wait(500);
   });
+  // 0.23.1: the LLM calls page (both tabs) and LLM prices in Settings.
+  await shot('llm-calls', '/llm/calls?range=24h&mode=advanced');
+  await shot('llm-models', '/llm/models?range=24h&mode=advanced');
+  await shot('settings-llm-prices', '/settings?mode=advanced#llm-prices', async () => {
+    await page.locator('#llm-prices').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+    await wait(400);
+  });
   await shot('releases', '/releases?range=24h&service=shop-api&version=1.5.0');
   await shot('profiler', '/profiler?range=24h', async () => { await page.locator('h2', { hasText: 'Memory' }).first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' })); await wait(300); });
   await shot('secrets', `/secrets?range=24h${secret ? `&fp=${secret.fingerprint}` : ''}`);

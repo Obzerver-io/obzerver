@@ -3,6 +3,7 @@
 // their cost too, for the waterfall. Reads: one request's (or job's) LLM total, and usage by model and operation.
 import type { Db } from './db.js';
 import { priceOf, costOf, type Price } from './pricing.js';
+import { bucketFor } from './queries.js';
 
 export interface LlmEntry {
   ts: number; durationMs: number; traceId: string | null; spanId: string | null; operation: string | null;
@@ -96,23 +97,36 @@ export function forExecution(db: Db, executionId: number): LlmTotal | null {
 export interface UsageRow {
   key: string; provider: string | null; calls: number; failed: number; rateLimited: number; cost: number | null; unpriced: number;
   inputTokens: number; outputTokens: number; cacheReadTokens: number; p50Ms: number | null; p95Ms: number | null; ttftP50Ms: number | null;
+  pricedAs?: string | null; services?: number;
+}
+export type UsageTotal = Omit<UsageRow, 'key' | 'provider' | 'p50Ms' | 'p95Ms' | 'ttftP50Ms'>;
+
+/** The dashboard's window: time, and optionally one application and one environment. */
+export interface LlmWindow { from: number; to: number; service?: string | null; env?: string | null }
+
+function whereOf(q: LlmWindow, extra = ''): { where: string; args: Array<string | number> } {
+  const parts = ['ts > ?', 'ts <= ?'];
+  const args: Array<string | number> = [q.from, q.to];
+  if (q.service) { parts.push('service = ?'); args.push(q.service); }
+  if (q.env) { parts.push('env = ?'); args.push(q.env); }
+  return { where: parts.join(' AND ') + extra, args };
 }
 
-/** Usage in a window, by model or by operation (route/job), most expensive first. For MCP now, and the LLM pages in 0.23.1. */
-export function usage(db: Db, q: { from: number; to: number; by?: 'model' | 'operation'; service?: string | null }): { total: Omit<UsageRow, 'key' | 'provider' | 'p50Ms' | 'p95Ms' | 'ttftP50Ms'>; rows: UsageRow[] } {
+/** Usage in a window, by model or by operation (route/job), most expensive first. */
+export function usage(db: Db, q: LlmWindow & { by?: 'model' | 'operation' }): { total: UsageTotal; rows: UsageRow[] } {
   const by = q.by === 'operation' ? "COALESCE(operation, '(outside a request)')" : "COALESCE(model, '?')";
-  const where = 'ts > ? AND ts <= ?' + (q.service ? ' AND service = ?' : '');
-  const args: Array<string | number> = [q.from, q.to, ...(q.service ? [q.service] : [])];
-  const rows = db.all<{ k: string; provider: string | null; calls: number; failed: number; rl: number; cost: number | null; unpriced: number; i: number; o: number; c: number }>(
+  const { where, args } = whereOf(q);
+  const rows = db.all<{ k: string; provider: string | null; calls: number; failed: number; rl: number; cost: number | null; unpriced: number; i: number; o: number; c: number; pa: string | null; svc: number }>(
     `SELECT ${by} k, MAX(provider) provider, COUNT(*) calls, SUM(error IS NOT NULL) failed, SUM(status = 429) rl, SUM(cost) cost, SUM(cost IS NULL) unpriced,
-      SUM(COALESCE(input_tokens, 0)) i, SUM(COALESCE(output_tokens, 0)) o, SUM(COALESCE(cache_read_tokens, 0)) c FROM llm_calls WHERE ${where} GROUP BY k`, ...args);
+      SUM(COALESCE(input_tokens, 0)) i, SUM(COALESCE(output_tokens, 0)) o, SUM(COALESCE(cache_read_tokens, 0)) c, MAX(priced_as) pa, COUNT(DISTINCT service) svc
+      FROM llm_calls WHERE ${where} GROUP BY k`, ...args);
   const pct = (k: string, col: 'duration' | 'ttft_ms', p: number): number | null => {
     const v = db.all<{ v: number }>(`SELECT ${col} v FROM llm_calls WHERE ${where} AND ${by} = ? AND ${col} IS NOT NULL ORDER BY ${col}`, ...args, k).map((r) => r.v);
     return v.length ? v[Math.min(v.length - 1, Math.floor(p * v.length))] : null;
   };
   const out: UsageRow[] = rows.map((r) => ({
     key: r.k, provider: r.provider, calls: r.calls, failed: r.failed, rateLimited: r.rl, cost: r.cost, unpriced: r.unpriced, inputTokens: r.i, outputTokens: r.o, cacheReadTokens: r.c,
-    p50Ms: pct(r.k, 'duration', 0.5), p95Ms: pct(r.k, 'duration', 0.95), ttftP50Ms: pct(r.k, 'ttft_ms', 0.5),
+    p50Ms: pct(r.k, 'duration', 0.5), p95Ms: pct(r.k, 'duration', 0.95), ttftP50Ms: pct(r.k, 'ttft_ms', 0.5), pricedAs: q.by === 'operation' ? undefined : r.pa, services: r.svc,
   })).sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0) || b.calls - a.calls);
   const sum = (f: (r: UsageRow) => number) => out.reduce((a, r) => a + f(r), 0);
   return {
@@ -122,10 +136,38 @@ export function usage(db: Db, q: { from: number; to: number; by?: 'model' | 'ope
   };
 }
 
-/** Recent calls (slowest, failed or most expensive), each with its request. */
-export function recentCalls(db: Db, q: { from: number; to: number; sort?: 'recent' | 'slow' | 'cost' | 'failed'; limit?: number }): Array<Record<string, unknown>> {
-  const order = q.sort === 'slow' ? 'duration DESC' : q.sort === 'cost' ? 'cost DESC' : 'ts DESC';
-  return db.all<Record<string, unknown>>(`SELECT l.ts, l.service, l.operation, l.provider, l.model, l.api, l.stream, l.input_tokens inputTokens, l.output_tokens outputTokens, l.cost, l.duration durationMs,
-    l.ttft_ms ttftMs, l.finish_reason finishReason, l.tool_calls toolCalls, l.status, l.error, (SELECT t.id FROM traces t WHERE t.trace_id = l.trace_id LIMIT 1) executionId
-    FROM llm_calls l WHERE l.ts > ? AND l.ts <= ?${q.sort === 'failed' ? ' AND l.error IS NOT NULL' : ''} ORDER BY ${order} LIMIT ?`, q.from, q.to, Math.min(q.limit ?? 20, 200));
+/** The LLM calls page's top: totals, the same for the window before (for the change), p50 time to first token,
+ *  and cost, calls and failures over time with the most expensive models split out. */
+export function overview(db: Db, q: LlmWindow): Record<string, unknown> {
+  const len = q.to - q.from;
+  const cur = usage(db, q);
+  const prev = usage(db, { ...q, from: q.from - len, to: q.from }).total;
+  const { where, args } = whereOf(q);
+  const ttft = db.all<{ v: number }>(`SELECT ttft_ms v FROM llm_calls WHERE ${where} AND ttft_ms IS NOT NULL ORDER BY ttft_ms`, ...args).map((r) => r.v);
+  const size = bucketFor(q.from, q.to);
+  const start = Math.floor(q.from / size) * size;
+  const n = Math.ceil((q.to - start) / size);
+  const top = cur.rows.filter((r) => r.cost).slice(0, 4).map((r) => r.key);
+  const pts = Array.from({ length: n }, (_, i) => ({ t: start + i * size, calls: 0, failed: 0, cost: 0, tokens: 0, ...Object.fromEntries([...top, 'other'].map((m) => [`m:${m}`, 0])) } as Record<string, number>));
+  for (const r of db.all<{ ts: number; model: string | null; cost: number | null; error: string | null; i: number | null; o: number | null }>(
+    `SELECT ts, model, cost, error, input_tokens i, output_tokens o FROM llm_calls WHERE ${where}`, ...args)) {
+    const i = Math.floor((r.ts - start) / size);
+    if (i < 0 || i >= n) continue;
+    const p = pts[i];
+    p.calls++; if (r.error) p.failed++; p.cost += r.cost ?? 0; p.tokens += (r.i ?? 0) + (r.o ?? 0);
+    p[`m:${r.model && top.includes(r.model) ? r.model : 'other'}`] += r.cost ?? 0;
+  }
+  return { total: cur.total, previous: prev, ttftP50Ms: ttft.length ? ttft[Math.floor(ttft.length / 2)] : null, bucketMs: size, models: top, points: pts };
+}
+
+/** Single calls, newest (or slowest, most expensive, failed) first, each with its request. */
+export function recentCalls(db: Db, q: LlmWindow & { sort?: 'recent' | 'slow' | 'cost' | 'failed'; model?: string | null; operation?: string | null; limit?: number }): Array<Record<string, unknown>> {
+  const order = q.sort === 'slow' ? 'duration DESC' : q.sort === 'cost' ? 'cost IS NULL, cost DESC' : 'ts DESC';
+  const { where, args } = whereOf(q, (q.sort === 'failed' ? ' AND error IS NOT NULL' : '') + (q.model ? ' AND model = ?' : '') + (q.operation ? ' AND operation = ?' : ''));
+  if (q.model) args.push(q.model);
+  if (q.operation) args.push(q.operation);
+  return db.all<Record<string, unknown>>(`SELECT l.ts, l.service, l.env, l.operation, l.provider, l.model, l.api, l.stream, l.input_tokens inputTokens, l.output_tokens outputTokens,
+    l.cache_read_tokens cacheReadTokens, l.cost, l.duration durationMs, l.ttft_ms ttftMs, l.finish_reason finishReason, l.tool_calls toolCalls, l.status, l.error, l.span_id spanId,
+    (SELECT t.id FROM traces t WHERE t.trace_id = l.trace_id LIMIT 1) executionId
+    FROM llm_calls l WHERE ${where.replace(/\b(ts|service|env|error|model|operation)\b/g, 'l.$1')} ORDER BY ${order.replace(/\b(duration|cost|ts)\b/g, 'l.$1')} LIMIT ?`, ...args, Math.min(q.limit ?? 20, 500));
 }

@@ -4,6 +4,7 @@ import { useApi, currentProject, serverOrigin } from '../lib/api';
 import { bytes, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, Ago } from '../components/ui';
 import { IntegrationsSummary } from './Integrations';
+import { LlmPricesCard } from '../components/LlmPrices';
 import { useLinkQS } from '../lib/ctx';
 import { Link } from 'react-router-dom';
 
@@ -34,6 +35,7 @@ export default function SettingsPage() {
         </Card>
       )}
       <IntegrationsSummary />
+      <LlmPricesCard />
     </div>
   );
 }

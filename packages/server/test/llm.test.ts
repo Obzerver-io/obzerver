@@ -14,6 +14,8 @@ test('prices: dated and provider-prefixed names, overrides first, cached tokens 
   assert.equal(canonicalModel('models/gemini-3-pro'), 'gemini-3-pro');
   assert.equal(canonicalModel('us.anthropic.claude-opus-5-5-v1:0'), 'claude-opus-5-5');
   assert.equal(priceOf('my-finetune'), null);
+  assert.equal(priceOf('gpt-5.5-mini'), null, 'another model, not a snapshot of gpt-5.5');
+  assert.equal(priceOf('gpt-5.5-2026-11-12')?.key, 'gpt-5.5');
   assert.equal(priceOf('my-finetune', { 'my-finetune': { input: 1, output: 2 } })?.source, 'override');
   assert.equal(priceOf('claude-sonnet-5-5', { 'claude-sonnet-5-5': { input: 9, output: 9 } })?.price.input, 9, 'an override beats the built-in price');
   const p = priceOf('claude-sonnet-5-5')!.price;
@@ -105,5 +107,34 @@ test('OpenTelemetry gen_ai spans become llm spans, priced, and their usage is ke
   const row = srv.db.get<Json>('SELECT service, model, input_tokens, operation, cost FROM llm_calls')!;
   assert.deepEqual([row.service, row.model, row.input_tokens, row.operation], ['py-agent', 'gpt-5.5', 1200, 'POST /ask']);
   close(row.cost, s.attrs.cost);
+  await srv.app.close();
+});
+
+test('the LLM calls page: overview with the window before, calls filtered and sorted, environments, unpriced models', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const now = Date.now();
+  const rec = (ago: number, model: string, i: number, o: number, extra: Json = {}) => ({ ts: now - ago, durationMs: 1000 + i / 10, traceId: null, spanId: null, operation: 'POST /chat', provider: 'openai', api: 'chat',
+    model, stream: true, inputTokens: i, outputTokens: o, ttftMs: 300, toolCalls: 0, ...extra });
+  const send = (env: string, llm: Json[]) => srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
+    sdk: { name: '@obzerver/node', version: '0.23.1' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1', environment: env }, traces: [], errors: [], logs: [], runtime: [], metrics: [], llm } });
+  await send('production', [rec(60_000, 'gpt-5.5', 1_000_000, 0), rec(120_000, 'gpt-5.4-mini', 1000, 100, { ttftMs: 900 }), rec(180_000, 'home-llama', 500, 50, { error: 'boom', status: 500 }),
+    rec(3_700_000, 'gpt-5.5', 100_000, 0)]); // the hour before
+  await send('staging', [rec(30_000, 'gpt-5.4-mini', 10, 10)]);
+  const ov = (await srv.app.inject({ url: '/api/llm/overview?range=3600000' })).json();
+  assert.deepEqual([ov.total.calls, ov.total.failed, ov.total.unpriced, ov.previous.calls], [4, 1, 1, 1]);
+  assert.ok(ov.total.cost > ov.previous.cost);
+  assert.equal(ov.models[0], 'gpt-5.5', 'the most expensive model first in the chart');
+  assert.equal(ov.points.reduce((a: number, p: Json) => a + p.calls, 0), 4);
+  const prod = (await srv.app.inject({ url: '/api/llm/overview?range=3600000&env=production' })).json();
+  assert.equal(prod.total.calls, 3, 'one environment');
+  const calls = (s: string) => srv.app.inject({ url: `/api/llm/calls?range=3600000${s}` }).then((r) => r.json() as Json[]);
+  assert.deepEqual((await calls('&sort=failed')).map((c) => c.model), ['home-llama']);
+  assert.equal((await calls('&sort=cost'))[0].model, 'gpt-5.5');
+  assert.equal((await calls('&sort=slow'))[0].model, 'gpt-5.5');
+  assert.deepEqual((await calls('&model=gpt-5.4-mini')).map((c) => c.env).sort(), ['production', 'staging']);
+  assert.equal((await calls('')).at(-1)!.model, 'home-llama', 'newest first');
+  const models = (await srv.app.inject({ url: '/api/llm/usage?range=3600000&by=model' })).json();
+  assert.equal(models.rows.find((r: Json) => r.key === 'gpt-5.4-mini').pricedAs, 'gpt-5.4-mini');
+  assert.deepEqual((await srv.app.inject({ url: '/api/llm/prices' })).json().unpriced, [{ model: 'home-llama', calls: 1 }]);
   await srv.app.close();
 });

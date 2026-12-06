@@ -20,6 +20,7 @@ const NAV = [
     { to: '/requests', label: 'Requests', Icon: Activity },
     { to: '/jobs', label: 'Jobs', Icon: Workflow },
     { to: '/traces', label: 'Traces', Icon: GitBranch },
+    { to: '/llm', label: 'LLM calls', Icon: Sparkles },
     { to: '/map', label: 'Service map', Icon: Network },
   ] },
   { title: 'Diagnose', items: [
