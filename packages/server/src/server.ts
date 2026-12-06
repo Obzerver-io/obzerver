@@ -22,6 +22,8 @@ import * as I from './investigate.js';
 import * as DS from './dbservers.js';
 import * as MS from './mssql.js';
 import * as DL from './mssqldeadlock.js';
+import * as LLM from './llm.js';
+import { BUILT_IN_PRICES, PRICES_AS_OF, overridesOf, type Price } from './pricing.js';
 import { CollectorManager, testConnection, type Connect as MssqlConnect } from './mssqlcollector.js';
 import { detect as detectAnomalies } from './anomalies.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
@@ -290,7 +292,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, dbservers: DS, mssql: MS, mssqldeadlock: DL, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, dbservers: DS, mssql: MS, mssqldeadlock: DL, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
   const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
     reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
 
@@ -732,6 +734,19 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const xml = await read('mssqldeadlock', 'deadlockXml', Number(req.params.id));
     if (!xml) return notFound(reply);
     return reply.header('content-type', 'application/xml').header('content-disposition', `attachment; filename="deadlock-${req.params.id}.xdl"`).send(xml);
+  });
+  app.get<IdParam>('/api/executions/:id/llm', async (req) => await read('llm', 'forExecution', Number(req.params.id)));
+  app.get<WQ & { Querystring: { by?: 'model' | 'operation' } }>('/api/llm/usage', async (req) => { const x = w(req.query); return await read('llm', 'usage', { from: x.from, to: x.to, by: req.query.by }); });
+  app.get<WQ & { Querystring: { sort?: 'recent' | 'slow' | 'cost' | 'failed' } }>('/api/llm/calls', async (req) => { const x = w(req.query); return await read('llm', 'recentCalls', { from: x.from, to: x.to, sort: req.query.sort, limit: 50 }); });
+  // Prices: the built-in table and this project's overrides (USD per million tokens). Already-stored calls keep their cost.
+  app.get('/api/llm/prices', async () => ({ asOf: PRICES_AS_OF, builtIn: BUILT_IN_PRICES, overrides: overridesOf(db) }));
+  app.put<{ Body: Record<string, Price> }>('/api/llm/prices', async (req, reply) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    for (const [k, p] of Object.entries(body)) {
+      if (!k.trim() || !p || ![p.input, p.output].every((x) => typeof x === 'number' && x >= 0 && Number.isFinite(x))) return reply.code(400).send({ error: `${k || '(empty)'}: input and output must be USD per million tokens` });
+    }
+    setSetting(db, 'llm_prices', JSON.stringify(Object.fromEntries(Object.entries(body).map(([k, p]) => [k.trim().toLowerCase(), p]))));
+    return { overrides: overridesOf(db) };
   });
   app.get<IdParam>('/api/executions/:id/deadlocks', async (req) => await read('mssqldeadlock', 'deadlocksForExecution', Number(req.params.id)));
   app.get<WQ>('/api/ratelimited', async (req) => await read('queries', 'rateLimited', w(req.query), { name: req.query.name, service: req.query.op_service }));

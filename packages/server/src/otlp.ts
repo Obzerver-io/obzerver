@@ -354,8 +354,52 @@ export function poolTimeout(message: string | null): string | null {
 }
 
 /** What kind of Obzerver span an OpenTelemetry span is, and the attributes the dashboard reads. */
+/** OpenTelemetry's gen_ai message shapes (gen_ai.input.messages, parts) as ours: role, text, tool calls. */
+function genAiMessages(v: unknown): Array<{ role: string; content: string; toolCalls?: Array<{ name: string; args: string }> }> | null {
+  let list = v;
+  if (typeof v === 'string') { try { list = JSON.parse(v); } catch { return [{ role: 'user', content: v }]; } }
+  if (!Array.isArray(list)) return null;
+  return list.map((m: Record<string, unknown>) => {
+    const parts = Array.isArray(m.parts) ? m.parts as Array<Record<string, unknown>> : [];
+    const text = parts.length ? parts.filter((p) => p.type === 'text' || p.type === 'tool_call_response').map((p) => (typeof p.content === 'string' ? p.content : JSON.stringify(p.response ?? p.content ?? ''))).join('\n')
+      : typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '');
+    const calls = parts.filter((p) => p.type === 'tool_call').map((p) => ({ name: String(p.name ?? ''), args: typeof p.arguments === 'string' ? p.arguments : JSON.stringify(p.arguments ?? {}) }));
+    const role = String(m.role ?? 'user');
+    return { role: parts.some((p) => p.type === 'tool_call_response') ? 'tool' : role, content: text, ...(calls.length ? { toolCalls: calls } : {}) };
+  });
+}
+
+/** An LLM call reported with OpenTelemetry's gen_ai attributes (Python, .NET, Java… instrumentation): an llm span. */
+function genAiOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } | null {
+  const a = s.attrs;
+  const op = str(a['gen_ai.operation.name']);
+  const provider = str(first(a, 'gen_ai.provider.name', 'gen_ai.system'));
+  if (!op && !provider) return null;
+  if (op && !['chat', 'text_completion', 'embeddings', 'generate_content', 'completion'].includes(op)) return null;
+  const model = str(first(a, 'gen_ai.request.model', 'gen_ai.response.model'));
+  const reasons = a['gen_ai.response.finish_reasons'];
+  const sys = first(a, 'gen_ai.system_instructions');
+  const input = genAiMessages(first(a, 'gen_ai.input.messages', 'gen_ai.prompt'));
+  const output = genAiMessages(first(a, 'gen_ai.output.messages', 'gen_ai.completion'));
+  const messages = input ? [...(sys ? [{ role: 'system', content: typeof sys === 'string' ? sys : JSON.stringify(sys) }] : []), ...input] : null;
+  const out = output?.[output.length - 1] ?? null;
+  const settings = Object.fromEntries(Object.entries({ temperature: num(a['gen_ai.request.temperature']), maxTokens: num(a['gen_ai.request.max_tokens']), topP: num(a['gen_ai.request.top_p']) }).filter(([, x]) => x != null));
+  const prov = (provider ?? 'unknown').replace(/^az\.ai\.openai$|^azure\.ai\.openai$/, 'azure-openai').replace(/^gcp\.(gemini|vertex_ai|gen_ai)$/, 'google').replace(/^aws\.bedrock$/, 'bedrock');
+  const opName = op === 'embeddings' ? 'embeddings' : 'chat';
+  return { kind: 'llm', name: `${opName} ${model ?? prov}`, attrs: {
+    provider: prov, model, responseModel: str(a['gen_ai.response.model']), api: op === 'embeddings' ? 'embeddings' : 'chat', stream: false,
+    inputTokens: num(first(a, 'gen_ai.usage.input_tokens', 'gen_ai.usage.prompt_tokens')), outputTokens: num(first(a, 'gen_ai.usage.output_tokens', 'gen_ai.usage.completion_tokens')),
+    cacheReadTokens: num(first(a, 'gen_ai.usage.cache_read.input_tokens', 'gen_ai.usage.cache_read_input_tokens')), cacheWriteTokens: num(first(a, 'gen_ai.usage.cache_creation.input_tokens', 'gen_ai.usage.cache_creation_input_tokens')),
+    reasoningTokens: num(a['gen_ai.usage.reasoning_tokens']), finishReason: Array.isArray(reasons) ? str(reasons[0]) : str(reasons),
+    toolCalls: out?.toolCalls?.length ?? 0, ttftMs: num(first(a, 'gen_ai.response.time_to_first_chunk', 'gen_ai.server.time_to_first_token')), settings,
+    ...(messages ? { messages } : {}), ...(out ? { output: out } : {}),
+  } };
+}
+
 function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
   const a = s.attrs;
+  const g = genAiOf(s);
+  if (g) return g;
   const system = str(first(a, 'db.system.name', 'db.system'));
   if (isPoolWait(s)) {
     const sys = system ? dbSystem(system) : 'db';

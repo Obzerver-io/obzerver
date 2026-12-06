@@ -2,6 +2,7 @@
 import { databases } from './dbservers.js';
 import * as MS from './mssql.js';
 import * as DL from './mssqldeadlock.js';
+import * as LLM from './llm.js';
 import * as Q from './queries.js';
 import { verifyFix } from './issues.js';
 import type { Db } from './db.js';
@@ -267,6 +268,16 @@ const TOOLS: Tool[] = [
       }
       const now = Date.now();
       return DL.deadlocks(db, { server: a.server, from: now - (Number(a.minutes) || 1440) * 60000, to: now });
+    },
+  },
+  {
+    name: 'llm_usage',
+    description: 'LLM calls (OpenAI, Anthropic, Google, Vercel AI SDK, or OpenTelemetry gen_ai spans): calls, failures, provider 429s, tokens (input, output, cached) and cost in USD, by model or by operation (the route or job that made them), most expensive first, with p50/p95 latency and time to first token. calls: "slow" | "cost" | "failed" | "recent" also lists single calls with the request that made them. Cost is null for models with no known price.',
+    inputSchema: schema({ minutes: { type: 'number', description: 'Default 1440' }, by: { type: 'string', enum: ['model', 'operation'] }, calls: { type: 'string', enum: ['recent', 'slow', 'cost', 'failed'] } }),
+    run: (db, a) => {
+      const now = Date.now(); const q = { from: now - (Number(a.minutes) || 1440) * 60000, to: now };
+      const u = LLM.usage(db, { ...q, by: a.by === 'operation' ? 'operation' : 'model' });
+      return { ...u, ...(a.calls ? { calls: LLM.recentCalls(db, { ...q, sort: a.calls, limit: 20 }).map((c) => ({ ...c, executionId: c.executionId ?? undefined })) } : {}) };
     },
   },
   {

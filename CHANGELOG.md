@@ -2,6 +2,36 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.23.0
+
+LLM calls, part 1: capture. Every call to a language model, with its conversation, tokens, cost and timing, in the
+trace of the request that made it. See [docs/llm.md](docs/llm.md).
+
+### Added
+- **LLM calls caught with no setup** in Node.js: **OpenAI** (Chat Completions, Responses, Completions, Embeddings, and any OpenAI-compatible endpoint: Azure OpenAI, Groq, Mistral, OpenRouter, Ollama…), **Anthropic** (Messages), **Google Gemini** (`generateContent`, streaming, `embedContent`) and the **Vercel AI SDK** through those providers. Streamed or not: the stream reaches your code unchanged and Obzerver reads it as it passes.
+- **An LLM span in the waterfall**, with its cost beside its name. Open it for:
+  - the model asked for and the one that answered, the provider, and why it stopped
+  - the **conversation** (system, user, assistant and tool messages) and the response, with the **tools it called and their arguments**
+  - the settings and the tools offered
+  - tokens in (cached), out (reasoning), **cost**, latency and **time to first token**
+- **What a request spent on LLM calls**, at the top of its page: cost, calls, failures, tokens in and out, time, by model.
+- **A usage record for every call**, sampled or not, priced by the server when it arrives. Calls with no known price keep their tokens and show no cost (never $0).
+- **Prices built in** for Anthropic, OpenAI and Google models (USD per million tokens, as of 2026-12-06), with cache reads, cache writes and long-context rates. Dated and provider-prefixed model names are priced as their model. Override or add prices with `PUT /api/llm/prices`; a page in Settings comes in 0.23.1.
+- **Secrets masked** in prompts and responses before they leave your process, and again on the server. New secret rules for **OpenAI** (`sk-proj-…`) and **Anthropic** (`sk-ant-api03-…`) keys, which also apply to logs and errors.
+- **Content controls:** `llm: { captureContent: false }` (or `OBZERVER_LLM_CONTENT=false`) records models, tokens, cost and timing without the conversation. `llm.maxContentChars` (default 32000) caps what is kept per call: long messages are clipped, and long conversations keep their start and end with a note. `instrument.llm: false` turns it off.
+- **Other languages:** OpenTelemetry spans with `gen_ai.*` attributes (Python, .NET, Java instrumentations) become LLM spans, with messages when the instrumentation records them, and their usage is kept and priced.
+- **MCP:** `llm_usage`: calls, failures, 429s, tokens and cost by model or by operation, and single calls (slowest, most expensive, failed) with their request. Ask Obzeri can use it.
+- **API:**
+  - `GET /api/executions/:id/llm`
+  - `GET /api/llm/usage`
+  - `GET /api/llm/calls`
+  - `GET /api/llm/prices` and `PUT /api/llm/prices`
+- **The demo** has a support assistant (`assistant-api`): an embedding search, then Claude answering. It sometimes calls a `lookupOrder` tool before it answers, and now and then it hits a rate limit.
+
+### Changed
+- The Deadlocks list on the SQL Server page shows its paging bar only past 20 groups, so it no longer leaves a gap under a short list.
+- The README's SQL Server screenshots open on the Blocking / Deadlocks / Waits tabs.
+
 ## v0.22.2
 
 The SQL Server collector, part 2: deadlocks.

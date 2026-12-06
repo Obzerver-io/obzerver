@@ -4,7 +4,7 @@
 
 export type SecretRuleId =
   | 'private_key' | 'db_url' | 'bearer' | 'jwt' | 'aws_key' | 'github_token' | 'stripe_key' | 'slack_token'
-  | 'google_api_key' | 'password' | 'secret' | 'card';
+  | 'google_api_key' | 'anthropic_key' | 'openai_key' | 'password' | 'secret' | 'card';
 
 export interface SecretRule {
   id: SecretRuleId;
@@ -43,6 +43,9 @@ export const SECRET_RULES: SecretRule[] = [
   { id: 'github_token', label: 'GitHub token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b/g, value: 0 },
   { id: 'stripe_key', label: 'Stripe key', re: /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b/g, value: 0 },
   { id: 'slack_token', label: 'Slack token', re: /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g, value: 0 },
+  // 0.23.0: LLM provider keys, the secret most likely to be pasted into a prompt (Anthropic's first: it starts sk-).
+  { id: 'anthropic_key', label: 'Anthropic API key', re: /\bsk-ant-(?:api|admin)\d{2}-[A-Za-z0-9_-]{40,}\b/g, value: 0 },
+  { id: 'openai_key', label: 'OpenAI API key', re: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}T3BlbkFJ[A-Za-z0-9_-]{20,}\b|\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}\b/g, value: 0 },
   { id: 'google_api_key', label: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35}\b/g, value: 0 },
   // `password=…`, `password: …`, `"password":"…"` (also inside JSON that was turned into a string).
   { id: 'password', label: 'Password', re: KV('password|passwd|pwd|passphrase'), value: 2, valid: realValue(3) },

@@ -1,7 +1,8 @@
 import { useMemo, useState, Fragment } from 'react';
-import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network, Hourglass } from 'lucide-react';
+import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network, Hourglass, Sparkles } from 'lucide-react';
 import { ms } from '../lib/format';
 import { CopyButton } from './ui';
+import { LlmDetail, usd } from './LlmDetail';
 
 export interface WSpan {
   id: string; parentId: string | null; name: string; kind: string; start: number; duration: number; self: number;
@@ -21,6 +22,7 @@ export const KIND_STYLE: Record<string, { color: string; label: string; Icon: an
   graphql: { color: '#e86fc4', label: 'GraphQL operation', Icon: Braces },
   resolver: { color: '#b48af0', label: 'Resolver', Icon: Network },
   pool: { color: '#8f96a8', label: 'Waiting for a connection', Icon: Hourglass },
+  llm: { color: '#2bb3c0', label: 'LLM call', Icon: Sparkles },
 };
 
 const CLAUSES = /\b(SELECT|FROM|WHERE|AND|OR|ORDER BY|GROUP BY|HAVING|LIMIT|OFFSET|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|ON|RETURNING|UNION)\b/g;
@@ -159,6 +161,7 @@ export function Waterfall({ spans, logs = [], highlightSelf = true }: { spans: W
                 <span className={`truncate ${s.kind === 'db' || s.kind === 'orm' ? 'mono text-[11.5px]' : ''}`} title={s.name}>{s.name}</span>
                 {s.count && s.count > 1 && <span className="pill !text-[10px] !py-0" style={{ color: '#ffc85a', borderColor: '#5a4512' }}>×{s.count}</span>}
                 {multiService && s.root && s.service && <span className="pill !text-[10px] !py-0">{s.service}</span>}
+                {s.kind === 'llm' && s.attrs?.cost != null && <span className="pill !text-[10px] !py-0 tabular-nums" style={{ color: '#7fdbe4', borderColor: '#1d4a50' }}>{usd(s.attrs.cost)}</span>}
                 {s.error && <AlertTriangle size={12} className="shrink-0" style={{ color: '#ff7070' }} />}
                 {hot && <span className="pill !text-[10px] !py-0" style={{ color: '#ffb38a', borderColor: '#5a3322' }}>most self time</span>}
               </div>
@@ -185,6 +188,7 @@ export function Waterfall({ spans, logs = [], highlightSelf = true }: { spans: W
 
 function SpanDetail({ s }: { s: WSpan }) {
   const a = s.attrs || {};
+  if (s.kind === 'llm') return <LlmDetail a={a} duration={s.duration} error={s.error} />;
   const rest = Object.entries(a).filter(([k]) => !['statement', 'system', 'url', 'collapsed', 'totalMs'].includes(k));
   return (
     <div className="flex flex-col gap-2.5 text-[12px]">

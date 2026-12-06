@@ -146,7 +146,8 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, ...(options.instrument || {}) },
+    llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000) },
   };
 }
 
@@ -262,7 +263,7 @@ export class Agent implements AgentHooks {
     };
     this.loadSpool();
     if (o.instrument.http) { patchServers(this); patchClients(this); }
-    if (o.instrument.fetch) patchFetch(this);
+    if (o.instrument.fetch || o.instrument.llm) patchFetch(this);
     if (o.forwardLogs && o.instrument.console) patchConsole(this);
     this.hookModules();
     if (o.instrument.prisma && installPrisma(() => this.frameworks.add('prisma'))) this.debug('prisma: tracing helper registered');

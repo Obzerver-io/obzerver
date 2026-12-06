@@ -201,8 +201,7 @@ async function main() {
   // SQL Server (0.22.0): who blocks whom right now, each session tied to its request; then what the server waits on.
   await shot('sqlserver', '/sqlserver?range=24h&mode=advanced');
   await shot('sqlserver-waits', '/sqlserver/waits?range=24h&mode=advanced', async () => {
-    await page.locator('text=What SQL Server waits on').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
-    await page.mouse.wheel(0, -20);
+    await page.locator('[role=tablist][aria-label="SQL Server"]').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await wait(500);
   });
   await shot('releases', '/releases?range=24h&service=shop-api&version=1.5.0');
@@ -223,7 +222,19 @@ async function main() {
   const dls = await (await fetch(`${BASE}/api/sqlserver/deadlocks?range=86400000`)).json() as { groups: Array<{ lastId: number }> };
   if (dls.groups[0]) {
     await shot('sqlserver-deadlock', `/sqlserver/deadlocks?range=24h&mode=advanced&deadlock=${dls.groups[0].lastId}`, async () => {
-      await page.locator('text=Deadlock:').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+      // The tabs at the top, the deadlock below them.
+      await page.locator('[role=tablist][aria-label="SQL Server"]').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+      await wait(500);
+    });
+  }
+  // 0.23.0: an LLM call opened in the waterfall (the agent's answer after its tool call), and the request's LLM cost.
+  const calls = await (await fetch(`${BASE}/api/llm/calls?range=86400000&sort=cost`)).json() as Array<{ executionId: number | null; finishReason: string | null }>;
+  const agent = calls.find((c) => c.executionId && c.finishReason === 'tool_use');
+  if (agent) {
+    await shot('llm-call', `/executions/${agent.executionId}?range=24h&mode=advanced`, async () => {
+      await page.locator('text=chat claude-sonnet-5-5').last().click();
+      await wait(400);
+      await page.locator('text=Waterfall').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
       await wait(500);
     });
   }

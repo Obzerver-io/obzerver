@@ -540,7 +540,7 @@ function DeadlocksCard({ list, selected, onSelect }: { list: { data: DeadlockLis
     <Card pad={false} title={<span className="inline-flex items-center gap-2"><Swords size={14} className="text-mute" />Deadlocks</span>}
       sub="Two transactions each waiting for the other: SQL Server ends one (error 1205). The same statements again are one row.">
       {list.error ? <ErrorBox error={list.error} /> : !l ? <Spinner /> : (
-        <DataTable rows={l.groups} initialSort="last" rowKey={(g: DeadlockGroup) => g.signature} paged noun="deadlocks"
+        <DataTable rows={l.groups} initialSort="last" rowKey={(g: DeadlockGroup) => g.signature} paged={l.groups.length > 20} noun="deadlocks"
           onRow={(g: DeadlockGroup) => onSelect(selected === g.lastId ? null : g.lastId)}
           empty={<Empty title="No deadlocks in this window">SQL Server records every deadlock (its system_health session); they show here as the collector reads them.</Empty>}
           cols={[

@@ -28,7 +28,7 @@ export interface HttpOptions {
   requestDetails?: boolean;
 }
 
-export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron' | 'graphql' | 'pino' | 'winston' | 'grpc' | 'mongodb' | 'prisma' | 'postgres' | 'betterSqlite3' | 'libsql' | 'neon' | 'planetscale' | 'mssql' | 'pools';
+export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron' | 'graphql' | 'pino' | 'winston' | 'grpc' | 'mongodb' | 'prisma' | 'postgres' | 'betterSqlite3' | 'libsql' | 'neon' | 'planetscale' | 'mssql' | 'pools' | 'llm';
 
 export interface GraphqlOptions {
   /** Send the operation's query text (comments and whitespace removed, variables never sent). Default true */
@@ -93,6 +93,12 @@ export interface ObzerverOptions {
   /** GraphQL operations (Apollo Server, Mercurius, graphql-yoga, graphql-http, …). */
   graphql?: GraphqlOptions;
   instrument?: Partial<Record<InstrumentationName, boolean>>;
+  /**
+   * LLM calls (OpenAI, Anthropic, Google GenAI, the Vercel AI SDK, and OpenAI-compatible APIs), 0.23.0. Tokens and
+   * timing are always recorded; the conversation (prompts, responses, tool calls) is sent with sampled traces unless
+   * `captureContent` is false, with secrets masked and at most `maxContentChars` (default 32000) per call.
+   */
+  llm?: { captureContent?: boolean; maxContentChars?: number };
   /** Directory used to resolve the app's package.json and modules. Default process.cwd() */
   cwd?: string;
 }
@@ -123,4 +129,5 @@ export interface ResolvedOptions {
   http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; requestDetails: boolean; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
   graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
+  llm: { captureContent: boolean; maxContentChars: number };
 }

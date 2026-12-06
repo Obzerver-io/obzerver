@@ -1,0 +1,109 @@
+// 0.23.0. LLM calls on the server: prices (built-in, overrides, cache and long-context rates), usage records stored and
+// priced at ingest, cost on llm spans, secrets masked, a request's LLM total, OpenTelemetry gen_ai spans, MCP.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from '../dist/server.js';
+import { priceOf, costOf, canonicalModel } from '../dist/pricing.js';
+import { GRACE_MS } from '../dist/otlp.js';
+
+type Json = Record<string, any>;
+const close = (a: number | null, b: number, msg?: string) => assert.ok(a != null && Math.abs(a - b) < 1e-9, msg ?? `${a} ≈ ${b}`);
+
+test('prices: dated and provider-prefixed names, overrides first, cached tokens and long-context rates', () => {
+  assert.equal(priceOf('claude-sonnet-5-5-20261001')?.key, 'claude-sonnet-5-5');
+  assert.equal(canonicalModel('models/gemini-3-pro'), 'gemini-3-pro');
+  assert.equal(canonicalModel('us.anthropic.claude-opus-5-5-v1:0'), 'claude-opus-5-5');
+  assert.equal(priceOf('my-finetune'), null);
+  assert.equal(priceOf('my-finetune', { 'my-finetune': { input: 1, output: 2 } })?.source, 'override');
+  assert.equal(priceOf('claude-sonnet-5-5', { 'claude-sonnet-5-5': { input: 9, output: 9 } })?.price.input, 9, 'an override beats the built-in price');
+  const p = priceOf('claude-sonnet-5-5')!.price;
+  // 1M input of which 400k read from cache and 100k written; 200k out.
+  close(costOf(p, { inputTokens: 1_000_000, cacheReadTokens: 400_000, cacheWriteTokens: 100_000, outputTokens: 200_000 }), 0.5 * 2 + 0.4 * 0.1 + 0.1 * 2.5 + 0.2 * 10);
+  const h = priceOf('claude-haiku-5-5')!.price;
+  close(costOf(h, { inputTokens: 200_000, outputTokens: 1000, cacheReadTokens: null, cacheWriteTokens: null }), 0.2 * 0.5 + 0.001 * 2.5);
+  assert.equal(costOf(null, { inputTokens: 5, outputTokens: 5, cacheReadTokens: null, cacheWriteTokens: null }), null);
+});
+
+test('ingest: usage records priced and stored, cost on the llm span, secrets masked, the request total, MCP', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const now = Date.now();
+  const tid = 'c'.repeat(32), root = 'd'.repeat(16);
+  const llmSpan = (id: string, model: string, i: number, o: number) => ({ id, parentId: root, name: `chat ${model}`, kind: 'llm', start: 5, duration: 900, self: 900,
+    attrs: { provider: 'anthropic', model, api: 'chat', stream: true, inputTokens: i, outputTokens: o, ttftMs: 210,
+      messages: [{ role: 'user', content: 'use key sk-ant-api03-' + 'x'.repeat(90) + ' please' }], output: { role: 'assistant', content: 'ok' } } });
+  const trace = { traceId: tid, spanId: root, parentSpanId: null, kind: 'http', name: 'POST /chat', method: 'POST', route: '/chat', path: '/chat', status: 200, ts: now - 5000, duration: 2000,
+    userId: null, failed: false, errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: true,
+    spans: [{ id: root, parentId: null, name: 'POST /chat', kind: 'request', start: 0, duration: 2000, self: 100 }, llmSpan('e'.repeat(16), 'claude-sonnet-5-5', 10_000, 2000), llmSpan('f'.repeat(16), 'mystery-1', 100, 10)] };
+  const rec = (spanId: string, model: string, i: number, o: number, extra: Json = {}) => ({ ts: now - 4990, durationMs: 900, traceId: tid, spanId, operation: 'POST /chat', provider: 'anthropic', api: 'chat',
+    model, stream: true, inputTokens: i, outputTokens: o, ttftMs: 210, toolCalls: 0, finishReason: 'end_turn', ...extra });
+  const r = await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
+    sdk: { name: '@obzerver/node', version: '0.23.0' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1' }, traces: [trace], errors: [], logs: [], runtime: [], metrics: [],
+    llm: [rec('e'.repeat(16), 'claude-sonnet-5-5', 10_000, 2000), rec('f'.repeat(16), 'mystery-1', 100, 10),
+      // an unsampled call: no span, but its usage still counts
+      { ...rec('9'.repeat(16), 'claude-sonnet-5-5', 1000, 100), traceId: null, operation: 'job nightly', status: 429, error: 'rate_limit_error' }] } });
+  assert.equal(r.statusCode, 200);
+  const rows = srv.db.all<Json>('SELECT model, cost, priced_as FROM llm_calls ORDER BY ts, model');
+  assert.equal(rows.length, 3);
+  close(rows.find((x) => x.model === 'claude-sonnet-5-5' && x.cost > 0.01)!.cost, 0.01 * 2 + 0.002 * 10);
+  assert.equal(rows.find((x) => x.model === 'mystery-1')!.cost, null, 'no price: no cost, not zero');
+
+  const id = srv.db.get<{ id: number }>("SELECT id FROM traces WHERE name = 'POST /chat'")!.id;
+  const spans = JSON.parse(srv.db.get<{ data: string }>('SELECT data FROM traces WHERE id = ?', id)!.data).spans as Json[];
+  const s = spans.find((x) => x.kind === 'llm' && x.attrs.model === 'claude-sonnet-5-5')!;
+  close(s.attrs.cost, 0.04);
+  assert.equal(s.attrs.pricedAs, 'claude-sonnet-5-5');
+  assert.doesNotMatch(s.attrs.messages[0].content, /sk-ant-api03-x/, 'secrets masked in the conversation');
+
+  const total = (await srv.app.inject({ url: `/api/executions/${id}/llm` })).json();
+  assert.deepEqual([total.calls, total.unpriced, total.inputTokens, total.outputTokens], [2, 1, 10_100, 2010]);
+  close(total.cost, 0.04);
+  assert.equal(total.models[0].model, 'claude-sonnet-5-5');
+
+  const u = (await srv.app.inject({ url: `/api/llm/usage?from=${now - 60000}&to=${now}` })).json();
+  assert.deepEqual([u.total.calls, u.total.failed, u.total.rateLimited], [3, 1, 1]);
+
+  assert.equal((await srv.app.inject({ method: 'PUT', url: '/api/llm/prices', payload: { 'x': { input: -1, output: 1 } } })).statusCode, 400);
+  await srv.app.inject({ method: 'PUT', url: '/api/llm/prices', payload: { 'Mystery-1': { input: 1000, output: 1000 } } });
+  assert.equal((await srv.app.inject({ url: '/api/llm/prices' })).json().overrides['mystery-1'].input, 1000);
+  await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: { sdk: { name: '@obzerver/node', version: '0.23.0' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1' },
+    traces: [], errors: [], logs: [], runtime: [], metrics: [], llm: [{ ...rec('8'.repeat(16), 'mystery-1', 1000, 0), traceId: null }] } });
+  close(srv.db.get<Json>("SELECT cost FROM llm_calls WHERE span_id = ?", '8'.repeat(16))!.cost, 1, 'priced by the override from then on');
+
+  const token = (await srv.app.inject({ method: 'POST', url: '/api/settings/mcp-token' })).json().token as string;
+  const mcp = await srv.app.inject({ method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream' },
+    payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'llm_usage', arguments: { by: 'operation', calls: 'failed' } } } });
+  const m = JSON.parse(mcp.json().result.content[0].text);
+  assert.deepEqual(m.rows.map((x: Json) => x.key).sort(), ['POST /chat', 'job nightly']);
+  assert.equal(m.calls[0].error, 'rate_limit_error');
+  await srv.app.close();
+});
+
+test('OpenTelemetry gen_ai spans become llm spans, priced, and their usage is kept', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const ns = BigInt(Date.now() - 3000) * 1_000_000n;
+  const kv = (key: string, v: unknown) => ({ key, value: typeof v === 'number' ? (Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v }) : Array.isArray(v) ? { arrayValue: { values: v.map((x) => ({ stringValue: x })) } } : { stringValue: v } });
+  const body = { resourceSpans: [{ resource: { attributes: [kv('service.name', 'py-agent')] }, scopeSpans: [{ spans: [
+    { traceId: 'ab'.repeat(16), spanId: '01'.repeat(8), name: 'POST /ask', kind: 2, startTimeUnixNano: String(ns), endTimeUnixNano: String(ns + 2_000_000_000n), attributes: [kv('http.request.method', 'POST'), kv('http.route', '/ask'), kv('http.response.status_code', 200)] },
+    { traceId: 'ab'.repeat(16), spanId: '02'.repeat(8), parentSpanId: '01'.repeat(8), name: 'chat gpt-5.5', kind: 3, startTimeUnixNano: String(ns + 100_000_000n), endTimeUnixNano: String(ns + 1_600_000_000n), attributes: [
+      kv('gen_ai.operation.name', 'chat'), kv('gen_ai.provider.name', 'openai'), kv('gen_ai.request.model', 'gpt-5.5'), kv('gen_ai.request.temperature', 0.2),
+      kv('gen_ai.usage.input_tokens', 1200), kv('gen_ai.usage.output_tokens', 300), kv('gen_ai.response.finish_reasons', ['stop']),
+      kv('gen_ai.input.messages', JSON.stringify([{ role: 'user', parts: [{ type: 'text', content: 'What is up?' }] }])),
+      kv('gen_ai.output.messages', JSON.stringify([{ role: 'assistant', parts: [{ type: 'text', content: 'All good.' }, { type: 'tool_call', name: 'lookup', arguments: { q: 'x' } }] }])),
+    ] },
+  ] }] }] };
+  const r = await srv.app.inject({ method: 'POST', url: '/v1/traces', payload: JSON.stringify(body), headers: { 'content-type': 'application/json', 'x-obzerver-key': 'k' } });
+  assert.equal(r.statusCode, 200, r.body);
+  await new Promise((res) => setTimeout(res, GRACE_MS + 700));
+  const t = srv.db.get<{ data: string }>("SELECT data FROM traces WHERE name = 'POST /ask'")!;
+  const s = (JSON.parse(t.data).spans as Json[]).find((x) => x.kind === 'llm')!;
+  assert.ok(s, 'an llm span');
+  assert.deepEqual([s.attrs.provider, s.attrs.model, s.attrs.inputTokens, s.attrs.outputTokens, s.attrs.finishReason, s.attrs.toolCalls], ['openai', 'gpt-5.5', 1200, 300, 'stop', 1]);
+  assert.deepEqual(s.attrs.messages, [{ role: 'user', content: 'What is up?' }]);
+  assert.equal(s.attrs.output.content, 'All good.');
+  assert.equal(s.attrs.settings.temperature, 0.2);
+  assert.ok(typeof s.attrs.cost === 'number' && s.attrs.cost > 0, 'priced');
+  const row = srv.db.get<Json>('SELECT service, model, input_tokens, operation, cost FROM llm_calls')!;
+  assert.deepEqual([row.service, row.model, row.input_tokens, row.operation], ['py-agent', 'gpt-5.5', 1200, 'POST /ask']);
+  close(row.cost, s.attrs.cost);
+  await srv.app.close();
+});

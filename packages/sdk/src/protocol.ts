@@ -27,7 +27,7 @@ export interface WireSpan {
 }
 
 /** 'pool': time spent waiting for a free database connection (a pool at its size, or opening a new connection). */
-export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'orm' | 'http' | 'graphql' | 'resolver' | 'pool';
+export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'orm' | 'http' | 'graphql' | 'resolver' | 'pool' | 'llm';
 
 /** A GraphQL request: the operation it ran and what came back. */
 /** A gRPC call: its service and method, call style, status code and messages each way. */
@@ -246,9 +246,24 @@ export interface IngestPayload {
   secrets?: WireSecret[];
   runtime?: WireRuntime[];
   metrics?: WireMetric[];
+  /** 0.23.0: every LLM call, sampled or not (no content): what it used, so cost is counted exactly. */
+  llm?: WireLlmCall[];
 }
 
-export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets';
+/** One LLM call's usage. The server prices it. */
+export interface WireLlmCall {
+  ts: number; durationMs: number;
+  traceId: string | null; spanId: string | null;
+  /** The route or job it ran in, when it ran in one. */
+  operation: string | null;
+  provider: string; api: string; model: string | null; responseModel: string | null; stream: boolean;
+  inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; reasoningTokens: number | null;
+  /** Counted from the text: the provider didn't report usage (a stream without it). */
+  estimated: boolean;
+  finishReason: string | null; toolCalls: number; ttftMs: number | null; status: number | null; error: string | null;
+}
+
+export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets' | 'llm';
 
 export interface QueueItems {
   traces: WireTrace;
@@ -257,4 +272,5 @@ export interface QueueItems {
   runtime: WireRuntime;
   metrics: WireMetric;
   secrets: WireSecret;
+  llm: WireLlmCall;
 }

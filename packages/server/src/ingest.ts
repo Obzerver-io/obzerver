@@ -1,13 +1,15 @@
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { profileKey, micros, MINUTE, SLOT_MS, type Db } from './db.js';
 import { recordFinding, scanText, type SecretGroupEvent } from './secrets.js';
+import { entryOf, entryOfSpan, insertLlm, priceSpan, type LlmEntry } from './llm.js';
+import { overridesOf } from './pricing.js';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown, max = 2000): string | null => (v == null ? null : String(v).slice(0, max));
 const json = (v: unknown): string | null => (v === undefined || v === null ? null : JSON.stringify(v));
 
 export interface NewErrorGroup { fingerprint: string; class: string; message: string; service: string; operation?: string | null; version: string | null }
-export interface IngestCounts { traces: number; spans: number; errors: number; logs: number; runtime: number; metrics: number }
+export interface IngestCounts { traces: number; spans: number; errors: number; logs: number; runtime: number; metrics: number; llm?: number }
 export type Ingest = (payload: IngestPayload) => IngestCounts;
 
 /** Validates and stores one SDK batch in a single transaction. */
@@ -111,6 +113,20 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       if (e) secretEvents.push(e);
     };
 
+    let overrides: ReturnType<typeof overridesOf> | null = null;
+    const prices = () => (overrides ??= overridesOf(db));
+    const llmFromSpans: LlmEntry[] = [];
+    /** Mask secrets in an llm span's messages and output. */
+    const maskLlm = (a: Record<string, unknown>) => {
+      const fix = (m: unknown) => {
+        if (!m || typeof m !== 'object') return;
+        const o = m as { content?: unknown; toolCalls?: Array<{ args?: unknown }> };
+        if (typeof o.content === 'string') o.content = scanText(o.content).text ?? o.content;
+        for (const c of Array.isArray(o.toolCalls) ? o.toolCalls : []) if (typeof c?.args === 'string') c.args = scanText(c.args).text ?? c.args;
+      };
+      for (const m of Array.isArray(a.messages) ? a.messages : []) fix(m);
+      fix(a.output);
+    };
     db.tx(() => {
       const existing = db.get<{ instances: string | null }>('SELECT instances FROM services WHERE id = ?', service);
       let instances: Record<string, number> = {};
@@ -140,6 +156,14 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         if (ts > v.last) v.last = ts;
         if (t.kind !== 'job') { v.http++; if (ts < v.httpFirst) v.httpFirst = ts; if (ts > v.httpLast) v.httpLast = ts; }
         if (t.spans) v.sampled++;
+        // 0.23.0: LLM spans priced, and secrets masked in their conversation (a safety net: the Node SDK masks them
+        // already; OpenTelemetry SDKs may not). Their usage is kept below, when the batch has no usage records.
+        for (const sp of list(t.spans)) {
+          if (sp?.kind !== 'llm' || !sp.attrs) continue;
+          maskLlm(sp.attrs);
+          priceSpan(sp, prices());
+          if (!Array.isArray(payload.llm)) { const e = entryOfSpan({ traceId: t.traceId, ts: num(t.ts) || now, name: str(t.name, 300) || 'unknown' }, sp as never); if (e) llmFromSpans.push(e); }
+        }
         const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spansSkipped: t.spansSkipped ? true : undefined, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql), rpc: rpcInfo(t.rpc) };
         const { lastId: row } = st.trace.run(
           str(t.traceId, 64), str(t.spanId, 32), str(t.parentSpanId, 32), service, version, instance,
@@ -189,6 +213,10 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         st.version.run(service, version, v.first, v.last, v.http, v.http ? v.httpFirst : null, v.http ? v.httpLast : null, v.sampled);
         for (const [k, p] of profile) st.profile.run(service, version, k, p.calls, p.us);
       }
+
+      // LLM usage: the SDK's records (every call), else what the llm spans said.
+      const llmEntries = Array.isArray(payload.llm) ? payload.llm.map((x) => entryOf(x as unknown as Record<string, unknown>)).filter((x): x is LlmEntry => !!x) : llmFromSpans;
+      if (llmEntries.length) counts.llm = insertLlm(db, { service, env, version }, llmEntries.slice(0, 20000), prices());
 
       for (const e of list(payload.errors)) {
         if (!e || !e.fingerprint) continue;

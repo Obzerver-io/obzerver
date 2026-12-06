@@ -237,7 +237,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const k = `${service}|${version}|${instance}`;
     let b = batches.get(k);
     if (!b) {
-      const frameworks = service === 'accounts-api' ? ['express@5', 'prisma', 'pg'] : service === 'blog-api' ? ['fastify@5', 'drizzle', 'libsql'] : service === 'billing' ? ['fastify@5', 'pg'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
+      const frameworks = service === 'accounts-api' ? ['express@5', 'prisma', 'pg'] : service === 'blog-api' ? ['fastify@5', 'drizzle', 'libsql'] : service === 'billing' ? ['fastify@5', 'pg'] : service === 'assistant-api' ? ['fastify@5', 'pg', 'anthropic', 'openai'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
       b = service === 'reports-api'
         ? { sdk: { name: 'opentelemetry-dotnet', version: '1.10.0' }, service: { id: service, version, instance, environment: 'production', node: '.NET 9.0.4', frameworks: ['aspnetcore'] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] }
         : { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks, databases: DATABASES[service] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
@@ -473,6 +473,59 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const [method, path] = route.split(' ');
     batchFor('blog-api', '1.4.0', 'blog-api-1:1').traces.push(baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method, route: path,
       path: path.replace(':slug', pick(['hello-world', 'shipping-0-20', 'n-plus-one'])), status: route.startsWith('POST') ? 201 : 200, userId, failed: false }));
+  }
+
+  /** 0.23.0. The support assistant: an agent on Claude (a tool call, then the answer, streamed) with an OpenAI embedding
+   *  for search. Every LLM call is an llm span, and a usage record (priced by the server). */
+  const QUESTIONS = ['Where is my order #A-1042? It was due Monday.', 'Can I change the delivery address on order #A-2210?', 'Why was I charged twice for order #A-3307?', 'Do you ship to Norway?'];
+  function assistantCall(ts: number, userId: string | null): void {
+    const traceId = hex(16);
+    const route = 'POST /assistant/chat';
+    const t = new TraceBuilder(route);
+    const h = t.add(t.root, 'AssistantController.chat', 'handler', 0, undefined, { advance: false });
+    t.cursor = h.start + 0.3;
+    const b = batchFor('assistant-api', '0.9.0', 'assistant-api-1:1');
+    const llm = (b.llm ??= []);
+    const q = pick(QUESTIONS);
+    const sys = 'You are the support assistant for Acme Shop. Answer briefly. Use lookupOrder for anything about an order. Never promise refunds.';
+    const call = (name: string, attrs: Record<string, unknown>, dur: number, error?: string) => {
+      const sp = t.add(h, name, 'llm', dur, attrs, { error });
+      llm.push({ ts: Math.round(ts + sp.start), durationMs: sp.duration, traceId, spanId: sp.id, operation: route, provider: String(attrs.provider), api: String(attrs.api), model: String(attrs.model),
+        responseModel: (attrs.responseModel as string) ?? null, stream: !!attrs.stream, inputTokens: attrs.inputTokens as number, outputTokens: (attrs.outputTokens as number) ?? null,
+        cacheReadTokens: (attrs.cacheReadTokens as number) ?? null, cacheWriteTokens: null, reasoningTokens: null, estimated: false, finishReason: (attrs.finishReason as string) ?? null,
+        toolCalls: (attrs.toolCalls as number) ?? 0, ttftMs: (attrs.ttftMs as number) ?? null, status: error ? 429 : 200, error: error ?? null } as never);
+      return sp;
+    };
+    const emb = Math.round(logn(14, 0.2));
+    call('embeddings text-embedding-3-small', { provider: 'openai', api: 'embeddings', model: 'text-embedding-3-small', inputTokens: emb, stream: false }, logn(95, 0.3));
+    t.add(h, 'SELECT help_articles', 'db', logn(6, 0.4), { system: 'postgresql', statement: 'SELECT id, title, body FROM help_articles ORDER BY embedding <=> $1 LIMIT $2' });
+    const settings = { temperature: 0.2, maxTokens: 1024 };
+    const tools = ['lookupOrder', 'searchHelp'];
+    const order = q.match(/#(A-\d+)/)?.[1];
+    if (chance(0.015)) {
+      call('chat claude-sonnet-5-5', { provider: 'anthropic', api: 'chat', model: 'claude-sonnet-5-5', stream: true, inputTokens: 1840, settings, tools,
+        messages: [{ role: 'system', content: sys }, { role: 'user', content: q }] }, logn(240, 0.2), '429 rate_limit_error: Number of request tokens has exceeded your per-minute rate limit');
+    } else {
+      const in1 = Math.round(logn(1850, 0.1)), cached = chance(0.7) ? 1536 : 0;
+      const first = call('chat claude-sonnet-5-5', { provider: 'anthropic', api: 'chat', model: 'claude-sonnet-5-5', responseModel: 'claude-sonnet-5-5-20261001', stream: true, inputTokens: in1, cacheReadTokens: cached,
+        outputTokens: order ? Math.round(logn(60, 0.2)) : Math.round(logn(140, 0.3)), finishReason: order ? 'tool_use' : 'end_turn', toolCalls: order ? 1 : 0, ttftMs: Math.round(logn(420, 0.3)), settings, tools,
+        messages: [{ role: 'system', content: sys }, { role: 'user', content: q }],
+        output: order ? { role: 'assistant', content: 'Let me check that order.', toolCalls: [{ name: 'lookupOrder', args: JSON.stringify({ orderId: order }) }] }
+          : { role: 'assistant', content: 'Yes, we ship to Norway. Delivery takes 4-6 business days and import VAT is charged at checkout.' } }, logn(order ? 1400 : 2600, 0.25));
+      if (order) {
+        t.add(h, 'SELECT orders', 'db', logn(3, 0.4), { system: 'postgresql', statement: 'SELECT id, status, carrier, eta FROM orders WHERE ref = $1' });
+        const result = JSON.stringify({ orderId: order, status: 'in_transit', carrier: 'DHL', eta: '2026-12-08' });
+        call('chat claude-sonnet-5-5', { provider: 'anthropic', api: 'chat', model: 'claude-sonnet-5-5', responseModel: 'claude-sonnet-5-5-20261001', stream: true, inputTokens: in1 + 120, cacheReadTokens: cached,
+          outputTokens: Math.round(logn(110, 0.25)), finishReason: 'end_turn', toolCalls: 0, ttftMs: Math.round(logn(380, 0.3)), settings, tools,
+          messages: [{ role: 'system', content: sys }, { role: 'user', content: q }, { role: 'assistant', content: 'Let me check that order.', toolCalls: [{ name: 'lookupOrder', args: JSON.stringify({ orderId: order }) }] },
+            { role: 'tool', content: result, toolCallId: 'toolu_01' }],
+          output: { role: 'assistant', content: `Order ${order} is on its way with DHL and should arrive on Tuesday, December 8. You will get a tracking email when it is out for delivery.` } }, logn(2200, 0.25));
+        void first;
+      }
+    }
+    t.close(h, 0.3);
+    const total = t.finish(t.cursor + 0.4);
+    b.traces.push(baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method: 'POST', route: '/assistant/chat', path: '/assistant/chat', status: 200, userId, failed: false }));
   }
 
   /** The inventory service: gRPC on MongoDB, called by the shop (GetStock, ReserveStock) and watched by the worker (WatchStock). */
@@ -832,6 +885,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     if (Math.floor(m / 60000) % 107 === 0 && m < now - 15 * 60000) reportsBlocking(m + rnd2() * 30000, Math.min(95000, Math.max(4000, logn2(16000, 0.7))), 1 + Math.floor(rnd2() * 4));
     for (let i = 0; i < Math.round(n * 0.07); i++) accountsCall(m + rnd() * 60000, chance(0.8) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.05); i++) blogCall(m + rnd() * 60000, chance(0.3) ? pick(USERS) : null);
+    for (let i = 0; i < Math.round(n * 0.03); i++) assistantCall(m + rnd() * 60000, chance(0.6) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');
     for (let i = 0; i < Math.round(n * 0.05); i++) job(m + rnd() * 60000, 'generate-invoice', 'invoices');
     const minute = new Date(m).getUTCMinutes();

@@ -69,6 +69,17 @@ CREATE TABLE IF NOT EXISTS mssql_waits (
 );
 CREATE INDEX IF NOT EXISTS mssql_waits_server_ts ON mssql_waits(server, ts);
 CREATE INDEX IF NOT EXISTS mssql_waits_ts ON mssql_waits(ts);
+-- 0.23.0: LLM calls, one row each (every call, sampled or not), priced at ingest. cost is null when the model has no
+-- price; priced_as says which price was used.
+CREATE TABLE IF NOT EXISTS llm_calls (
+  ts INTEGER NOT NULL, service TEXT NOT NULL, env TEXT, version TEXT, trace_id TEXT, span_id TEXT, operation TEXT,
+  provider TEXT, api TEXT, model TEXT, response_model TEXT, stream INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+  cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated INTEGER, finish_reason TEXT, tool_calls INTEGER,
+  ttft_ms REAL, duration REAL, status INTEGER, error TEXT, cost REAL, priced_as TEXT
+);
+CREATE INDEX IF NOT EXISTS llm_calls_ts ON llm_calls(ts);
+CREATE INDEX IF NOT EXISTS llm_calls_trace ON llm_calls(trace_id);
+CREATE INDEX IF NOT EXISTS llm_calls_model_ts ON llm_calls(model, ts);
 -- 0.22.2: deadlocks, from system_health's xml_deadlock_report. signature: the same statements again (one group).
 CREATE TABLE IF NOT EXISTS mssql_deadlocks (
   id INTEGER PRIMARY KEY, server TEXT NOT NULL, ts INTEGER NOT NULL, hash TEXT NOT NULL, signature TEXT NOT NULL, title TEXT, pattern TEXT,
@@ -559,7 +570,7 @@ export function retention(db: Db, days: number, now = Date.now()): void {
       if (ids.length < RETENTION_SLICE) return;
     }
   };
-  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events', 'mssql_waits', 'mssql_deadlocks']) slice(t, cutoff);
+  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events', 'mssql_waits', 'mssql_deadlocks', 'llm_calls']) slice(t, cutoff);
   // Blocking episodes go with the window too (an open one is kept, however long it has lasted).
   db.run('DELETE FROM mssql_blocking WHERE ts < ? AND ended IS NOT NULL', cutoff);
   // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.

@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert, Lock } from 'lucide-react';
+import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert, Lock, Sparkles } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
 import { ms, time, enc, bytes, num } from '../lib/format';
@@ -8,6 +8,7 @@ import { JsonTree, parseJson } from '../components/JsonTree';
 import { RpcCode } from '../components/ui';
 import { Card, Spinner, ErrorBox, OpName, StatusBadge, CopyButton, KV, StateTag, Empty } from '../components/ui';
 import { Waterfall } from '../components/Waterfall';
+import { usd } from '../components/LlmDetail';
 import { StackTrace } from '../components/StackTrace';
 import { opLink } from './Overview';
 import { LogLine } from './Logs';
@@ -20,6 +21,7 @@ export default function Execution() {
   // 0.22.0: SQL Server blocking its statements were caught in (as the one waiting, or the one holding others up).
   const sqlBlocking = useApi<SqlBlock[]>(`/api/executions/${id}/sqlserver`, [id]);
   const sqlDeadlocks = useApi<SqlDeadlock[]>(`/api/executions/${id}/deadlocks`, [id]);
+  const llm = useApi<LlmTotal | null>(`/api/executions/${id}/llm`, [id]);
   const [creating, setCreating] = useState(false);
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
@@ -77,6 +79,7 @@ export default function Execution() {
           )}
         </div>
       </div>
+      {llm.data && <LlmCost t={llm.data} />}
       {(!!sqlBlocking.data?.length || !!sqlDeadlocks.data?.length) && <SqlBlocking rows={sqlBlocking.data ?? []} deadlocks={sqlDeadlocks.data ?? []} />}
 
       {/* A request with a body: Request details takes two columns, the other two cards stack beside it.
@@ -372,6 +375,26 @@ interface SqlBlock { id: number; server: string; role: 'blocked' | 'blocker'; se
 
 /** Links to the SQL Server blocking this request was part of: it waited on another session, or held others up. */
 interface SqlDeadlock { id: number; server: string; ts: number; victim: boolean; session: number }
+
+interface LlmTotal { calls: number; failed: number; cost: number | null; unpriced: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; durationMs: number; models: Array<{ model: string; calls: number; cost: number | null }> }
+
+/** 0.23.0: what this request spent on LLM calls. */
+function LlmCost({ t }: { t: LlmTotal }) {
+  const stat = (label: string, v: ReactNode, sub?: string) => (
+    <div className="flex flex-col gap-0.5"><span className="text-mute text-[10.5px] uppercase tracking-wider">{label}</span><span className="num tabular-nums text-[15px] text-ink">{v}</span>{sub && <span className="text-mute text-[11px]">{sub}</span>}</div>
+  );
+  return (
+    <div className="card px-4 py-3 flex flex-wrap items-start gap-x-8 gap-y-3">
+      <div className="flex items-center gap-2 text-[12.5px] font-medium self-center"><Sparkles size={14} style={{ color: '#2bb3c0' }} />LLM calls</div>
+      {stat('Cost', usd(t.cost), t.unpriced ? `${t.unpriced} call${t.unpriced > 1 ? 's' : ''} with no price` : undefined)}
+      {stat('Calls', t.calls, t.failed ? `${t.failed} failed` : undefined)}
+      {stat('Tokens in', t.inputTokens.toLocaleString(), t.cacheReadTokens ? `${t.cacheReadTokens.toLocaleString()} cached` : undefined)}
+      {stat('Tokens out', t.outputTokens.toLocaleString())}
+      {stat('Time in LLM calls', ms(t.durationMs))}
+      <div className="flex flex-wrap gap-1.5 self-center ml-auto">{t.models.map((m) => <span key={m.model} className="pill mono !text-[11px]">{m.model}<span className="text-mute">&nbsp;×{m.calls}&nbsp;{usd(m.cost)}</span></span>)}</div>
+    </div>
+  );
+}
 
 function SqlBlocking({ rows, deadlocks }: { rows: SqlBlock[]; deadlocks: SqlDeadlock[] }) {
   const link = useLinkQS();
