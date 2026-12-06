@@ -378,7 +378,10 @@ function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
     // SQL: values taken out, named like the Node SDK names queries (SELECT orders).
     const shape = statement ? sqlShape(statement, system) : null;
     const sqlSystem = dbSystem(system);
-    return { kind: 'db', name: shape ? sqlName(shape) : s.name, attrs: { system: sqlSystem, statement: shape ?? undefined, table, ...(num(a['db.response.returned_rows']) != null ? { rows: num(a['db.response.returned_rows']) } : {}) } };
+    // 0.22.0: the SQL Server session a statement ran on (SqlConnection.ServerProcessId in .NET), for the SQL Server collector.
+    const spid = sqlSystem === 'mssql' ? num(first(a, 'obzerver.mssql.session_id', 'db.mssql.session_id')) : null;
+    return { kind: 'db', name: shape ? sqlName(shape) : s.name, attrs: { system: sqlSystem, statement: shape ?? undefined, table,
+      ...(num(a['db.response.returned_rows']) != null ? { rows: num(a['db.response.returned_rows']) } : {}), ...(spid != null ? { spid } : {}) } };
   }
   if (s.kind === CLIENT && str(a['rpc.system']) === 'grpc') {
     const g = grpcOf(s);

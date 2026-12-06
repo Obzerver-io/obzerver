@@ -41,6 +41,35 @@ CREATE TABLE IF NOT EXISTS db_servers (
   PRIMARY KEY (service, system, host, db, version)
 );
 
+-- 0.22.0: SQL Server collector. The servers it polls (a read-only login), their status and the latest snapshot of who
+-- blocks whom (live, read by the dashboard). source: ui (added in the dashboard) or env (OBZERVER_MSSQL). demo: seeded,
+-- never connected to.
+CREATE TABLE IF NOT EXISTS mssql_servers (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, host TEXT NOT NULL, port INTEGER, user TEXT, password TEXT, database TEXT,
+  encrypt INTEGER NOT NULL DEFAULT 1, trust_cert INTEGER NOT NULL DEFAULT 0, interval_s INTEGER NOT NULL DEFAULT 15,
+  waits_s INTEGER NOT NULL DEFAULT 60, min_wait_ms INTEGER NOT NULL DEFAULT 1000,
+  enabled INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'ui', demo INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+  status TEXT, live TEXT, live_ts INTEGER
+);
+-- Blocking episodes: one head blocker holding up other sessions, from the first poll that saw it to the last. peak is
+-- the chain at its worst; victims the sessions it held up (each with when its request started, to find its trace).
+CREATE TABLE IF NOT EXISTS mssql_blocking (
+  id INTEGER PRIMARY KEY, server TEXT NOT NULL, ts INTEGER NOT NULL, last_seen INTEGER NOT NULL, ended INTEGER, polls INTEGER NOT NULL DEFAULT 1,
+  head_key TEXT NOT NULL, head_session INTEGER NOT NULL, head_login TEXT, head_host TEXT, head_program TEXT, head_pid INTEGER, head_db TEXT,
+  head_status TEXT, head_idle INTEGER, head_open_tran INTEGER, head_wait_type TEXT, head_statement TEXT, head_req_start INTEGER, head_last_end INTEGER,
+  blocked_max INTEGER NOT NULL DEFAULT 0, wait_max_ms INTEGER NOT NULL DEFAULT 0, wait_total_ms INTEGER NOT NULL DEFAULT 0,
+  wait_types TEXT, peak TEXT, victims TEXT
+);
+CREATE INDEX IF NOT EXISTS mssql_blocking_server_ts ON mssql_blocking(server, ts);
+CREATE INDEX IF NOT EXISTS mssql_blocking_open ON mssql_blocking(server, ended);
+-- Wait stats as deltas: what each wait type added since the previous sample (wait_type '' marks a sample, so a quiet
+-- minute reads as zero and a gap in collection as a gap).
+CREATE TABLE IF NOT EXISTS mssql_waits (
+  ts INTEGER NOT NULL, server TEXT NOT NULL, wait_type TEXT NOT NULL, wait_ms INTEGER NOT NULL, signal_ms INTEGER NOT NULL, tasks INTEGER NOT NULL, interval_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mssql_waits_server_ts ON mssql_waits(server, ts);
+CREATE INDEX IF NOT EXISTS mssql_waits_ts ON mssql_waits(ts);
+
 -- Which environments each app reports from (production, staging…), for the dashboard's environment picker.
 CREATE TABLE IF NOT EXISTS service_envs (service TEXT NOT NULL, env TEXT NOT NULL, first_seen INTEGER, last_seen INTEGER, PRIMARY KEY(service, env));
 
@@ -288,7 +317,7 @@ export class Db {
     // Telemetry rows carry the environment they came from (0.11.1), so every view can filter by it.
     const ENV: Array<[string, string]> = [['env', 'TEXT']];
     const add: Record<string, Array<[string, string]>> = {
-      traces: [...ENV, ['tenant_id', 'TEXT'], ['rpc_code', 'INTEGER']], spans: [...ENV, ['status', 'INTEGER'], ['rows', 'INTEGER'], ['error_text', 'TEXT'], ['rpc_code', 'INTEGER'], ['orm', 'TEXT'], ['via', 'TEXT'], ['pool_waiting', 'INTEGER'], ['pool_size', 'INTEGER']],
+      traces: [...ENV, ['tenant_id', 'TEXT'], ['rpc_code', 'INTEGER']], spans: [...ENV, ['status', 'INTEGER'], ['rows', 'INTEGER'], ['error_text', 'TEXT'], ['rpc_code', 'INTEGER'], ['orm', 'TEXT'], ['via', 'TEXT'], ['pool_waiting', 'INTEGER'], ['pool_size', 'INTEGER'], ['session_id', 'INTEGER']],
       // 0.21.1: anomalies that happened together share a group; links say why.
       anomalies: [['group_id', 'INTEGER'], ['links', 'TEXT']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
@@ -304,6 +333,8 @@ export class Db {
       for (const [name, type] of cols) if (!have.has(name)) this.raw.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
     }
     this.raw.exec('CREATE INDEX IF NOT EXISTS issues_ext ON issues(ext_provider, ext_id)');
+    // 0.22.0: the SQL Server session (SPID) a statement ran on, so the collector's sessions lead to their requests.
+    this.raw.exec('CREATE INDEX IF NOT EXISTS spans_session ON spans(session_id, ts) WHERE session_id IS NOT NULL');
     this.raw.exec('CREATE INDEX IF NOT EXISTS traces_env_ts ON traces(env, ts)');
     // 0.18: tenants set by the app (getTenantId, setTenant, the OTLP tenant.id attribute).
     this.raw.exec('CREATE INDEX IF NOT EXISTS traces_tenant ON traces(tenant_id, ts) WHERE tenant_id IS NOT NULL');
@@ -520,7 +551,9 @@ export function retention(db: Db, days: number, now = Date.now()): void {
       if (ids.length < RETENTION_SLICE) return;
     }
   };
-  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events']) slice(t, cutoff);
+  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events', 'mssql_waits']) slice(t, cutoff);
+  // Blocking episodes go with the window too (an open one is kept, however long it has lasted).
+  db.run('DELETE FROM mssql_blocking WHERE ts < ? AND ended IS NOT NULL', cutoff);
   // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.
   slice('secret_findings', Math.min(cutoff, now - 90 * 86400000));
   db.tx(() => {

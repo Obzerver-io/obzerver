@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert } from 'lucide-react';
+import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert, Lock } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
 import { ms, time, enc, bytes, num } from '../lib/format';
@@ -17,6 +17,8 @@ export default function Execution() {
   const link = useLinkQS();
   const nav = useNavigate();
   const { data, error } = useApi<any>(`/api/executions/${id}`, [id]);
+  // 0.22.0: SQL Server blocking its statements were caught in (as the one waiting, or the one holding others up).
+  const sqlBlocking = useApi<SqlBlock[]>(`/api/executions/${id}/sqlserver`, [id]);
   const [creating, setCreating] = useState(false);
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
@@ -74,6 +76,7 @@ export default function Execution() {
           )}
         </div>
       </div>
+      {!!sqlBlocking.data?.length && <SqlBlocking rows={sqlBlocking.data} />}
 
       {/* A request with a body: Request details takes two columns, the other two cards stack beside it.
           Otherwise the three cards sit side by side at the same height. */}
@@ -363,3 +366,23 @@ function RequestData({ e, rows }: { e: any; rows: [string, ReactNode][] }) {
 }
 
 const RPC_TYPES: Record<string, string> = { unary: 'unary (one message each way)', serverStream: 'server streaming', clientStream: 'client streaming', bidi: 'bidirectional streaming' };
+
+interface SqlBlock { id: number; server: string; role: 'blocked' | 'blocker'; session: number; start: number; waitMs: number | null; waitType: string | null }
+
+/** Links to the SQL Server blocking this request was part of: it waited on another session, or held others up. */
+function SqlBlocking({ rows }: { rows: SqlBlock[] }) {
+  const link = useLinkQS();
+  return (
+    <div className="card px-3.5 py-2.5 flex flex-col gap-1.5 text-[12.5px]" style={{ borderColor: '#5a3a2a' }}>
+      {rows.map((r) => (
+        <div key={`${r.id}:${r.role}:${r.session}`} className="flex flex-wrap items-center gap-2">
+          <Lock size={13} style={{ color: '#ffb38a' }} />
+          {r.role === 'blocked'
+            ? <span>Its query was blocked on SQL Server{r.waitMs ? <> for at least <b className="text-ink">{ms(r.waitMs)}</b></> : null}{r.waitType ? <> (<span className="mono">{r.waitType}</span>)</> : null}: session {r.session} waited on another session.</span>
+            : <span>Its session {r.session} held up other SQL Server sessions{r.waitMs ? <>, the longest for <b className="text-ink">{ms(r.waitMs)}</b></> : null}.</span>}
+          <Link className="link" to={link(`/sqlserver?server=${enc(r.server)}&episode=${r.id}`)}>See the blocking →</Link>
+        </div>
+      ))}
+    </div>
+  );
+}

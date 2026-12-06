@@ -2,7 +2,7 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn } from 'lucide-react';
+import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, Server } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
@@ -29,6 +29,7 @@ const NAV = [
     { to: '/logs', label: 'Logs', Icon: ScrollText },
     { to: '/services', label: 'Services', Icon: Boxes },
     { to: '/queries', label: 'Queries', Icon: Database },
+    { to: '/sqlserver', label: 'SQL Server', Icon: Server },
     { to: '/users', label: 'Users', Icon: Users },
   ] },
   { title: 'Runtime', items: [

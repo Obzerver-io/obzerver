@@ -91,14 +91,51 @@ function patchLoginAck(file: string | undefined): void {
   proto.onLoginAck = fn;
 }
 
+/** Where a connection's session ID is kept: on its incoming message stream, read off the TDS packet headers. */
+const kSpid = Symbol.for('obzerver.mssql.spid');
+interface SpidHolder { [kSpid]?: number }
+
+/**
+ * The session ID (SPID) SQL Server gave the connection: every packet the server sends carries it in its header
+ * (bytes 4–5). tedious reads the headers but doesn't keep it, so its packet reader, next to its main file, is wrapped
+ * to note it. The SQL Server collector (0.22.0) finds the request behind a blocked or blocking session with it.
+ */
+function patchSpid(file: string | undefined): void {
+  if (!file) return;
+  type Cls = { prototype: Record<string, AnyFn>; default?: Cls };
+  let mod: Cls | null = null;
+  try { mod = createRequire(file)(path.join(path.dirname(file), 'incoming-message-stream.js')); } catch { return; }
+  // The module exports the class itself (and, from its TypeScript build, as `default` too).
+  const proto = (typeof mod === 'function' ? mod : mod?.default)?.prototype;
+  if (!proto || typeof proto.processBufferedData !== 'function' || proto.processBufferedData[kPatched]) return;
+  const orig = proto.processBufferedData;
+  const fn: AnyFn = function (this: SpidHolder & { bl?: { length: number; readUInt16BE(o: number): number } }, ...rest: unknown[]) {
+    try {
+      if (this.bl && this.bl.length >= 8) { const spid = this.bl.readUInt16BE(4); if (spid > 0) this[kSpid] = spid; }
+    } catch { /* not a packet header */ }
+    return orig.apply(this, rest);
+  };
+  fn[kPatched] = true;
+  proto.processBufferedData = fn;
+}
+
+/** The connection's session ID, once the server has answered on it. */
+export function spidOf(c: { messageIo?: { incomingMessageStream?: SpidHolder } } | null | undefined): number | undefined {
+  return c?.messageIo?.incomingMessageStream?.[kSpid];
+}
+
 /** tedious's Connection: execSql (parameters), execSqlBatch (none), callProcedure, and execute (prepared). */
 export function patchTedious(tedious: unknown, file?: string): boolean {
   patchLoginAck(file);
+  patchSpid(file);
   const mod = tedious as { Connection?: { prototype: object }; default?: { Connection?: { prototype: object } } };
   const Connection = mod.Connection || mod.default?.Connection;
   if (!Connection) return false;
   let any = false;
-  const where = (c: TdsConnection) => ({ db: c.config?.options?.database, host: c.config?.server, driver: 'tedious' });
+  const where = (c: TdsConnection) => {
+    const spid = spidOf(c as Parameters<typeof spidOf>[0]);
+    return { db: c.config?.options?.database, host: c.config?.server, driver: 'tedious', ...(spid ? { spid } : {}) };
+  };
   for (const method of ['execSql', 'execSqlBatch', 'callProcedure', 'execute'] as const) {
     const proto = owner(Connection.prototype, method);
     if (!proto || typeof proto[method] !== 'function' || proto[method][kPatched]) continue;

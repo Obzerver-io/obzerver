@@ -1,5 +1,6 @@
 // Read-only MCP server (Streamable HTTP, stateless JSON responses).
 import { databases } from './dbservers.js';
+import * as MS from './mssql.js';
 import * as Q from './queries.js';
 import { verifyFix } from './issues.js';
 import type { Db } from './db.js';
@@ -236,6 +237,35 @@ const TOOLS: Tool[] = [
     run: (db, a) => { const w = Q.windowOf({ range: (Number(a.minutes) || 7 * 24 * 60) * 60000, service: a.service }); return databases(db, { from: w.from, to: w.to, service: a.service ? String(a.service) : undefined }); },
   },
   {
+    name: 'sqlserver_blocking',
+    description: 'SQL Server blocking, from the SQL Server collector: who blocks whom right now (each head blocker and the sessions waiting on it, with wait type, wait time and statement; an idle head with an open transaction is an app that left a transaction open) and the blocking episodes in the window (head blocker, how long, how many sessions, longest wait). Each session is tied to the app and the request (execution id, open at /executions/<id>) that sent its statement, when found. episodeId: one episode with every session it held up.',
+    inputSchema: schema({ server: { type: 'string', description: 'Server id (default: the first one)' }, minutes: { type: 'number', description: 'Look-back for episodes (default 1440)' }, episodeId: { type: 'number' } }),
+    run: (db, a) => {
+      if (!MS.servers(db).length) return { error: 'No SQL Server is set up for collection (the SQL Server page in the dashboard, or OBZERVER_MSSQL).' };
+      if (a.episodeId) {
+        const e = MS.blockingEpisode(db, Number(a.episodeId));
+        return e ? { ...mcpEpisode(e), peak: e.peak ? mcpNode(e.peak.head) : null, held: e.victimList.map((v) => ({ session: v.session, waitedOn: v.blockedBy, waitType: v.waitType, maxWaitMs: v.maxWaitMs, statement: v.statement, ...mcpLink(v.link) })) } : { error: 'No such episode' };
+      }
+      const now = Date.now();
+      const live = MS.live(db, { server: a.server, now });
+      return {
+        server: live.server, polledAt: live.ts, stale: live.stale, blockedNow: live.blockedNow,
+        now: live.chains.map((c) => ({ blocked: c.blocked, maxWaitMs: c.maxWaitMs, cycle: c.cycle || undefined, head: mcpNode(c.head) })),
+        episodes: MS.blocking(db, { server: a.server, from: now - (Number(a.minutes) || 1440) * 60000, to: now, limit: 50, now }).map(mcpEpisode),
+      };
+    },
+  },
+  {
+    name: 'sqlserver_waits',
+    description: 'What SQL Server waited on in the window, from the SQL Server collector\'s wait stats (deltas, idle waits left out): time by category (locks, disk I/O, CPU, memory, latches, network/client, parallelism), the top wait types with what each means, share, average per wait, signal share (CPU pressure), and the same length of time before for comparison.',
+    inputSchema: schema({ server: { type: 'string' }, minutes: { type: 'number', description: 'Default 60' } }),
+    run: (db, a) => {
+      const now = Date.now();
+      const v = MS.waits(db, { server: a.server, from: now - (Number(a.minutes) || 60) * 60000, to: now });
+      return { server: v.server, totalWaitMs: v.totalWaitMs, collectedMs: v.coveredMs, signalShare: Math.round(v.signalShare), categories: v.categories, types: v.types.slice(0, 15) };
+    },
+  },
+  {
     name: 'did_release_fix',
     description: 'Did a release fix an error group? Judged on that release\'s own requests on the routes the error failed on, against its rate before: fixed (none where 3+ were expected), better (far rarer), not_fixed, too_early (with how many more requests would tell) or not_enough_data. Without version: every release of the app since the error began, newest first.',
     inputSchema: schema({ fingerprint: { type: 'string' }, version: { type: 'string' } }, ['fingerprint']),
@@ -253,6 +283,20 @@ const TOOLS: Tool[] = [
     run: (db, a) => history(db, { kind: (a.kind as HistoryKind) || 'http', service: a.service || null, name: a.name || null, days: Number(a.days) || 30 }),
   },
 ];
+
+const mcpLink = (l: MS.Link | null) => !l ? {} : {
+  app: l.service, instance: l.instance ?? undefined,
+  request: l.execution ? { executionId: l.execution.id, operation: l.execution.operation, statement: l.execution.statement } : undefined, note: l.note ?? undefined,
+};
+const mcpNode = (x: MS.LinkedNode): Record<string, unknown> => ({
+  session: x.session, status: x.status, idle: x.idle || undefined, openTransactions: x.openTran || undefined, waitType: x.waitType ?? undefined, waitMs: x.waitMs ?? undefined,
+  statement: x.statement, database: x.database, host: x.host, program: x.program, ...mcpLink(x.link), waiting: x.children.length ? x.children.map(mcpNode) : undefined,
+});
+const mcpEpisode = (e: MS.Episode) => ({
+  episodeId: e.id, start: new Date(e.start).toISOString(), durationMs: e.durationMs, ongoing: e.ongoing, blockedMax: e.blockedMax, sessionsHeld: e.victims,
+  longestWaitMs: e.waitMaxMs, waitTypes: e.waitTypes,
+  head: { session: e.head.session, idle: e.head.idle, openTransactions: e.head.openTran, statement: e.head.statement, host: e.head.host, program: e.head.program, ...mcpLink(e.head.link) },
+});
 
 export const MCP_TOOL_NAMES: string[] = TOOLS.map((t) => t.name);
 /** The same read-only tools, for the in-dashboard assistant. */

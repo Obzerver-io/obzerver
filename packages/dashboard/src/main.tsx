@@ -26,6 +26,7 @@ import Services from './pages/Services';
 import Integrations from './pages/Integrations';
 import Projects from './pages/Projects';
 import Queries from './pages/Queries';
+import SqlServer from './pages/SqlServer';
 import QueryDetail from './pages/QueryDetail';
 import OutboundDetail from './pages/OutboundDetail';
 import UsersPage from './pages/Users';
@@ -133,6 +134,7 @@ function App() {
             <Route path="functions" element={<Navigate to={`/services${window.location.search}`} replace />} />
             <Route path="queries" element={<Queries />} />
             <Route path="queries/:id" element={<QueryDetail />} />
+            <Route path="sqlserver" element={<SqlServer />} />
             <Route path="outbound/:id" element={<OutboundDetail />} />
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:id" element={<UserDetail />} />

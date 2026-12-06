@@ -159,6 +159,24 @@ using (var wait = ConnectionWaitInterceptor.Source.StartActivity("connection wai
 
 Any span named `connection wait` (or with `obzerver.span.kind` = `pool`) is read this way, from any language: `db.system.name` says which database, `db.client.connection.pool.max` (or `obzerver.pool.size`) the pool's size, and `obzerver.pool.waiting` how many calls were ahead of it, if your pool tells you.
 
+## SQL Server session IDs
+
+The [SQL Server collector](sqlserver.md) sees sessions: who is blocked, who is blocking. To lead from a session to the
+request that sent its statement, each query span needs its connection's session ID (SPID). SqlClient knows it as
+`SqlConnection.ServerProcessId`; add it as `obzerver.mssql.session_id` where the SqlClient instrumentation enriches its
+spans (`OpenTelemetry.Instrumentation.SqlClient` 1.15 and later):
+
+```csharp
+.AddSqlClientInstrumentation(o => o.EnrichWithSqlCommand = (activity, command) =>
+{
+    if (command is Microsoft.Data.SqlClient.SqlCommand { Connection: { } c } && c.ServerProcessId > 0)
+        activity.SetTag("obzerver.mssql.session_id", c.ServerProcessId);
+})
+```
+
+Without it, a session still leads to the app when the app's `service.instance.id` is `<host>:<process id>` (what SQL
+Server keeps for each session), but not to the request.
+
 ## Users and tenants
 
 Set them on the request's span, for example in middleware after authentication:

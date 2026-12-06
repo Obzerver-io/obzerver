@@ -1,0 +1,5 @@
+[
+ {"wait_type":"LCK_M_U","tasks":"2","wait_ms":"1200","signal_ms":"3"},
+ {"wait_type":"WRITELOG","tasks":"3000","wait_ms":"4100","signal_ms":"150"},
+ {"wait_type":"SOS_SCHEDULER_YIELD","tasks":"9000","wait_ms":"700","signal_ms":"690"}
+]

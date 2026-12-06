@@ -194,6 +194,13 @@ async function main() {
     await page.locator('text=SQL it runs').first().waitFor();
     await wait(600);
   });
+  // SQL Server (0.22.0): who blocks whom right now, each session tied to its request; then what the server waits on.
+  await shot('sqlserver', '/sqlserver?range=24h&mode=advanced');
+  await shot('sqlserver-waits', '/sqlserver?range=24h&mode=advanced', async () => {
+    await page.locator('text=What SQL Server waits on').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+    await page.mouse.wheel(0, -20);
+    await wait(500);
+  });
   await shot('releases', '/releases?range=24h&service=shop-api&version=1.5.0');
   await shot('profiler', '/profiler?range=24h', async () => { await page.locator('h2', { hasText: 'Memory' }).first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' })); await wait(300); });
   await shot('secrets', `/secrets?range=24h${secret ? `&fp=${secret.fingerprint}` : ''}`);

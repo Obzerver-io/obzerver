@@ -2,6 +2,26 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.22.0
+
+The SQL Server collector, part 1: blocking and wait stats, read from SQL Server itself and tied to the requests that
+caused them. (Deadlocks, plans and plan regressions, and anomalies on blocking and waits come in 0.22.1 to 0.22.3.)
+
+### Added
+- **SQL Server collector:** Obzerver connects to SQL Server with a **read-only login** (`VIEW SERVER STATE`, or `VIEW SERVER PERFORMANCE STATE` on 2022+; no database access) through `tedious`, and reads its DMVs: blocking every 15 s, wait stats every minute. Its session never waits long for a lock (`LOCK_TIMEOUT 2000`), gives way in a deadlock and reads without shared locks. SQL Server 2016 and later, and Azure SQL Managed Instance.
+  - Set up from the new **SQL Server** page (paste a connection string or fill in the fields, **Test connection**, save) or with `OBZERVER_MSSQL` (an `mssql://` URL or an ADO.NET string; several, one per line). Per project, like everything else. The password is never sent back to the browser.
+  - **Test connection** says what is wrong in words: unreachable host, an untrusted certificate (turn on *Trust server certificate*), a failed login, a login without `VIEW SERVER STATE` (and what to grant). A login that can change data (sysadmin, `db_owner`, `db_datawriter`) works, with a warning.
+  - Kept in SQLite with the raw retention (`OBZERVER_RETENTION_DAYS`); removing a server deletes what was collected from it.
+- **Blocking now:** every head blocker and the sessions waiting on it, as a tree, with the wait type (explained on hover), how long, the statement (values taken out, EF Core's `SET NOCOUNT ON;` and parameter list too), database, client host, process ID and program. A head blocker that is **idle with a transaction open** is called out, with how long it has held its locks with nothing running. Sessions blocking each other in a circle are shown as such.
+- **Blocking history:** each episode (one head blocker holding others up once a session has waited 1 s): when it began, how long, how many sessions it held up and how many at once, the longest wait, the total time held up and the wait types. Open one for the chain at its worst and every session it held up.
+- **Wait stats:** what SQL Server waited on, as deltas between samples, idle and background waits left out: by kind (locks, disk I/O, CPU, memory, latches, network, parallelism) over time, in *tasks waiting on average*, with signal waits counted as CPU; and each wait type with what it means, its share, average wait, share spent waiting for a CPU, and the change from the same length of time before. A restart or `DBCC SQLPERF(…, CLEAR)` starts the measuring again.
+- **Sessions lead to requests (SPID):** the Node SDK puts the SQL Server **session ID** on every `tedious` query span (`mssql`, TypeORM, Sequelize, Knex, MikroORM), read off the TDS packet headers (nothing is queried). The collector finds the span with that session ID that started when SQL Server says the request did: a blocked query leads to its request, and an idle head blocker to the request that left its transaction open. Without a span (an older SDK, not sampled, still running) a session still leads to its app instance, by the host and process ID SQL Server keeps. .NET apps add the session ID as `obzerver.mssql.session_id` in one `EnrichWithSqlCommand` line ([docs/dotnet.md](docs/dotnet.md#sql-server-session-ids)).
+- **A request's page** says when its query was caught in blocking (it waited, or it held others up), with a link to the episode.
+- **MCP:** `sqlserver_blocking` (the chains now and the episodes, or one episode with every session it held up, each with its request) and `sqlserver_waits`; Ask Obzeri can use both.
+- **API:** `GET/POST /api/sqlserver/servers`, `PUT/DELETE /api/sqlserver/servers/:id`, `POST /api/sqlserver/test`, `GET /api/sqlserver/summary`, `/live`, `/blocking`, `/blocking/:id`, `/waits`, and `GET /api/executions/:id/sqlserver`.
+- **The demo** has a SQL Server (reports-api's database): exports that keep their transaction open while they render hold up the sales reports, one of them right now, and a day of wait stats with a nightly job's disk reads.
+- `docs/sqlserver.md`, and `scripts/mssql-check.ts`: checks the collector against a real SQL Server in Docker on your machine (a read-only login that really can't read or change data, a live blocking chain from an app with the SDK, the episode with each session tied to its job, lock waits in the wait stats, and the connection test's answers).
+
 ## v0.21.4
 
 ### Added

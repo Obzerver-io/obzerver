@@ -20,6 +20,8 @@ import * as A from './anomalies.js';
 import * as C from './correlate.js';
 import * as I from './investigate.js';
 import * as DS from './dbservers.js';
+import * as MS from './mssql.js';
+import { CollectorManager, testConnection, type Connect as MssqlConnect } from './mssqlcollector.js';
 import { detect as detectAnomalies } from './anomalies.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
@@ -87,6 +89,13 @@ export interface ServerOptions {
   publicDir?: string;
   /** Which dashboard mode new visitors start in: simple (default) or advanced. OBZERVER_DASHBOARD_MODE. */
   dashboardMode?: 'simple' | 'advanced' | string;
+  /**
+   * SQL Server servers to collect from in the default project, as connection strings (mssql://… URLs or ADO.NET
+   * strings), one per line or separated by " | ". OBZERVER_MSSQL. More can be added in the dashboard.
+   */
+  mssql?: string;
+  /** How the SQL Server collector connects (tests stand in for tedious). */
+  mssqlConnect?: MssqlConnect;
 }
 
 export interface ServerConfig {
@@ -110,6 +119,8 @@ export interface ObzerverServer {
   aiMeter: AiMeter;
   /** Ingest batches waiting to be written, and the busy signals. */
   ingestQueue: IngestQueue;
+  /** The SQL Server collectors (0.22.0), one per configured server and project. */
+  sqlserver: CollectorManager;
   /** Run the retention pass (plan window, span-tree pruning) for every project now. */
   runRetention(): Promise<void>;
   /** A dashboard password generated on this start (shown once; only its hash is kept). */
@@ -199,6 +210,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return { hourlyDays: Math.min(config.historyHourlyDays, days), days };
   };
   const log = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
+  // SQL Server collectors: OBZERVER_MSSQL's servers land in the default project; all start with listen().
+  const sqlserver = new CollectorManager(projects, log, opts.mssqlConnect);
+  sqlserver.fromEnv(opts.mssql ?? env.OBZERVER_MSSQL);
   // Issues opened by alerts also get a ticket when auto-create is on.
   const autoTicket = (issueId: number) => {
     const provider = trackerSettings(db).autoCreate;
@@ -263,7 +277,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, dbservers: DS, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, dbservers: DS, mssql: MS, maintenance: { retention, pruneSpanTrees } } as const;
   const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
     reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
 
@@ -648,6 +662,55 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/pools', async (req) => await read('queries', 'pools', w(req.query)));
   // 0.21.4: database servers and their versions, as the apps report them.
   app.get<WQ>('/api/databases', async (req) => { const x = w(req.query); return await read('dbservers', 'databases', { from: x.from, to: x.to, service: x.service }); });
+
+  // ---------------------------------------------------------------- SQL Server collector (0.22.0)
+  type SrvQ = { Querystring: Q.WindowQuery & { server?: string } };
+  type SrvBody = Partial<MS.MssqlTarget> & { connectionString?: string };
+  /** What the dashboard may set: not where a server came from, nor the demo flag. */
+  const srvInput = (b: SrvBody | undefined): SrvBody => { const { source: _s, demo: _d, id: _i, ...rest } = b || {}; return rest; };
+  const srvError = (reply: FastifyReply, e: unknown) => reply.code(e instanceof MS.MssqlConfigError ? 400 : 500).send({ error: (e as Error).message });
+  app.get('/api/sqlserver/servers', async () => MS.servers(db));
+  app.post<{ Body: SrvBody }>('/api/sqlserver/servers', async (req, reply) => {
+    try {
+      const t = MS.toTarget(srvInput(req.body));
+      if (MS.target(db, t.id)) return reply.code(409).send({ error: `A server named "${t.name}" is already set up` });
+      MS.saveTarget(db, t);
+      sqlserver.sync();
+      return MS.publicTarget(db, t.id);
+    } catch (e) { return srvError(reply, e); }
+  });
+  app.put<{ Params: { id: string }; Body: SrvBody }>('/api/sqlserver/servers/:id', async (req, reply) => {
+    const base = MS.target(db, req.params.id);
+    if (!base) return notFound(reply);
+    if (base.source === 'env') return reply.code(400).send({ error: 'This server is set by OBZERVER_MSSQL: change it there' });
+    try {
+      MS.saveTarget(db, MS.toTarget(srvInput(req.body), base));
+      sqlserver.sync();
+      return MS.publicTarget(db, base.id);
+    } catch (e) { return srvError(reply, e); }
+  });
+  app.delete<IdParam>('/api/sqlserver/servers/:id', async (req, reply) => {
+    const base = MS.target(db, req.params.id);
+    if (!base) return notFound(reply);
+    if (base.source === 'env') return reply.code(400).send({ error: 'This server is set by OBZERVER_MSSQL: remove it there' });
+    MS.deleteTarget(db, base.id);
+    sqlserver.sync();
+    return { ok: true };
+  });
+  /** Sign in with these settings (an existing server's stored password when none is given) and report what the server is. */
+  app.post<{ Body: SrvBody & { id?: string } }>('/api/sqlserver/test', async (req, reply) => {
+    try {
+      const base = req.body?.id ? MS.target(db, req.body.id) ?? undefined : undefined;
+      return await testConnection(MS.toTarget(srvInput(req.body), base), opts.mssqlConnect);
+    } catch (e) { return srvError(reply, e); }
+  });
+  const srvWin = (q: SrvQ['Querystring']) => { const x = w(q); return { server: q.server || null, from: x.from, to: x.to }; };
+  app.get<SrvQ>('/api/sqlserver/summary', async (req) => await read('mssql', 'summary', srvWin(req.query)));
+  app.get<SrvQ>('/api/sqlserver/live', async (req) => await read('mssql', 'live', { server: req.query.server || null }));
+  app.get<SrvQ>('/api/sqlserver/blocking', async (req) => await read('mssql', 'blocking', srvWin(req.query)));
+  app.get<IdParam>('/api/sqlserver/blocking/:id', async (req, reply) => (await read('mssql', 'blockingEpisode', Number(req.params.id))) ?? notFound(reply));
+  app.get<SrvQ>('/api/sqlserver/waits', async (req) => await read('mssql', 'waits', srvWin(req.query)));
+  app.get<IdParam>('/api/executions/:id/sqlserver', async (req) => await read('mssql', 'blockingForExecution', Number(req.params.id)));
   app.get<WQ>('/api/ratelimited', async (req) => await read('queries', 'rateLimited', w(req.query), { name: req.query.name, service: req.query.op_service }));
   app.get<WQ & IdParam>('/api/queries/:id', async (req, reply) => {
     const r = await read<{ found: boolean }>('queries', 'queryDetail', w(req.query), req.params.id);
@@ -1057,7 +1120,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     t.unref();
     timers.push(t);
   };
-  app.addHook('onClose', async () => { for (const t of timers) clearInterval(t); projects.close(); });
+  app.addHook('onClose', async () => { for (const t of timers) clearInterval(t); sqlserver.stop(); projects.close(); });
   /** Retention for the current project: the plan's window, and on plans past 7 days, span trees of fast successes go at 7. */
   const runRetention = async () => {
     await read('history', 'historyTick', historyCfg());
@@ -1069,7 +1132,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db: root, config, alerts, ingest, projects, usage, aiMeter, ingestQueue, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
+    app, db: root, config, alerts, ingest, projects, usage, aiMeter, ingestQueue, sqlserver, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');
@@ -1080,6 +1143,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       // Roll-ups first, so raw data is summarised before retention removes it.
       every(5 * 60000, perProject('history', () => read('history', 'historyTick', historyCfg())), 'history');
       every(3600e3, perProject('retention', () => runRetention()), 'retention');
+      sqlserver.start();
       // On first start after an upgrade, roll up the raw days already stored in one go.
       const first = setTimeout(perProject('history', () => read('history', 'historyTick', historyCfg(), Date.now(), Math.ceil(config.retentionDays * 24) + 2)), 1500);
       first.unref();

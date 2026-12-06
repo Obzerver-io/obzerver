@@ -17,7 +17,7 @@ const trace = (name: string, status: number, userId: string | null, ts: number, 
 test('429s: abuse vs a limit too tight, per route, tenant and user, and the alert', async () => {
   const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0 });
   const send = async (traces: Json[]) => assert.equal((await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' },
-    payload: { sdk: { name: '@obzerver/node', version: '0.21.4' }, service: { id: 'shop', version: '1.0.0', instance: 'shop:1' }, traces, errors: [], logs: [], runtime: [] } })).statusCode, 200);
+    payload: { sdk: { name: '@obzerver/node', version: '0.22.0' }, service: { id: 'shop', version: '1.0.0', instance: 'shop:1' }, traces, errors: [], logs: [], runtime: [] } })).statusCode, 200);
   const t0 = now - 20 * 60000;
   // POST /login: one bot makes almost every 429. GET /feed: 30 users each limited once or twice.
   await send([
@@ -69,7 +69,7 @@ test('connection pools: waits per pool, share of requests that waited, routes th
   const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0 });
   const wait = (ms: number, waiting: number) => ({ name: 'connection wait (postgres)', kind: 'pool', duration: ms, attrs: { system: 'postgres', waiting, size: 10, inUse: 10, reason: 'queued' } });
   await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
-    sdk: { name: '@obzerver/node', version: '0.21.4' }, service: { id: 'shop', version: '1.0.0', instance: 'shop:1' }, errors: [], logs: [], runtime: [],
+    sdk: { name: '@obzerver/node', version: '0.22.0' }, service: { id: 'shop', version: '1.0.0', instance: 'shop:1' }, errors: [], logs: [], runtime: [],
     traces: [
       ...Array.from({ length: 6 }, (_, i) => trace('GET /orders', 200, null, now - 60000 - i * 1000, [wait(100 + i * 50, i)])),
       ...Array.from({ length: 2 }, (_, i) => trace('GET /cart', 200, null, now - 60000 - i * 1000, [wait(20, 1)])),

@@ -48,6 +48,7 @@ export default defineConfig({
       { find: /^fastify$/, replacement: shim('fastify.ts') },
       { find: /^@fastify\/static$/, replacement: shim('fastify-static.ts') },
       { find: /^nodemailer$/, replacement: shim('nodemailer.ts') },
+      { find: /^tedious$/, replacement: shim('tedious.ts') },
       { find: /^@obzerver\/node\/(.*)$/, replacement: path.resolve(here, '../sdk/src/$1.ts') },
     ],
   },

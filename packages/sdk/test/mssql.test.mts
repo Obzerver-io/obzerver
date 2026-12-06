@@ -18,6 +18,8 @@ let collector: http.Server;
 
 type Req = { callback(err: unknown, rows?: number): void; sqlTextOrProcedure?: string; emit(ev: string, ...a: unknown[]): void };
 let handles = 0;
+/** The session IDs the stand-in server hands out. */
+let spids = 50;
 /** What the stand-in server does with each request: fail the ones whose SQL matches, after 20 ms. */
 const failWhen = /\bNope\b/;
 
@@ -37,7 +39,18 @@ before(async () => {
   // tedious's network layer, stood in for (set after the agent patched the public methods, which call these).
   const tedious = require('tedious') as { Connection: { prototype: Record<string, any> } };
   const C = tedious.Connection.prototype;
-  C.connect = function (this: any, cb: (err?: unknown) => void) { this.state = this.STATE.LOGGED_IN; setImmediate(() => cb()); };
+  // Each connection gets tedious's real packet reader, fed a TDS packet header carrying the session ID SQL Server
+  // gave it (51, 52, …), as the login response would.
+  const IncomingMessageStream = require('tedious/lib/incoming-message-stream') as new (debug: object) => { write(b: Buffer): boolean };
+  C.connect = function (this: any, cb: (err?: unknown) => void) {
+    this.state = this.STATE.LOGGED_IN;
+    const ims = new IncomingMessageStream({ packet() {}, data() {} });
+    const header = Buffer.from([0x04, 0x01, 0x00, 0x08, 0x00, 0x00, 0x01, 0x00]);
+    header.writeUInt16BE(++spids, 4);
+    ims.write(header);
+    this.messageIo = { incomingMessageStream: ims };
+    setImmediate(() => cb());
+  };
   C.makeRequest = function (this: any, request: Req) {
     const failed = failWhen.test(String(request.sqlTextOrProcedure));
     // sp_prepare returns the statement's handle as an output parameter.
@@ -88,6 +101,25 @@ test('mssql over tedious: queries, batches, procedures and prepared statements a
   for (const s of spans.slice(0, 5)) assert.ok(s.duration >= 15 && !s.error, `${s.name} lasts until tedious completes it`);
   assert.match(String(spans[5].error), /Invalid object name/, 'a failing statement fails its span');
   assert.ok(payloads.some((p) => p.service.frameworks?.includes('tedious') && p.service.frameworks?.includes('mssql pool')));
+});
+
+test('mssql over tedious: each query span carries the session ID (SPID) its connection was given', async () => {
+  const { default: obzerver } = require('../dist/index.js') as { default: Obzerver };
+  const sql = require('mssql') as typeof import('mssql');
+  const pool = new sql.ConnectionPool({ server: 'db.local', database: 'shop', user: 'u', password: 'p', pool: { max: 2, min: 0 }, options: { trustServerCertificate: true } });
+  await pool.connect();
+  await obzerver.job('mssql-spid', async () => {
+    // Two at once: two connections, two sessions.
+    await Promise.all([pool.request().query('SELECT a FROM T1'), pool.request().query('SELECT b FROM T2')]);
+    await pool.request().query('SELECT c FROM T3');
+  })();
+  await pool.close();
+  await obzerver.flush();
+  const spans = dbSpans('mssql-spid');
+  assert.equal(spans.length, 3);
+  for (const s of spans) assert.ok(Number(s.attrs?.spid) > 50, `${s.name} has its session ID (${s.attrs?.spid})`);
+  assert.equal(new Set(spans.slice(0, 2).map((s: WireSpan) => s.attrs?.spid)).size, 2, 'two connections, two sessions');
+  assert.ok(spans.slice(0, 2).some((s: WireSpan) => s.attrs?.spid === spans[2].attrs?.spid), 'the third query reused a pooled connection and its session');
 });
 
 test('mssql ConnectionPool: calls that wait for a connection get a pool span', async () => {

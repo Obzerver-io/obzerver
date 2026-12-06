@@ -9,6 +9,7 @@ import { weekdayFactor } from './history.js';
 import type { Db } from './db.js';
 import { saveSlo } from './slos.js';
 import { savePage, createIncident, updateIncident } from './status.js';
+import { seedSqlServer, type BlockingScenario } from './mssqlseed.js';
 
 const hex = (n: number): string => crypto.randomBytes(n).toString('hex');
 let seed = 42;
@@ -16,6 +17,12 @@ const rnd = (): number => { seed = (seed * 1664525 + 1013904223) % 4294967296; r
 const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)];
 const logn = (median: number, spread = 0.5): number => median * Math.exp(spread * Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd()));
 const chance = (p: number): boolean => rnd() < p;
+// 0.22.0's SQL Server demo draws from its own sequence, so the rest of the demo stays as it was.
+let seed2 = 22;
+const rnd2 = (): number => { seed2 = (seed2 * 1664525 + 1013904223) % 4294967296; return seed2 / 4294967296; };
+const logn2 = (median: number, spread = 0.5): number => median * Math.exp(spread * Math.sqrt(-2 * Math.log(rnd2() + 1e-9)) * Math.cos(2 * Math.PI * rnd2()));
+/** The blocking the last run generated (exports holding up sales reports), for seedConfig to turn into the collector's view. */
+export const blockingScenarios: BlockingScenario[] = [];
 const ALNUM = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789';
 /** A Stripe-style object id: prefix plus 20 letters and digits. */
 const stripeId = (prefix: string): string => prefix + Array.from({ length: 20 }, () => ALNUM[Math.floor(rnd() * ALNUM.length)]).join('');
@@ -221,6 +228,7 @@ export async function generate(ingest: Ingest, opts: GenerateOptions = {}): Prom
 
 async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.now(), onProgress, release: releaseAt, staging: withStaging = true, late = false }: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
   const start = now - hours * 3600e3;
+  if (!late) { blockingScenarios.length = 0; seed2 = 22; }
   const release = releaseAt ?? now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
   const batches = new Map<string, Batch>();
   const batchFor = (service: string, version: string, instance: string): Batch => {
@@ -288,7 +296,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const deadlock = op.startsWith('POST') && chance(0.02);
     // Its DbConnectionInterceptor reports the opens that waited (most find a free connection and report nothing).
     if (chance(0.06)) t.add(h, 'connection wait (mssql)', 'pool', logn(6, 0.7), { system: 'mssql', size: 100 });
-    t.add(h, `${verb} ${table}`, 'db', table === 'Orders' ? logn(38, 0.5) : logn(2.5, 0.4), { system: 'mssql', statement: sql, ...(verb === 'SELECT' ? { rows: table === 'Orders' ? 50 : 1 } : {}) },
+    // Its EF Core interceptor tags each command with its connection's session ID (SqlConnection.ServerProcessId).
+    t.add(h, `${verb} ${table}`, 'db', table === 'Orders' ? logn(38, 0.5) : logn(2.5, 0.4), { system: 'mssql', statement: sql, spid: 52 + Math.floor(rnd2() * 70), ...(verb === 'SELECT' ? { rows: table === 'Orders' ? 50 : 1 } : {}) },
       deadlock ? { error: 'Transaction (Process ID 61) was deadlocked on lock resources with another process and has been chosen as the deadlock victim. Rerun the transaction.' } : {});
     t.close(h, 0.4);
     const total = t.finish(t.cursor + 0.3);
@@ -298,6 +307,58 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     if (deadlock) tr.errorMessage = 'SqlException: Transaction was deadlocked';
     batch.traces.push(tr);
     if (chance(0.25) || deadlock) log(batch, ts + total, deadlock ? 'error' : 'info', deadlock ? 'Export failed for report: deadlocked on lock resources' : `Report ${route.includes('sales') ? 'sales' : 'definition'} served in ${Math.round(total)} ms`, traceId, h.id, 'Reports.Controllers.ReportsController');
+  }
+
+  /**
+   * 0.22.0, for the SQL Server collector: an export that keeps its transaction open while it renders the file. Its
+   * INSERT locks the new Exports row and the report's Orders range; sales reports reading those Orders wait (LCK_M_S)
+   * until it commits. `holdMs` long; the readers start during it. With `abandoned`, the request failed after its INSERT
+   * and its pooled connection went back with the transaction still open: nothing commits, the readers are still waiting.
+   */
+  function reportsBlocking(ts: number, holdMs: number, readers: number, abandoned = false): void {
+    const [, , salesSql] = REPORTS[0];
+    const [, exportOp, exportSql] = REPORTS[2];
+    const head = 52 + Math.floor(rnd2() * 70);
+    const scenario: BlockingScenario = { head, headStart: 0, headEnd: 0, commitAt: abandoned ? null : 0, readers: [] };
+    {
+      const traceId = hex(16);
+      const t = new TraceBuilder(exportOp);
+      const h = t.add(t.root, 'ExportsController.Create', 'handler', 0, undefined, { advance: false });
+      t.cursor = h.start + 0.3;
+      const ins = t.add(h, 'INSERT Exports', 'db', logn2(3, 0.3), { system: 'mssql', statement: exportSql, spid: head });
+      scenario.headStart = ts + ins.start; scenario.headEnd = ts + ins.start + ins.duration;
+      const render = t.add(h, 'ExportRenderer.RenderAsync', 'function', abandoned ? logn2(2200, 0.2) : holdMs - 6);
+      if (!abandoned) { const c = t.add(h, 'COMMIT', 'db', logn2(2, 0.3), { system: 'mssql', statement: 'COMMIT TRANSACTION', spid: head }); scenario.commitAt = ts + c.start + c.duration; }
+      t.close(h, 0.4);
+      const total = t.finish(t.cursor + 0.3);
+      const batch = batchFor('reports-api', '3.1.0', 'reports-api-5f8c:1');
+      const tr = baseTrace(t, { traceId, kind: 'http', name: exportOp, ts: Math.round(ts), duration: total, parentSpanId: null, method: 'POST', route: 'api/reports/{id}/export', path: `/api/reports/${200 + Math.floor(rnd2() * 600)}/export`,
+        status: abandoned ? 500 : 200, userId: USERS[Math.floor(rnd2() * USERS.length)], failed: abandoned });
+      if (abandoned) {
+        render.error = 'TaskCanceledException: A task was canceled.';
+        Object.assign(tr, { errorClass: 'TaskCanceledException', errorMessage: 'A task was canceled.' });
+        log(batch, ts + total, 'error', 'Export failed: the renderer timed out (the transaction was not rolled back)', traceId, h.id, 'Reports.Services.ExportRenderer');
+      }
+      batch.traces.push(tr);
+    }
+    for (let i = 0; i < readers; i++) {
+      const start = scenario.headEnd + 400 + rnd2() * (abandoned ? 40000 : holdMs * 0.7);
+      const session = head + 1 + i;
+      const end = scenario.commitAt != null ? scenario.commitAt + logn2(30, 0.3) : null;
+      scenario.readers.push({ session, start, end, statement: salesSql });
+      // A reader still waiting hasn't finished: no request to send yet.
+      if (end == null) continue;
+      const traceId = hex(16);
+      const t = new TraceBuilder('GET api/reports/sales');
+      const h = t.add(t.root, 'ReportsController.Get', 'handler', 0, undefined, { advance: false });
+      t.cursor = h.start + 0.3;
+      t.add(h, 'SELECT Orders', 'db', end - start, { system: 'mssql', statement: salesSql, spid: session, rows: 50 });
+      t.close(h, 0.4);
+      const total = t.finish(t.cursor + 0.3);
+      batchFor('reports-api', '3.1.0', 'reports-api-5f8c:1').traces.push(baseTrace(t, { traceId, kind: 'http', name: 'GET api/reports/sales', ts: Math.round(start - 0.3 - 0.3), duration: total,
+        parentSpanId: null, method: 'GET', route: 'api/reports/sales', path: '/api/reports/sales', status: 200, userId: USERS[Math.floor(rnd2() * USERS.length)], failed: false }));
+    }
+    blockingScenarios.push(scenario);
   }
 
   /** The accounts service: Prisma on PostgreSQL. Each Prisma call is an "orm" span with the SQL it ran under it. */
@@ -722,6 +783,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     for (let i = 0; i < Math.round(n * 0.3); i++) graphqlRequest(m + rnd() * 60000, canary());
     for (let i = 0; i < Math.round(n * 0.15); i++) billingCall(null, m + rnd() * 60000, hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false);
     for (let i = 0; i < Math.round(n * 0.08); i++) reportsCall(m + rnd() * 60000, chance(0.9) ? pick(USERS) : null);
+    // Every hour and three quarters or so, an export holds up the sales reports for a while.
+    if (Math.floor(m / 60000) % 107 === 0 && m < now - 15 * 60000) reportsBlocking(m + rnd2() * 30000, Math.min(95000, Math.max(4000, logn2(16000, 0.7))), 1 + Math.floor(rnd2() * 4));
     for (let i = 0; i < Math.round(n * 0.07); i++) accountsCall(m + rnd() * 60000, chance(0.8) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.05); i++) blogCall(m + rnd() * 60000, chance(0.3) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');
@@ -789,6 +852,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
       await new Promise((r) => setTimeout(r, 0));
     }
   }
+  // Now: an export that failed left its transaction open 2.5 minutes ago, and three sales reports wait on it.
+  reportsBlocking(now - 150000, 0, 3, true);
   flush();
   if (!withStaging) return { requests: count, release };
 
@@ -822,6 +887,8 @@ const DATABASES: Record<string, WireDatabase[] | undefined> = (() => {
 })();
 
 export function seedConfig(db: Db): void {
+  // 0.22.0: a SQL Server the collector "polls": the reports database, with the blocking generated above and a day of wait stats.
+  seedSqlServer(db, blockingScenarios);
   // The shop's database was upgraded from PostgreSQL 15.8 three days ago.
   if (!db.get("SELECT 1 FROM db_servers WHERE host = 'db-primary.internal' AND version = '15.8'")) {
     const now = Date.now(), at = now - 3 * 86400e3 - 4 * 3600e3;
