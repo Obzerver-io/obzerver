@@ -39,9 +39,9 @@ const NAV = [
   ] },
   { title: 'Respond', items: [
     { to: '/alerts', label: 'Alerts', Icon: Bell, badge: 'alerts' },
+    { to: '/issues', label: 'Issues', Icon: ClipboardList, badge: 'issues' },
     { to: '/slos', label: 'SLOs', Icon: Target },
     { to: '/status-pages', label: 'Status pages', Icon: Radio },
-    { to: '/issues', label: 'Issues', Icon: ClipboardList, badge: 'issues' },
   ] },
 ];
 
@@ -68,7 +68,7 @@ const SIMPLE_NAV = [
   { to: '/releases', label: 'Releases', hint: 'Did my last deploy make things better or worse?', Icon: Rocket },
   { to: '/metrics', label: 'Metrics', hint: 'Traffic, speed, errors, server', Icon: LineChart },
   { to: '/logs', label: 'Logs', hint: 'What your app printed', Icon: ScrollText },
-  { to: '/settings', label: 'Settings', hint: 'Connect your app', Icon: Settings },
+  { to: '/setup', label: 'Connect your app', hint: 'Node.js, Python, .NET, Java, Go, Next.js', Icon: Plug },
 ];
 
 /** Friendlier names for the time ranges Simple mode offers. */
@@ -219,10 +219,12 @@ function SimpleLayout() {
               {SIMPLE_RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
             </div>
           )}
+          <ConnectButton noApps={!win.meta?.services?.length} compact={askOpen} tall />
           <button className={`btn ask-btn h-8 ${askOpen ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
             <Sparkles size={14} className="text-brand" />{!askOpen && 'Ask Obzeri'}
           </button>
           <button className="btn btn-ghost h-8 px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={14} /></button>
+          <NavLink to={link('/settings')} className="btn btn-ghost h-8 px-2" title="Settings" aria-label="Settings"><Settings size={14} /></NavLink>
         </header>
         <UsageBanner />
         <main className="flex-1 overflow-y-auto @container">
@@ -289,7 +291,7 @@ function AdvancedLayout() {
             <ChartColumn size={15} /> <span className="flex-1">Usage</span><UsagePct />
           </NavLink>
           <NavLink to={link('/settings')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
-            <Settings size={15} /> Setup & settings
+            <Settings size={15} /> Settings
           </NavLink>
         </div>
       </aside>
@@ -305,6 +307,7 @@ function AdvancedLayout() {
             </form>
             <div className="flex-1" />
             {/* With the panel open the bar is narrower: the button keeps only its icon (the panel says what it is). */}
+            <ConnectButton noApps={!win.meta?.services?.length} compact={askOpen} />
             <button className={`btn ask-btn ${askOpen ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
               <Sparkles size={13} className="text-brand" />{!askOpen && 'Ask Obzeri'}
             </button>
@@ -355,4 +358,17 @@ function UsagePct() {
   if (!u || u.pct == null) return null;
   const c = u.pct >= 100 ? '#ec835a' : u.pct >= 80 ? '#fab219' : undefined;
   return <span className="text-[10.5px] tabular-nums text-mute" style={c ? { color: c } : undefined}>{pctText(u.pct)}</span>;
+}
+
+/**
+ * Connect an app (0.22.1): beside Ask Obzeri. Filled while nothing reports yet (the first thing to do), a quiet outline
+ * once apps are reporting; icon only while the Ask panel narrows the bar.
+ */
+function ConnectButton({ noApps, compact, tall }: { noApps: boolean; compact: boolean; tall?: boolean }) {
+  const link = useLinkQS();
+  return (
+    <NavLink to={link('/setup')} className={`btn ${noApps ? 'btn-primary' : ''} ${tall ? 'h-8' : ''} ${compact ? 'px-2' : ''}`} title="Connect an app" aria-label="Connect an app">
+      <Plug size={13} />{!compact && 'Connect an app'}
+    </NavLink>
+  );
 }

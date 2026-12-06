@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus, Sparkles } from 'lucide-react';
-import { api, useApi } from '../lib/api';
+import { api, useApi, serverOrigin } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Field, StateTag, DataTable, Empty } from '../components/ui';
 import { useTrackers, type TrackerSettings, type Provider } from '../lib/trackers';
@@ -302,7 +302,7 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
 // ---------------------------------------------------------------- AI agents
 
 function McpDetail({ ctx }: { ctx: Ctx }) {
-  const m = ctx.settings.mcp;
+  const m = { ...ctx.settings.mcp, url: ctx.settings.mcp.url || `${serverOrigin(null)}/mcp` };
   // The token is stored as a hash: it can only be shown right after it is made.
   const [fresh, setFresh] = useState<string | null>(null);
   const token = fresh ?? '<your MCP token>';
@@ -421,7 +421,7 @@ function AiDetail({ ctx }: { ctx: Ctx }) {
 
 // ---------------------------------------------------------------- Settings page summary
 
-/** A compact status row for Setup & settings, linking here. */
+/** A compact status row for Settings, linking here. */
 export function IntegrationsSummary() {
   const link = useLinkQS();
   const ctx = useCtx();

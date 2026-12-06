@@ -148,6 +148,18 @@ export function newPassword(): string {
 
 const badRequest = (msg: string) => Object.assign(new Error(msg), { statusCode: 400 });
 
+/**
+ * The address apps and the dashboard reach this server at: OBZERVER_PUBLIC_URL when set, otherwise what the request
+ * came in on. Fastify's host reads HTTP/2's :authority and, behind a trusted proxy, X-Forwarded-Host; when none of
+ * them says (some proxies send no Host), null, and the dashboard uses the address it was opened at.
+ */
+export function originOf(req: { protocol: string; host?: string; headers: Record<string, string | string[] | undefined> }, publicUrl: string | null): string | null {
+  if (publicUrl) return publicUrl.replace(/\/+$/, '');
+  const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)?.split(',')[0].trim();
+  const host = req.host || first(req.headers[':authority']) || first(req.headers.host);
+  return host && host !== 'undefined' ? `${req.protocol}://${host}` : null;
+}
+
 export async function createServer(opts: ServerOptions = {}): Promise<ObzerverServer> {
   // Empty env vars (common with docker compose `${VAR:-}` and Kubernetes) count as unset.
   const env: Record<string, string | undefined> = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== ''));
@@ -940,11 +952,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
 
   // ---------------------------------------------------------------- settings
   app.get('/api/settings', async (req) => {
-    const origin = config.publicUrl || `${req.protocol}://${req.headers.host}`;
+    const origin = originOf(req, config.publicUrl);
     return {
       endpoint: origin,
       keys: listKeys(db),
-      mcp: { url: `${origin}/mcp`, tokenPrefix: getSetting(db, 'mcp_token_prefix'), tools: MCP_TOOL_NAMES },
+      mcp: { url: origin ? `${origin}/mcp` : null, tokenPrefix: getSetting(db, 'mcp_token_prefix'), tools: MCP_TOOL_NAMES },
       ingestRate: config.ingestRate,
       retentionDays: usage.retentionDays(config.retentionDays),
       history: historyInfo(db, historyCfg()),

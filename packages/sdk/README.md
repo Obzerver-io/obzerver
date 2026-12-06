@@ -79,7 +79,7 @@ Fastify users can also register the `fastify` plugin export instead of relying o
 
 | Option | Env | Default |
 |---|---|---|
-| `appKey` | `OBZERVER_KEY` | required (from the dashboard's **Setup & settings**) |
+| `appKey` | `OBZERVER_KEY` | required (from the dashboard's **Connect an app**, or **Settings → Keys**) |
 | `endpoint` | `OBZERVER_ENDPOINT` | `http://localhost:4319` |
 | `serviceId` | `OBZERVER_SERVICE` | `name` from your package.json |
 | `serviceVersion` | `OBZERVER_VERSION` | Inferred: `OBZERVER_VERSION`, then a CI/platform commit (`GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, …), then the commit in `.git`, then a container revision (`K_REVISION`), then `version` from package.json. `false` reports none. Powers the Releases view |

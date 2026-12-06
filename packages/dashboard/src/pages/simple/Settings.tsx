@@ -1,10 +1,9 @@
 import { useNavigate } from 'react-router-dom';
-import { Settings as SettingsIcon, Boxes, Sparkles, Smile, SlidersHorizontal, Lock, Clock, ChevronRight, CircleCheck } from 'lucide-react';
+import { Settings as SettingsIcon, Boxes, Sparkles, Smile, SlidersHorizontal, Lock, Clock, ChevronRight, CircleCheck, Plug } from 'lucide-react';
 import { useApi } from '../../lib/api';
 import { useWin, useLinkQS } from '../../lib/ctx';
 import { useMode, useOpenAdvanced, type Mode } from '../../lib/mode';
 import { Spinner, ErrorBox } from '../../components/ui';
-import { SetupSnippets } from '../Settings';
 import { Question, agoText } from './shared';
 import { FrameworkBadges } from '../../components/Frameworks';
 import { UsageBar, events, STATE_TEXT, pctText } from '../../components/Plan';
@@ -51,7 +50,11 @@ export default function SimpleSettings() {
               </div>
             )}
           </Question>
-          <SetupSnippets initial="zero" title="Connect an app" />
+          <button className="card p-4 text-left flex items-center gap-3 hover:border-line2 group" onClick={() => nav(link('/setup'))}>
+            <Plug size={17} className="text-brand" />
+            <div className="flex-1"><div className="font-medium text-[13.5px]">Connect an app</div><div className="text-mute text-[12px]">Node.js, Python, .NET, Java, Go or Next.js: copy two settings and start it</div></div>
+            <ChevronRight size={15} className="text-mute group-hover:translate-x-0.5 transition-transform" />
+          </button>
         </div>
         <div className="@4xl:col-span-2 flex flex-col gap-5">
           <UsageCard />

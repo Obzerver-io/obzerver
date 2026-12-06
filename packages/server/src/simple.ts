@@ -310,7 +310,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
     todo.push({ id: 'notify', urgency: 'later', title: 'Get told when something breaks', why: 'Alerts only show up in this dashboard right now. Add your email or Slack so you hear about problems first.', steps: ['Pick what you want to hear about', 'Add your email or a Slack webhook', 'Send a test'], link: '/alerts', linkLabel: 'Set up alerts' });
   }
   if (!meta.versions.length) {
-    todo.push({ id: 'versions', urgency: 'later', title: 'Tag your deploys', why: 'With a version on each deploy, Obzerver tells you whether a release made things better or worse.', steps: ['Most CI and hosting providers are detected automatically', 'Otherwise set OBZERVER_VERSION (your version or git commit) when you deploy'], link: '/settings', linkLabel: 'How to connect' });
+    todo.push({ id: 'versions', urgency: 'later', title: 'Tag your deploys', why: 'With a version on each deploy, Obzerver tells you whether a release made things better or worse.', steps: ['Most CI and hosting providers are detected automatically', 'Otherwise set OBZERVER_VERSION (your version or git commit) when you deploy'], link: '/setup', linkLabel: 'How to connect' });
   }
   const URG = { now: 0, soon: 1, later: 2 };
   const seen = new Set<string>();

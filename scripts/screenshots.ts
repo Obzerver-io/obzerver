@@ -215,6 +215,8 @@ async function main() {
   await shot('service-map', '/map?range=24h');
   await shot('slo', '/slos?range=24h');
   await shot('integrations', '/integrations');
+  // 0.22.1: connecting an app on its own page, by language and framework.
+  await shot('setup', '/setup?mode=advanced');
   await shot('api-keys', '/settings?mode=advanced', async () => {
     // An ingest key for production, as someone just created it (the only moment a key is visible).
     await page.locator('input[placeholder="Name, e.g. prod api"]').fill('prod api');

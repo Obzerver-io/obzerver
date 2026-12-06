@@ -41,6 +41,7 @@ import Alerts from './pages/Alerts';
 import Issues from './pages/Issues';
 import IssueDetail from './pages/IssueDetail';
 import SettingsPage from './pages/Settings';
+import SetupPage from './pages/Setup';
 import Slos from './pages/Slos';
 import StatusPages from './pages/StatusPages';
 import SimpleHome from './pages/simple/Home';
@@ -149,6 +150,7 @@ function App() {
             <Route path="status-pages" element={<StatusPages />} />
             <Route path="issues" element={<Issues />} />
             <Route path="issues/:id" element={<IssueDetail />} />
+            <Route path="setup" element={<SetupPage />} />
             <Route path="settings" element={<ByMode simple={<SimpleSettings />} advanced={<SettingsPage />} />} />
             <Route path="*" element={<div className="text-mute py-10 text-center">Not found</div>} />
           </Route>

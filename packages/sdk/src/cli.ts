@@ -189,7 +189,7 @@ export function init(o: InitOptions): InitResult {
   const env = mergeEnv(envText, values);
   if (env.added.length) { write(envFile, env.text); r.changes.push(`Wrote ${env.added.join(', ')} to .env`); }
   else r.skipped.push('.env already has the Obzerver settings');
-  if (!o.key && !/^\s*OBZERVER_KEY\s*=/m.test(envText)) r.next.push('Add your ingest key to .env: OBZERVER_KEY=… (the server prints it on its first start, and it is in Setup & settings)');
+  if (!o.key && !/^\s*OBZERVER_KEY\s*=/m.test(envText)) r.next.push('Add your ingest key to .env: OBZERVER_KEY=… (the server prints it on its first start, and the Connect an app page in the dashboard creates one)');
 
   const ignoreFile = path.join(cwd, '.gitignore');
   const ignore = fs.existsSync(ignoreFile) ? fs.readFileSync(ignoreFile, 'utf8') : '';

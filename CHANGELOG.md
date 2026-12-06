@@ -2,6 +2,26 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.22.1
+
+Small changes to how you find your way around: connecting an app gets its own place, for every language Obzerver
+takes data from.
+
+### Added
+- **Connect an app** button at the top, beside Ask Obzeri (both modes). It's filled while no app has reported yet, and a quiet outline once apps are reporting.
+- **A Connect an app page** (`/setup`), split out of Settings. Pick a language (**Node.js, Python, .NET, Java, Go, Next.js**, or any other OpenTelemetry SDK) and a framework (Express, Fastify or zero-code; FastAPI, Flask or Django; ASP.NET Core; the Java agent; `net/http`; `@vercel/otel`). Each gives the install command, the environment filled in with this server's address and your key, the code (none for zero-code), what is traced automatically, and the full guide. Combinations not yet tried with Obzerver say so.
+  - **Waiting for the first data:** the page shows each app as it starts reporting, so you know the setup worked.
+  - **Databases:** a section leading to the SQL Server collector.
+
+### Changed
+- **Settings** is just settings now: keys, retention, history, integrations, with a link to Connect an app. The sidebar entry is "Settings" (it was "Setup & settings").
+- **Sidebar:** Issues comes right after Alerts (alerts open issues), before SLOs and Status pages.
+- **Simple mode:** the sidebar's "Settings" became **Connect your app**; Settings opens from the gear at the top.
+- A new project, and the "Tag your deploys" to-do, now lead to Connect an app.
+
+### Fixed
+- **`https://undefined` as the server address** in setup and the MCP settings, behind proxies that don't pass the `Host` header and over HTTP/2. The server now reads HTTP/2's `:authority` and, behind a trusted proxy, `X-Forwarded-Host`. When none of them says, the dashboard uses the address it was opened at. `OBZERVER_PUBLIC_URL` still comes first.
+
 ## v0.22.0
 
 The SQL Server collector, part 1: blocking and wait stats, read from SQL Server itself and tied to the requests that

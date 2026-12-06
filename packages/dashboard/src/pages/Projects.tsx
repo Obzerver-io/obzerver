@@ -48,7 +48,7 @@ export default function Projects() {
         ]} />
       </Card>
       {creating && <NewProject onClose={closeNew} onCreated={(p) => { closeNew(); setCreated(p); reload(); }} />}
-      {created && <Created project={created} onClose={() => setCreated(null)} onOpen={() => { setCreated(null); nav(projectHref(created.slug, '/settings', sp)); }} />}
+      {created && <Created project={created} onClose={() => setCreated(null)} onOpen={() => { setCreated(null); nav(projectHref(created.slug, '/setup', sp)); }} />}
       {renaming && <Rename project={renaming} onClose={() => setRenaming(null)} onSaved={() => { setRenaming(null); reload(); }} />}
     </div>
   );

@@ -6,7 +6,7 @@ import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num, pct, delta, enc } from '../lib/format';
 import { Card, Stat, Spinner, ErrorBox, DataTable, OpName, Spark, StateTag, Empty, PageHeader, Ago } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, STATUS, withBand, usualSeries } from '../components/charts';
-import { SetupSnippets } from './Settings';
+import { SetupSnippets } from './Setup';
 import { useAppsInEnv } from '../components/EnvPicker';
 
 export const opLink = (kind: string, service: string, name: string) => `/operations/${kind}/${enc(service)}/${enc(name)}`;
@@ -142,7 +142,7 @@ export function Onboarding({ simple }: { simple?: boolean }) {
           ? 'Two steps: add the environment variables below, then start your app with the SDK. Visit a few pages and this screen turns into a health check within seconds.'
           : 'Add the SDK to an Express or Fastify app and send it some traffic. Requests, errors, logs and traces show up here within seconds. No spans to wire by hand.'}</p>
       </div>
-      <SetupSnippets initial={simple ? 'zero' : undefined} />
+      <SetupSnippets initialFramework={simple ? 'zero' : undefined} />
       <div className="text-mute text-[12.5px]">Just exploring? Run <span className="mono text-ink2">npx obzerver seed</span> to load 24 hours of demo telemetry.</div>
     </div>
   );

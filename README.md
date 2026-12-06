@@ -37,6 +37,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | ![Anomalies found without rules: each against its own hour and weekday](docs/screenshots/anomalies.png) | ![A route's 429s: who is rate-limited, and whether it looks like abuse](docs/screenshots/rate-limited.png) |
 | ![An anomaly group's evidence: what got slower per request, how it is tied, releases around it](docs/screenshots/anomaly-evidence.png) | ![An error: what stands out in its failing calls, and whether a release fixed it](docs/screenshots/error-stands-out.png) |
 | ![SQL Server: who blocks whom right now, each session tied to its request](docs/screenshots/sqlserver.png) | ![SQL Server: what the server waits on, by kind and by wait type](docs/screenshots/sqlserver-waits.png) |
+| ![Connect an app: Node.js, Python, .NET, Java, Go, Next.js or any OpenTelemetry SDK, and the first data arriving](docs/screenshots/setup.png) | |
 
 *Screenshots are regenerated from the seeded demo for every release: `npm run build && npm run screenshots` (needs Playwright with Chromium).*
 
@@ -229,7 +230,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.22.0`), the minor line (`0.22`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.22.1`), the minor line (`0.22`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -247,7 +248,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.22.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.22.1`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -277,7 +278,7 @@ What the image does:
 
 | Option | Default | |
 |---|---|---|
-| `appKey` | `OBZERVER_KEY` | Ingest key from **Setup & settings** |
+| `appKey` | `OBZERVER_KEY` | Ingest key from **Connect an app** (or **Settings → Keys**) |
 | `endpoint` | `OBZERVER_ENDPOINT` or `http://localhost:4319` | Collector URL |
 | `serviceId` | `OBZERVER_SERVICE` or package name | |
 | `environment` | `OBZERVER_ENV`, else `NODE_ENV`, else `development` | Which environment the app runs in (`production`, `staging`…). The dashboard filters every view by it, and an ingest key can be limited to one |
@@ -613,7 +614,7 @@ npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first: the server depends on `@obzerver/node@^0.22.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first: the server depends on `@obzerver/node@^0.22.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

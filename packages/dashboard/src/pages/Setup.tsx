@@ -1,0 +1,234 @@
+// Setup (0.22.1): connecting an app, on its own page (it used to open Settings). Pick a language and a framework, copy
+// the environment and the code, and watch for the app's first data. Node apps use the Obzerver SDK; every other
+// language (and Next.js) reports through the official OpenTelemetry SDKs over OTLP/HTTP.
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { Plug, KeyRound, CircleCheck, Loader2, Database, ArrowRight, BookOpen } from 'lucide-react';
+import { NewKeyBanner, type KeyInfo } from '../components/Keys';
+import { api, useApi, serverOrigin } from '../lib/api';
+import { useLinkQS } from '../lib/ctx';
+import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Seg, Ago } from '../components/ui';
+
+const DOCS = 'https://github.com/kfiross/obzerver/blob/main';
+
+export type Lang = 'node' | 'python' | 'dotnet' | 'java' | 'go' | 'nextjs' | 'otel';
+interface Framework { id: string; label: string }
+const LANGS: Array<{ id: Lang; label: string; frameworks: Framework[] }> = [
+  { id: 'node', label: 'Node.js', frameworks: [{ id: 'express', label: 'Express' }, { id: 'fastify', label: 'Fastify' }, { id: 'zero', label: 'Zero-code' }] },
+  { id: 'python', label: 'Python', frameworks: [{ id: 'fastapi', label: 'FastAPI' }, { id: 'flask', label: 'Flask' }, { id: 'django', label: 'Django' }] },
+  { id: 'dotnet', label: '.NET', frameworks: [{ id: 'aspnet', label: 'ASP.NET Core' }] },
+  { id: 'java', label: 'Java', frameworks: [{ id: 'agent', label: 'Spring Boot and others (agent)' }] },
+  { id: 'go', label: 'Go', frameworks: [{ id: 'nethttp', label: 'net/http' }] },
+  { id: 'nextjs', label: 'Next.js', frameworks: [{ id: 'vercel', label: '@vercel/otel' }] },
+  { id: 'otel', label: 'Other (OpenTelemetry)', frameworks: [{ id: 'any', label: 'Any OTLP exporter' }] },
+];
+
+interface Step { title: string; code: string }
+interface Recipe {
+  steps: Step[];
+  /** What is picked up with no code. */
+  traced: ReactNode;
+  guide?: { href: string; label: string };
+  /** Checked against Obzerver (in tests or by hand), or only per the language's OpenTelemetry docs. */
+  tested: boolean;
+}
+
+const m = (s: string) => <span className="mono">{s}</span>;
+
+function recipe(lang: Lang, fw: string, key: string, endpoint: string): Recipe {
+  const obz = `OBZERVER_KEY=${key}\nOBZERVER_ENDPOINT=${endpoint}\nOBZERVER_SERVICE=my-api`;
+  const otel = `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=x-obzerver-key=${key}\nOTEL_SERVICE_NAME=my-api\nOTEL_RESOURCE_ATTRIBUTES=service.version=1.0.0,deployment.environment.name=production`;
+  const env: Step = { title: 'Environment', code: lang === 'node' ? obz : otel };
+  const otelTraced = <>Requests (by route), outbound calls, database queries, errors with their stack traces, and logs, from the official OpenTelemetry instrumentation. Your own counters and histograms become custom metrics.</>;
+  const readme = { href: `${DOCS}/README.md#any-language-opentelemetry`, label: 'OpenTelemetry guide' };
+  if (lang === 'node') {
+    const traced = <>Every HTTP request (route templates, middleware and handler timings), thrown and {m('next(err)')} errors with source lines, console/pino logs, {m('pg')}, {m('mysql2')}, {m('mssql')}/{m('tedious')}, {m('ioredis')}, MongoDB, Prisma, BullMQ workers, {m('node-cron')} jobs, outbound {m('http')}/{m('fetch')} with {m('traceparent')} propagation, CPU/memory/event loop/GC, and every method of classes in {m('*.service.ts')} / {m('*.repository.ts')} files. Add other classes with {m('instrument(MyClass)')}, background functions with {m("job('name', fn)")}, and business numbers with {m('metrics.counter()')}.</>;
+    const guide = { href: `${DOCS}/README.md`, label: 'Node SDK guide' };
+    if (fw === 'zero') return { tested: true, traced, guide, steps: [{ title: 'Install', code: 'npm i @obzerver/node' }, env, { title: 'Run (no code changes)', code: `node --import @obzerver/node/register server.ts\n\n# compiled or CommonJS apps\nnode -r @obzerver/node/register dist/server.js` }] };
+    if (fw === 'fastify') return { tested: true, traced, guide, steps: [{ title: 'Install', code: 'npm i @obzerver/node' }, env, { title: 'Initialise the SDK first', code: `// instrument.ts: loaded first with  node --import ./instrument.ts server.ts
+import { init } from '@obzerver/node';
+init({ serviceId: 'billing' });
+
+// server.ts
+import Fastify from 'fastify';
+import { pino } from '@obzerver/node';
+
+const app = Fastify({ logger: { ...pino() } }); // optional: forward Fastify's logs
+// Instances are picked up automatically via diagnostics_channel.
+app.get('/invoices/:id', async (req) => invoices.find(req.params.id));
+await app.listen({ port: 3001 });` }] };
+    return { tested: true, traced, guide, steps: [{ title: 'Install', code: 'npm i @obzerver/node' }, env, { title: 'Initialise the SDK first', code: `// instrument.ts: loaded first with  node --import ./instrument.ts server.ts
+import { init } from '@obzerver/node';
+import type { Request } from 'express';
+
+init({
+  serviceId: 'shop-api',                 // or OBZERVER_SERVICE
+  // release version is inferred from CI or .git; set serviceVersion to override
+  http: { getUserId: (req: Request & { user?: { id: string } }) => req.user?.id },
+});
+
+// server.ts: your app, unchanged
+import express from 'express';
+const app = express();
+app.get('/orders/:id', async (req, res) => {
+  res.json(await orders.findById(req.params.id)); // pg/mysql2/redis queries are traced
+});
+app.listen(3000);` }] };
+  }
+  if (lang === 'python') {
+    const run = fw === 'flask' ? 'opentelemetry-instrument flask run' : fw === 'django' ? '# Django: --noreload, so the instrumented process is the one serving\nDJANGO_SETTINGS_MODULE=mysite.settings opentelemetry-instrument python manage.py runserver --noreload' : 'opentelemetry-instrument uvicorn main:app';
+    return { tested: fw === 'fastapi', traced: otelTraced, guide: readme, steps: [
+      { title: 'Install', code: 'pip install opentelemetry-distro opentelemetry-exporter-otlp\nopentelemetry-bootstrap -a install   # adds the instrumentation for the libraries you use' },
+      env, { title: 'Run (no code changes)', code: run },
+    ] };
+  }
+  if (lang === 'dotnet') {
+    return { tested: false, traced: <>{otelTraced} With the {m('System.Runtime')} meter, the Runtime page: CPU, memory, GC and the thread pool.</>, guide: { href: `${DOCS}/docs/dotnet.md`, label: '.NET guide (pool waits, users, SQL Server session IDs)' }, steps: [
+      { title: 'Install', code: `dotnet add package OpenTelemetry.Extensions.Hosting
+dotnet add package OpenTelemetry.Exporter.OpenTelemetryProtocol
+dotnet add package OpenTelemetry.Instrumentation.AspNetCore
+dotnet add package OpenTelemetry.Instrumentation.Http
+dotnet add package OpenTelemetry.Instrumentation.SqlClient` },
+      env,
+      { title: 'Program.cs', code: `builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddAspNetCoreInstrumentation().AddHttpClientInstrumentation()
+        .AddSqlClientInstrumentation().AddOtlpExporter())
+    .WithMetrics(m => m.AddMeter("System.Runtime").AddOtlpExporter());
+builder.Logging.AddOpenTelemetry(l => { l.IncludeFormattedMessage = true; l.AddOtlpExporter(); });` },
+    ] };
+  }
+  if (lang === 'java') {
+    return { tested: false, traced: otelTraced, guide: readme, steps: [
+      { title: 'Download the agent', code: 'curl -LO https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/latest/download/opentelemetry-javaagent.jar' },
+      env, { title: 'Run (no code changes)', code: 'java -javaagent:./opentelemetry-javaagent.jar -jar app.jar' },
+    ] };
+  }
+  if (lang === 'go') {
+    return { tested: false, traced: <>Requests through the wrapped handler, and whatever else you instrument (OpenTelemetry's contrib packages cover database/sql, gRPC and more).</>, guide: readme, steps: [
+      { title: 'Install', code: 'go get go.opentelemetry.io/otel go.opentelemetry.io/otel/sdk \\\n  go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp \\\n  go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp' },
+      env,
+      { title: 'main.go', code: `// The exporter reads OTEL_EXPORTER_OTLP_ENDPOINT and _HEADERS from the environment.
+exp, err := otlptracehttp.New(ctx)
+if err != nil { log.Fatal(err) }
+tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp))
+defer tp.Shutdown(ctx)
+otel.SetTracerProvider(tp)
+otel.SetTextMapPropagator(propagation.TraceContext{})
+
+http.ListenAndServe(":8080", otelhttp.NewHandler(mux, "server"))` },
+    ] };
+  }
+  if (lang === 'nextjs') {
+    return { tested: true, traced: <>Route handlers, server components and pages, {m('fetch')} calls, and errors, self-hosted or on Vercel.</>, guide: readme, steps: [
+      { title: 'Install', code: 'npm i @vercel/otel @opentelemetry/api' }, env,
+      { title: 'instrumentation.ts (project root)', code: `import { registerOTel } from '@vercel/otel';\nexport function register() { registerOTel({ serviceName: 'storefront' }); }` },
+    ] };
+  }
+  return { tested: false, traced: otelTraced, guide: readme, steps: [
+    env, { title: 'Point your exporter at Obzerver', code: `# Any OpenTelemetry SDK with the OTLP/HTTP exporter (protobuf or JSON):
+#   ${endpoint}/v1/traces   ${endpoint}/v1/logs   ${endpoint}/v1/metrics
+# with the header  x-obzerver-key: ${key}` },
+  ] };
+}
+
+/** Pick a language and framework, and copy what it takes. Used by the Setup page and the empty Overview. */
+export function SetupSnippets({ initial = 'node', initialFramework, title = 'Connect an app' }: { initial?: Lang; initialFramework?: string; title?: string } = {}) {
+  const { data, reload } = useApi<any>('/api/settings');
+  const [lang, setLang] = useState<Lang>(initial);
+  const [fws, setFws] = useState<Partial<Record<Lang, string>>>(initialFramework ? { [initial]: initialFramework } : {});
+  // Keys are stored as hashes, so the snippet can only show one that was created here, just now.
+  const [fresh, setFresh] = useState<{ key: string; info: KeyInfo } | null>(null);
+  const existing = (data?.keys as KeyInfo[] | undefined)?.find((k) => k.kind === 'ingest' && !k.revoked && !k.expired);
+  const key = fresh?.key || '<your-ingest-key>';
+  const endpoint = serverOrigin(data?.endpoint);
+  const L = LANGS.find((x) => x.id === lang)!;
+  const fw = fws[lang] ?? L.frameworks[0].id;
+  const r = recipe(lang, fw, key, endpoint);
+  return (
+    <Card title={title}>
+      <div className="flex flex-col gap-3.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="seg">
+            {LANGS.map((x) => <button key={x.id} className={lang === x.id ? 'on' : ''} onClick={() => setLang(x.id)}>{x.label}</button>)}
+          </div>
+          {L.frameworks.length > 1 && <Seg value={fw} onChange={(v) => setFws((o) => ({ ...o, [lang]: v }))} options={L.frameworks} />}
+        </div>
+        {!fresh && (
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink2">
+            <KeyRound size={14} className="text-mute" />
+            {existing ? <>Use your ingest key (starts with <span className="mono">{existing.prefix}…</span>), or</> : <>You need an ingest key:</>}
+            <button className="btn h-7" onClick={async () => { setFresh(await api('/api/keys', { method: 'POST', json: { name: 'setup', kind: 'ingest' } })); reload(); }}>Create a new key</button>
+          </div>
+        )}
+        {fresh && <NewKeyBanner k={fresh} endpoint={endpoint} />}
+        {r.steps.map((s, i) => (
+          <div key={s.title}>
+            <div className="flex items-center justify-between mb-1"><span className="text-ink2 text-[12px]">{i + 1}. {s.title}</span><CopyButton text={s.code} className="btn h-6 text-[11px]" /></div>
+            <div className="code">{s.code}</div>
+          </div>
+        ))}
+        <div className="text-mute text-[12px] leading-relaxed"><span className="text-ink2">Traced automatically:</span> {r.traced}</div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
+          {r.guide && <a className="link inline-flex items-center gap-1.5" href={r.guide.href} target="_blank" rel="noreferrer"><BookOpen size={13} />{r.guide.label}</a>}
+          {!r.tested && <span className="text-mute">Not yet tried with Obzerver: it follows the language's OpenTelemetry docs, and anything that speaks OTLP/HTTP works.</span>}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** Turns green when an app reports: the newest apps first, and how long ago each was heard from. */
+function FirstData() {
+  const [apps, setApps] = useState<Array<{ id: string; lastSeen: number; frameworks: string[] }> | null>(null);
+  useEffect(() => {
+    let on = true;
+    const load = () => api<{ services: Array<{ id: string; lastSeen: number; frameworks: string[] }> }>('/api/meta').then((x) => on && setApps(x.services ?? [])).catch(() => {});
+    load();
+    const t = setInterval(load, 5000);
+    return () => { on = false; clearInterval(t); };
+  }, []);
+  if (!apps) return null;
+  const recent = [...apps].sort((a, b) => b.lastSeen - a.lastSeen);
+  const live = recent.filter((a) => Date.now() - a.lastSeen < 5 * 60000);
+  return (
+    <Card pad={false}>
+      <div className="px-3.5 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px]">
+        {live.length ? (
+          <span className="inline-flex items-center gap-2"><CircleCheck size={15} style={{ color: '#5fd38a' }} /><b className="text-ink">Data is arriving</b></span>
+        ) : (
+          <span className="inline-flex items-center gap-2 text-ink2"><Loader2 size={15} className="animate-spin text-mute" />Waiting for the first data from your app… (start it with the settings below)</span>
+        )}
+        {recent.slice(0, 6).map((a) => (
+          <span key={a.id} className="inline-flex items-center gap-1.5 text-[12.5px]">
+            <span className="w-1.5 h-1.5 rounded-full" style={{ background: Date.now() - a.lastSeen < 5 * 60000 ? '#0ca30c' : '#55556a' }} />
+            <span className="mono text-ink">{a.id}</span><span className="text-mute"><Ago ts={a.lastSeen} /></span>
+          </span>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export default function SetupPage() {
+  const link = useLinkQS();
+  const { data, error } = useApi<any>('/api/settings');
+  if (error) return <ErrorBox error={error} />;
+  if (!data) return <Spinner />;
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader icon={<Plug size={18} className="text-brand" />} title="Connect an app"
+        sub={<>Apps send to <span className="mono">{serverOrigin(data.endpoint)}</span>{!data.endpoint ? <> (the address this page is open at; set <span className="mono">OBZERVER_PUBLIC_URL</span> if apps reach it at another one)</> : null}</>} />
+      <FirstData />
+      <SetupSnippets title="Your language and framework" />
+      <Card title={<span className="inline-flex items-center gap-2"><Database size={14} className="text-mute" />Databases</span>} sub="what the database itself sees, beside the apps' queries">
+        <div className="flex flex-col gap-2 text-[12.5px]">
+          <Link to={link('/sqlserver')} className="flex items-center gap-3 rounded-md border border-line px-3 py-2.5 hover:border-line2 group">
+            <div className="flex-1"><div className="text-ink font-medium">SQL Server</div><div className="text-mute">Blocking and wait stats, read with a read-only login, each session tied to its request.</div></div>
+            <ArrowRight size={14} className="text-mute group-hover:translate-x-0.5 transition-transform" />
+          </Link>
+          <div className="text-mute">PostgreSQL and MySQL are next. Their queries are already traced from the apps.</div>
+        </div>
+      </Card>
+    </div>
+  );
+}

@@ -69,3 +69,6 @@ export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
   }, [load]);
   return { data, error, loading, reload: load, setData };
 }
+
+/** Where apps reach this server: what it says (OBZERVER_PUBLIC_URL, or the request's host), else the address the dashboard was opened at. */
+export const serverOrigin = (endpoint?: string | null): string => endpoint || window.location.origin;

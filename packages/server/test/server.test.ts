@@ -27,7 +27,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
   await t.test('accepts gzipped SDK payloads', async () => {
     const now = Date.now();
     const payload: IngestPayload = {
-      sdk: { name: '@obzerver/node', version: '0.22.0' },
+      sdk: { name: '@obzerver/node', version: '0.22.1' },
       service: { id: 'api', version: '1.0.0', instance: 'h:1', frameworks: ['express@5'] },
       traces: [{
         traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), parentSpanId: null, kind: 'http', name: 'GET /x', method: 'GET', route: '/x', path: '/x', status: 500, ts: now, duration: 12,
@@ -92,7 +92,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const call = (body: unknown) => send('POST', '/mcp', body, { authorization: `Bearer ${token}` });
     const init = (await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
     assert.equal(init.result.serverInfo.name, 'obzerver');
-    assert.equal(init.result.serverInfo.version, '0.22.0');
+    assert.equal(init.result.serverInfo.version, '0.22.1');
     assert.equal((await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
     const tools = (await call({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json().result.tools as Json[];
     assert.ok(tools.length >= 20 && tools.every((x) => x.annotations.readOnlyHint));
@@ -296,9 +296,24 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const locked = await createServer({ dbFile: ':memory:', password: 'pw', port: 0 });
     const h = await locked.app.inject({ url: '/healthz' });
     assert.equal(h.statusCode, 200);
-    assert.deepEqual([h.json().ok, h.json().version], [true, '0.22.0']);
+    assert.deepEqual([h.json().ok, h.json().version], [true, '0.22.1']);
     await locked.app.close();
   });
 
   await app.close();
+});
+
+test('0.22.1: the address apps send to: the public URL, or what the request came in on, never "undefined"', async () => {
+  const { originOf } = await import('../dist/server.js');
+  assert.equal(originOf({ protocol: 'https', host: 'obz.example.com', headers: {} }, 'https://obz.example.com/'), 'https://obz.example.com', 'OBZERVER_PUBLIC_URL first, without its trailing slash');
+  assert.equal(originOf({ protocol: 'https', host: 'obz.example.com', headers: {} }, null), 'https://obz.example.com');
+  assert.equal(originOf({ protocol: 'https', headers: { ':authority': 'h2.example.com' } }, null), 'https://h2.example.com', "HTTP/2's :authority");
+  assert.equal(originOf({ protocol: 'https', headers: { host: 'a.example.com, b' } }, null), 'https://a.example.com');
+  assert.equal(originOf({ protocol: 'https', headers: {} }, null), null, 'no host anywhere: none (the dashboard uses its own address)');
+  assert.equal(originOf({ protocol: 'https', host: 'undefined', headers: {} }, null), null);
+  const srv = await createServer({ dbFile: ':memory:', alertIntervalMs: 1e9, port: 0, password: 'off' });
+  const s = (await srv.app.inject({ url: '/api/settings', headers: { host: 'obz.local:4319' } })).json();
+  assert.equal(s.endpoint, 'http://obz.local:4319');
+  assert.equal(s.mcp.url, 'http://obz.local:4319/mcp');
+  await srv.app.close();
 });
