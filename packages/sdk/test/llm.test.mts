@@ -50,7 +50,7 @@ function answer(path: string, b: any, res: http.ServerResponse): void {
     }
     const tool = b.tools?.length && !b.messages.some((m: any) => m.role === 'tool');
     return json(res, 200, {
-      id: 'c2', object: 'chat.completion', created: 1, model: `${b.model}-2026-01-01`,
+      id: 'c2', object: 'chat.completion', created: 1, model: `${b.model}-2026-01-01`, service_tier: 'flex',
       choices: [{ index: 0, finish_reason: tool ? 'tool_calls' : 'stop', message: tool
         ? { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'get_order', arguments: '{"id":"A-100"}' } }] }
         : { role: 'assistant', content: 'Your order A-100 shipped yesterday.' } }],
@@ -82,7 +82,8 @@ function answer(path: string, b: any, res: http.ServerResponse): void {
       { type: 'message_stop' },
     ], true);
     return json(res, 200, { id: 'msg_2', type: 'message', role: 'assistant', model: b.model, stop_reason: 'end_turn', stop_sequence: null,
-      content: [{ type: 'text', text: 'Shalom!' }], usage: { input_tokens: 12, output_tokens: 4, cache_read_input_tokens: 2048, cache_creation_input_tokens: 100 } });
+      content: [{ type: 'text', text: 'Shalom!' }], usage: { input_tokens: 12, output_tokens: 4, cache_read_input_tokens: 2048, cache_creation_input_tokens: 100,
+        cache_creation: { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 60 }, service_tier: 'priority' } });
   }
   const g = /models\/([^:]+):(generateContent|streamGenerateContent)/.exec(path);
   if (g) {
@@ -208,6 +209,11 @@ test('Anthropic: cache reads and writes counted into input; streamed text and a 
   const [a, b] = spansOf('claude');
   assert.deepEqual([a.attrs!.provider, a.attrs!.api, a.attrs!.inputTokens, a.attrs!.cacheReadTokens, a.attrs!.cacheWriteTokens, a.attrs!.outputTokens, a.attrs!.finishReason], ['anthropic', 'messages', 12 + 2048 + 100, 2048, 100, 4, 'end_turn']);
   assert.deepEqual((a.attrs!.messages as any[]).map((m) => [m.role, m.content]), [['system', 'Be brief.'], ['user', 'Hi']]);
+  // 0.24.1: the tier it was served on, and the one-hour cache writes (priced apart from the five-minute ones).
+  assert.deepEqual([a.attrs!.serviceTier, a.attrs!.cacheWrite1hTokens], ['priority', 60]);
+  const rec = llm.find((x) => x.model === 'claude-sonnet-4-5')!;
+  assert.deepEqual([rec.serviceTier, rec.cacheWrite1hTokens, rec.cacheWriteTokens], ['priority', 60, 100]);
+  assert.equal(llm.find((x) => x.model === 'gpt-4.1-mini')?.serviceTier, 'flex', "OpenAI's service_tier too");
   assert.deepEqual([b.attrs!.stream, b.attrs!.inputTokens, b.attrs!.cacheReadTokens, b.attrs!.outputTokens, b.attrs!.finishReason, b.attrs!.toolCalls], [true, 1040, 1000, 25, 'tool_use', 1]);
   assert.deepEqual((b.attrs!.output as any).toolCalls, [{ name: 'get_weather', args: '{"city":"Haifa"}' }]);
   assert.equal((b.attrs!.output as any).content, 'Let me check.');

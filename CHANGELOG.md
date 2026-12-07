@@ -2,6 +2,25 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.24.1
+
+Real LLM costs: what the providers billed, not only what tokens times list price comes to.
+
+### Added
+- **LLM billing** (Settings): connect an Anthropic admin key (Usage and Cost API) or an OpenAI admin key (organization costs API), optionally limited to some workspaces or projects. Or set `OBZERVER_ANTHROPIC_ADMIN_KEY` / `OBZERVER_OPENAI_ADMIN_KEY` (and `…_SCOPE`). Obzerver fetches the last 35 days on connect, then every 6 hours, a day at a time.
+- **Billed vs estimated** on the Spend tab: both totals, per model, with the difference explained: models billed that no app here reported (another app on the same key), charges that aren't tokens (web search), and calls on another tier (flex, priority).
+- **Costs follow the bill.** For each day a provider has reported, the LLM calls page's cost card and chart ("Cost (as billed)"), budgets, budget emails and who spends use what was billed: each call's cost is scaled by its day's and model's billed-to-estimated ratio, so tenants, users, routes and jobs add up to the bill. Later days stay estimated, and the cards say so. The Models tab stays estimated per model; Billed vs estimated has the billed side.
+- **API and MCP:** `GET /api/llm/billing`, `PUT`/`DELETE /api/llm/billing/:provider`, `POST /api/llm/billing/sync`, `GET /api/llm/reconcile`; `llm_usage` takes `billing: true`.
+- **Closer estimates:** the SDK (and `@obzerver/plugin-llm`) records each call's **service tier** (Anthropic `priority`, OpenAI `flex`/`priority`) and Anthropic's **1-hour cache writes**, priced at their own rate (2× input) rather than the 5-minute rate.
+- The demo has a made-up bill, so the card can be tried without a key.
+
+### Changed
+- **Connect an app** in the header turns solid brand red while you're on its page. Keyboard focus on buttons is a brand-red ring instead of the browser's blue outline, and clicking with the mouse leaves no outline.
+
+### Notes
+- Google Gemini has no cost API; its costs stay estimates.
+- Admin keys are stored on your server, shown masked, and used only to read costs.
+
 ## v0.24.0
 
 Plugins. What only some apps need now ships as its own package, starting with LLM calls.

@@ -8,9 +8,10 @@ import { ms, num, pct } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Stat, Seg, StateTag, Ago, HoverTip } from '../components/ui';
 import { TimeChart, ChartCard, SERIES, type SeriesDef } from '../components/charts';
 import { usd } from '../components/LlmDetail';
+import { ReconcileCard } from '../components/LlmBilling';
 
 interface Total { calls: number; failed: number; rateLimited: number; cost: number | null; unpriced: number; inputTokens: number; outputTokens: number; cacheReadTokens: number }
-interface Overview { total: Total; previous: Total; ttftP50Ms: number | null; bucketMs: number; models: string[]; points: Array<Record<string, number>> }
+interface Overview { total: Total; previous: Total; billed?: boolean; ttftP50Ms: number | null; bucketMs: number; models: string[]; points: Array<Record<string, number>> }
 interface UsageRow extends Total { key: string; provider: string | null; p50Ms: number | null; p95Ms: number | null; ttftP50Ms: number | null; pricedAs?: string | null; services?: number }
 interface Call {
   ts: number; service: string; env: string | null; operation: string | null; provider: string; model: string | null; api: string; stream: number; inputTokens: number | null; outputTokens: number | null;
@@ -76,7 +77,7 @@ export default function LlmCalls() {
         </Empty></Card>
       ) : (
         <div className="grid grid-cols-2 @3xl:grid-cols-5 gap-3">
-          <Stat label="Cost" value={usd(t!.cost)} {...delta(t!.cost, p!.cost)} sub={t!.unpriced ? `${num(t!.unpriced)} calls with no price` : p!.cost ? `${usd(p!.cost)} the window before` : `${tokens(t!.inputTokens + t!.outputTokens)} tokens`} onClick={() => go('models')} />
+          <Stat label={ov.data.billed ? "Cost (as billed)" : "Cost"} value={usd(t!.cost)} {...delta(t!.cost, p!.cost)} sub={t!.unpriced ? `${num(t!.unpriced)} calls with no price` : p!.cost ? `${usd(p!.cost)} the window before` : `${tokens(t!.inputTokens + t!.outputTokens)} tokens`} onClick={() => go('models')} />
           <Stat label="Calls" value={num(t!.calls)} {...delta(t!.calls, p!.calls)} badWhen="none" sub={`${tokens(t!.inputTokens)} tokens in · ${tokens(t!.outputTokens)} out`} onClick={() => go('calls')} />
           <Stat label="Failed" value={num(t!.failed)} color={t!.failed ? '#ff8a8a' : undefined} sub={t!.failed ? `${pct(100 * t!.failed / t!.calls, 1)} of calls` : 'none'}
             onClick={() => { nav(link('/llm/calls')); setSp((x) => { const n = new URLSearchParams(x); n.set('sort', 'failed'); return n; }, { replace: true }); }} />
@@ -192,7 +193,7 @@ function SpendCard({ onWho }: { onWho: (k: Who, v: string) => void }) {
   const [sp, setSp] = useSearchParams();
   const by = (['tenant', 'user', 'operation'] as Who[]).includes(sp.get('by') as Who) ? sp.get('by') as Who : 'tenant';
   const setBy = (v: Who) => { const n = new URLSearchParams(sp); if (v === 'tenant') n.delete('by'); else n.set('by', v); setSp(n, { replace: true }); };
-  const d = useApi<{ total: number | null; attributed: number; rows: SpendRow[] }>(`/api/llm/spend${win.q({ by })}`, [win.tick, by]);
+  const d = useApi<{ total: number | null; attributed: number; billed?: boolean; rows: SpendRow[] }>(`/api/llm/spend${win.q({ by })}`, [win.tick, by]);
   const b = useApi<Budget>('/api/llm/budget', [win.tick]);
   const noun = by === 'tenant' ? 'Tenant' : by === 'user' ? 'User' : 'Route or job';
   const unattributed = d.data && d.data.total ? 1 - d.data.attributed / d.data.total : 0;
@@ -208,7 +209,8 @@ function SpendCard({ onWho }: { onWho: (k: Who, v: string) => void }) {
           <button className="btn ml-auto" onClick={() => nav(link('/usage') + '#llm-budget')}>{b.data.budget.monthly == null && b.data.budget.perTenant == null && b.data.budget.perUser == null ? 'Set a budget…' : 'Budgets…'}</button>
         </div>
       )}
-      <Card pad={false} title="Who spends" sub={by === 'operation' ? 'the routes and jobs that made the calls, in this window' : `per ${by}, as your app sets it (setTenant, setUser), in this window`}
+      <ReconcileCard />
+      <Card pad={false} title="Who spends" sub={`${by === 'operation' ? 'the routes and jobs that made the calls, in this window' : `per ${by}, as your app sets it (setTenant, setUser), in this window`}${d.data?.billed ? ' · scaled to the bill where billed' : ''}`}
         right={<Seg value={by} onChange={setBy} options={[{ id: 'tenant', label: 'Tenants' }, { id: 'user', label: 'Users' }, { id: 'operation', label: 'Routes & jobs' }]} />}>
         {d.error ? <ErrorBox error={d.error} /> : !d.data ? <Spinner /> : (
           <>

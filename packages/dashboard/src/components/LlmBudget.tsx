@@ -15,7 +15,7 @@ import { usd } from './LlmDetail';
 interface Budget { monthly: number | null; perTenant: number | null; perUser: number | null; thresholds: number[]; notify: string }
 interface Who { key: string; cost: number; pct: number | null }
 interface Report {
-  month: string; budget: Budget; cost: number; lastMonth: number; forecast: number | null; pct: number | null; unpriced: number;
+  month: string; budget: Budget; cost: number; billed?: boolean; lastMonth: number; forecast: number | null; pct: number | null; unpriced: number;
   days: Array<{ day: string; cost: number }>; tenants: Who[]; users: Who[]; overTenants: number; overUsers: number; notified: Array<{ pct: number; ts: number }>;
 }
 const str = (v: number | null | undefined) => (v == null ? '' : String(v));
@@ -68,7 +68,7 @@ export function LlmBudgetCard() {
       <div className="flex flex-col gap-4">
         <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-2">
           {[
-            ['This month', usd(d.cost), d.unpriced ? `${d.unpriced.toLocaleString()} calls with no price` : `${usd(d.lastMonth)} last month`],
+            ['This month', usd(d.cost), d.billed ? 'as billed, then estimated' : d.unpriced ? `${d.unpriced.toLocaleString()} calls with no price` : `${usd(d.lastMonth)} last month`],
             ['On pace for', d.forecast == null ? '—' : usd(d.forecast), d.forecast == null ? 'after the first day' : 'by the end of the month'],
             ['Tenants over budget', d.budget.perTenant == null ? '—' : String(d.overTenants), d.budget.perTenant == null ? 'no budget per tenant' : `of ${usd(d.budget.perTenant)} each`],
             ['Users over budget', d.budget.perUser == null ? '—' : String(d.overUsers), d.budget.perUser == null ? 'no budget per user' : `of ${usd(d.budget.perUser)} each`],

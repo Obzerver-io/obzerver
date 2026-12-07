@@ -99,6 +99,9 @@ export interface ServerOptions {
   mssql?: string;
   /** How the SQL Server collector connects (tests stand in for tedious). */
   mssqlConnect?: MssqlConnect;
+  /** Tests: how often LLM budgets are checked, and where the providers' cost APIs are. */
+  llmBudgetCheckMs?: number;
+  llmBillingUrls?: Partial<Record<'anthropic' | 'openai', string>>;
 }
 
 export interface ServerConfig {
@@ -108,6 +111,8 @@ export interface ServerConfig {
   ingestRate: number; ingestQueue: number; shedLagMs: number; readThreads: number; trustProxy: boolean | string;
   /** How often LLM budgets are checked per project after LLM calls arrive (default 30 s; tests use 0). */
   llmBudgetCheckMs?: number;
+  /** Where the providers' cost APIs are (tests point them at a fake). */
+  llmBillingUrls?: Partial<Record<'anthropic' | 'openai', string>>;
 }
 
 export interface ObzerverServer {
@@ -195,6 +200,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       if (v === undefined) return 'loopback,linklocal,uniquelocal';
       return v === true || v === 'true' ? true : v === false || v === 'false' ? false : String(v);
     })(),
+    llmBudgetCheckMs: opts.llmBudgetCheckMs, llmBillingUrls: opts.llmBillingUrls,
   };
 
   config.historyHourlyDays = Math.min(config.historyHourlyDays, config.historyDays);
@@ -1123,6 +1129,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       every(5 * 60000, perProject('history', () => read('history', 'historyTick', historyCfg())), 'history');
       every(3600e3, perProject('retention', () => runRetention()), 'retention');
       sqlserver.start();
+      // Features' background work (0.24.1: LLM bills), per project.
+      for (const f of FEATURES) for (const b of f.background ?? []) {
+        const run = () => projects.each(() => b.run(featureCtx, currentProjectSlug()), (slug, e) => log(`${b.label} [${slug}]: ${e.message}`));
+        every(b.everyMs, run, b.label);
+        if (b.firstAfterMs != null) { const t = setTimeout(() => { void Promise.resolve().then(run).catch(() => {}); }, b.firstAfterMs); t.unref(); timers.push(t); }
+      }
       // On first start after an upgrade, roll up the raw days already stored in one go.
       const first = setTimeout(perProject('history', () => read('history', 'historyTick', historyCfg(), Date.now(), Math.ceil(config.retentionDays * 24) + 2)), 1500);
       first.unref();

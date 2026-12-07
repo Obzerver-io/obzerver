@@ -263,6 +263,8 @@ export interface WireLlmCall {
   finishReason: string | null; toolCalls: number; ttftMs: number | null; status: number | null; error: string | null;
   /** 0.23.2: who it was for: the request's user and tenant (setUser / setTenant), when known. */
   userId?: string | null; tenantId?: string | null;
+  /** 0.24.1: the provider's service tier, and Anthropic's one-hour cache writes (part of cacheWriteTokens). */
+  serviceTier?: string | null; cacheWrite1hTokens?: number | null;
 }
 
 export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets' | 'llm';

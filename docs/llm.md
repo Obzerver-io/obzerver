@@ -173,9 +173,32 @@ curl -X PUT http://localhost:4319/api/llm/prices -H 'content-type: application/j
 
 `cacheRead`, `cacheWrite` and `long` are optional. Calls stored before a change keep the cost they were given.
 
+## Real costs (0.24.1)
+
+The costs above are estimates: tokens times list prices. The provider's bill can differ, because of priority or flex tiers, batch discounts, negotiated rates, web search and other charges that aren't tokens, or another app on the same key.
+
+Connect a provider's cost API and Obzerver uses the bill instead:
+
+- **Anthropic:** an admin key (`sk-ant-admin…`), read through the Usage and Cost API.
+- **OpenAI:** an admin key (`sk-admin-…`), read through the organization costs API.
+
+Add the key in **Settings → LLM billing**, or set `OBZERVER_ANTHROPIC_ADMIN_KEY` / `OBZERVER_OPENAI_ADMIN_KEY` on the server (the default project). To count only some Anthropic workspaces or OpenAI projects, list their ids on the card, or in `OBZERVER_ANTHROPIC_ADMIN_KEY_SCOPE` / `OBZERVER_OPENAI_ADMIN_KEY_SCOPE` (comma-separated). The key is stored on your server, shown masked, and only used to read costs.
+
+![LLM billing in Settings](screenshots/settings-llm-billing.png)
+
+Obzerver fetches the last 35 days when you connect, then every 6 hours, a day at a time. Then:
+
+- **Totals and budgets** use what was billed for each day the provider has reported, and the estimate for the days after.
+- **Who spends** adds up to the bill: each call's cost is scaled by its day's and model's billed-to-estimated ratio, so tenants, users, routes and jobs get their share of the real amount. Charges that aren't tokens (web search, for example) are spread over that day's calls.
+- **Spend → Billed vs estimated** shows both, per model, and explains the difference: models billed that no app here reported (another app on the same key; narrow it to workspaces or projects), charges that aren't tokens, and calls on another tier (flex, priority, batch).
+
+![Billed vs estimated on the Spend tab](screenshots/llm-reconcile.png)
+
+The SDK also records each call's service tier and Anthropic's 1-hour cache writes (priced at their own rate), so estimates are closer before the bill arrives. Providers report a day some hours after it ends, so today is always an estimate. Google Gemini has no cost API: its costs stay estimates.
+
 ## MCP and API
 
-- **MCP:** `llm_usage` gives calls, failures, provider 429s, tokens and cost, by model, operation, tenant or user. With `budget: true` it also gives this month against the budgets. It can also list single calls (the slowest, the most expensive, the failed) with the request that made each. Ask Obzeri uses it too.
+- **MCP:** `llm_usage` gives calls, failures, provider 429s, tokens and cost, by model, operation, tenant or user. With `budget: true` it also gives this month against the budgets; with `billing: true`, billed against estimated per model. It can also list single calls (the slowest, the most expensive, the failed) with the request that made each. Ask Obzeri uses it too.
 - **API:**
   - `GET /api/executions/:id/llm`
   - `GET /api/llm/overview` (totals, the window before, the time series)
@@ -184,6 +207,8 @@ curl -X PUT http://localhost:4319/api/llm/prices -H 'content-type: application/j
   - `GET /api/llm/budget` and `PUT /api/llm/budget`
   - `GET /api/llm/content` and `PUT /api/llm/content`
   - `GET /api/llm/calls?sort=recent|slow|cost|failed&model=`
+  - `GET /api/llm/billing`, `PUT` and `DELETE /api/llm/billing/:provider` (`{key, scope}`), `POST /api/llm/billing/sync`
+  - `GET /api/llm/reconcile` (billed against estimated in the window)
 
 Each takes the dashboard's window (`range` or `from`/`to`) and the `service` and `env` filters.
   - `GET /api/llm/prices` and `PUT /api/llm/prices`

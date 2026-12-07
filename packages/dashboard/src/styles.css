@@ -54,6 +54,13 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 .btn:disabled { opacity: .5; cursor: default; }
 .btn-primary { background: var(--color-brand); border-color: var(--color-brand); color: #fff; }
 .btn-primary:hover { background: var(--color-brand2); border-color: var(--color-brand2); }
+/* 0.24.1: the header's page buttons (Connect an app) light up while you are on their page, like a selected tab. */
+.btn-on { border-color: var(--color-brand); background: var(--color-brand); color: #fff; box-shadow: 0 0 0 3px rgba(255, 61, 127, .18); }
+.btn-on:hover { border-color: var(--color-brand2); background: var(--color-brand2); }
+.btn-on svg { color: #fff; }
+/* Keyboard focus in the brand colour, not the browser's blue; none after a mouse click. */
+.btn:focus { outline: none; }
+.btn:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(255, 61, 127, .25); border-color: var(--color-brand); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--color-ink2); }
 .btn-ghost:hover { background: #1c1c25; border-color: transparent; }
 /* In the components layer so utilities on an input (pl-8 next to an icon, h-7, w-…) win over these defaults. */

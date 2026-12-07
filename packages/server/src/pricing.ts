@@ -9,6 +9,8 @@ export interface Price {
   input: number; output: number;
   /** Cached input read (default: input), and written to the cache (default: input; Anthropic charges more). */
   cacheRead?: number; cacheWrite?: number;
+  /** 0.24.1: cache written for an hour (Anthropic). Default: twice the input price, Anthropic's rule. */
+  cacheWrite1h?: number;
   /** Above this many input tokens a longer-context rate applies (Gemini Pro, GPT-5.5, Claude Haiku 5.5). */
   long?: { over: number; input: number; output: number; cacheRead?: number; cacheWrite?: number };
 }
@@ -109,14 +111,17 @@ export function priceOf(model: string | null | undefined, overrides: Record<stri
   return b ? { key: b, price: BUILT_IN_PRICES[b], source: 'built-in' } : null;
 }
 
-export interface Usage { inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null }
+export interface Usage { inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; cacheWrite1hTokens?: number | null }
 
 /** USD for a call; null when the model has no price or no token counts. inputTokens includes cached tokens. */
 export function costOf(price: Price | null | undefined, u: Usage): number | null {
   if (!price || (u.inputTokens == null && u.outputTokens == null)) return null;
   const input = u.inputTokens ?? 0, read = Math.min(u.cacheReadTokens ?? 0, input), write = Math.min(u.cacheWriteTokens ?? 0, input - read);
+  // Of the writes, those kept for an hour (Anthropic) cost more than the five-minute ones.
+  const write1h = Math.min(u.cacheWrite1hTokens ?? 0, write);
   const p = price.long && input > price.long.over ? { ...price, ...price.long } : price;
-  const usd = ((input - read - write) * p.input + read * (p.cacheRead ?? p.input) + write * (p.cacheWrite ?? p.input) + (u.outputTokens ?? 0) * p.output) / 1e6;
+  const usd = ((input - read - write) * p.input + read * (p.cacheRead ?? p.input) + (write - write1h) * (p.cacheWrite ?? p.input) + write1h * (p.cacheWrite1h ?? p.input * 2)
+    + (u.outputTokens ?? 0) * p.output) / 1e6;
   return Math.round(usd * 1e8) / 1e8;
 }
 

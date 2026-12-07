@@ -42,6 +42,9 @@ export interface LlmRecord {
   /** Tokens counted from the text, because the provider didn't say (a stream without usage). */
   estimated: boolean;
   finishReason: string | null; toolCalls: number; ttftMs: number | null; status: number | null; error: string | null;
+  /** 0.24.1: the tier the provider served it on (standard, batch, flex, priority…), and Anthropic's cache writes kept
+   *  for an hour (priced higher than the five-minute ones, which are the rest of cacheWriteTokens). */
+  serviceTier: string | null; cacheWrite1hTokens: number | null;
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -152,7 +155,7 @@ export function recordOf(t: LlmTarget, body: unknown): LlmRecord {
   return {
     provider: t.provider, api: t.api, model: t.model ?? (typeof b.model === 'string' ? b.model : null), responseModel: null, stream,
     settings: settingsOf(b, t.family), tools: toolsOf(b), messages: Object.keys(b).length ? messagesOf(b, t) : null, output: null,
-    inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, reasoningTokens: null, estimated: false,
+    inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, reasoningTokens: null, estimated: false, serviceTier: null, cacheWrite1hTokens: null,
     finishReason: null, toolCalls: 0, ttftMs: null, status: null, error: null,
   };
 }
@@ -177,6 +180,9 @@ function anthropicUsage(r: LlmRecord, u: Record<string, unknown> | undefined): v
   if (inp != null) r.inputTokens = inp + (read ?? 0) + (write ?? 0);
   if (read != null) r.cacheReadTokens = read;
   if (write != null) r.cacheWriteTokens = write;
+  const cc = u.cache_creation as Record<string, unknown> | undefined;
+  if (num(cc?.ephemeral_1h_input_tokens) != null) r.cacheWrite1hTokens = num(cc!.ephemeral_1h_input_tokens);
+  if (typeof u.service_tier === 'string' && u.service_tier) r.serviceTier = u.service_tier;
   if (num(u.output_tokens) != null) r.outputTokens = num(u.output_tokens);
 }
 
@@ -192,6 +198,7 @@ function googleUsage(r: LlmRecord, u: Record<string, unknown> | undefined): void
 /** A complete (not streamed) response body. */
 export function applyResponse(r: LlmRecord, family: LlmTarget['family'], j: Record<string, unknown>): void {
   r.responseModel = typeof j.model === 'string' ? j.model : typeof j.modelVersion === 'string' ? j.modelVersion : r.responseModel;
+  if (typeof j.service_tier === 'string' && j.service_tier) r.serviceTier = j.service_tier;
   if (family === 'anthropic') {
     const blocks = (Array.isArray(j.content) ? j.content : []) as Array<Record<string, unknown>>;
     const calls = blocks.filter((x) => x.type === 'tool_use').map((x) => ({ name: str(x.name), args: str(x.input) }));
@@ -295,6 +302,7 @@ export class StreamReader {
       return;
     }
     if (typeof e.model === 'string') r.responseModel = e.model;
+    if (typeof e.service_tier === 'string' && e.service_tier) r.serviceTier = e.service_tier;
     const ch = ((e.choices as Array<Record<string, unknown>> | undefined) ?? [])[0];
     const d = (ch?.delta ?? {}) as Record<string, unknown>;
     if (typeof d.content === 'string' && d.content) { this.first(); this.text += d.content; }

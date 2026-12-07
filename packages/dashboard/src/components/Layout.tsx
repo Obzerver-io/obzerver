@@ -372,12 +372,12 @@ function UsagePct() {
 
 /**
  * Connect an app (0.22.1): beside Ask Obzeri. Filled while nothing reports yet (the first thing to do), a quiet outline
- * once apps are reporting; icon only while the Ask panel narrows the bar.
+ * once apps are reporting; icon only while the Ask panel narrows the bar. Lit in brand red while you are on /setup (0.24.1).
  */
 function ConnectButton({ noApps, compact, tall }: { noApps: boolean; compact: boolean; tall?: boolean }) {
   const link = useLinkQS();
   return (
-    <NavLink to={link('/setup')} className={`btn ${noApps ? 'btn-primary' : ''} ${tall ? 'h-8' : ''} ${compact ? 'px-2' : ''}`} title="Connect an app" aria-label="Connect an app">
+    <NavLink to={link('/setup')} className={({ isActive }) => `btn ${noApps ? 'btn-primary' : ''} ${isActive ? 'btn-on' : ''} ${tall ? 'h-8' : ''} ${compact ? 'px-2' : ''}`} title="Connect an app" aria-label="Connect an app">
       <Plug size={13} />{!compact && 'Connect an app'}
     </NavLink>
   );

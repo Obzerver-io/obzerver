@@ -249,3 +249,95 @@ test('0.23.3: LLM alerts (cost spike, failures, 429s, first token), LLM SLOs, an
   assert.equal(((await srv.app.inject({ url: `/api/slos/${other.id}` })).json().status ?? {}).state ?? (await srv.app.inject({ url: `/api/slos/${other.id}` })).json().state, 'no_data');
   await srv.app.close();
 });
+
+test('0.24.1: real costs: bills from Anthropic and OpenAI, billed against estimated, budgets and spend scaled to the bill', async () => {
+  const http = await import('node:http');
+  const DAY = 86400e3;
+  const now = Date.now();
+  const day = (n: number) => new Date(Math.floor(now / DAY) * DAY - n * DAY).toISOString().slice(0, 10);
+  const seen: Json = { anthropicAuth: [] as string[], anthropicBeta: null, pages: 0, openaiAuth: null };
+  const fake = http.createServer((req, res) => {
+    const u = new URL(req.url!, 'http://x');
+    const json = (code: number, body: object) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+    if (u.pathname === '/v1/organizations/analytics/cost') {
+      // The bearer form is turned down here, so the x-api-key form must follow.
+      if (req.headers.authorization) { seen.anthropicAuth.push('bearer'); return json(401, { error: { message: 'invalid x-api-key' } }); }
+      seen.anthropicAuth.push(req.headers['x-api-key']); seen.anthropicBeta = req.headers['anthropic-beta']; seen.pages++;
+      const row = (d: string, model: string, cost_type: string, cents: number) => ({ starting_at: `${d}T00:00:00Z`, ending_at: `${d}T00:00:00Z`, cost: { amount: cents.toFixed(6), list_amount: cents.toFixed(6), currency: 'USD', requests: 3 }, group: { model, cost_type, service_tier: 'standard' } });
+      // Like the real API: only the buckets in [starting_at, ending_at), here in two pages.
+      const a = Date.parse(u.searchParams.get('starting_at')!), b = Date.parse(u.searchParams.get('ending_at')!);
+      const inRange = (rows: Json[]) => rows.filter((r) => { const t = Date.parse(r.starting_at); return t >= a && t < b; });
+      if (!u.searchParams.get('page')) return json(200, { data: inRange([row(day(3), 'claude-sonnet-5-5', 'tokens', 500)]), has_more: true, next_page: 'p2', data_refreshed_at: new Date(now).toISOString() });
+      return json(200, { data: inRange([row(day(2), 'claude-sonnet-5-5', 'tokens', 300), row(day(2), 'claude-sonnet-5-5', 'web_search', 100), row(day(2), 'claude-opus-5-5', 'tokens', 250)]), has_more: false, next_page: null, data_refreshed_at: new Date(now).toISOString() });
+    }
+    if (u.pathname === '/v1/organization/costs') {
+      seen.openaiAuth = req.headers.authorization;
+      return json(200, { object: 'page', has_more: false, next_page: null, data: [{ object: 'bucket', start_time: Math.floor(Date.parse(`${day(2)}T00:00:00Z`) / 1000), end_time: 0, results: [
+        { object: 'organization.costs.result', amount: { value: 1.5, currency: 'usd' }, line_item: 'gpt-5.5, input' },
+        { object: 'organization.costs.result', amount: { value: 0.5, currency: 'usd' }, line_item: 'gpt-5.5, output' },
+      ] }] });
+    }
+    json(404, {});
+  }).listen(0);
+  await new Promise((r) => fake.once('listening', r));
+  const base = `http://127.0.0.1:${(fake.address() as { port: number }).port}`;
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0, llmBillingUrls: { anthropic: base, openai: base } } as never);
+  // What the apps reported: $4 of Sonnet three days ago (billed $5), $2 two days ago (billed $3 + $1 of web search),
+  // and $1 of GPT-5.5 two days ago (billed $2). No Opus call at all: billed, but not seen.
+  const at = (n: number) => Date.parse(`${day(n)}T12:00:00Z`);
+  const call = (ts: number, provider: string, model: string, cost: number, tenantId: string) => ({ ts, durationMs: 500, traceId: null, spanId: null, operation: 'POST /chat', provider, api: 'chat', model, stream: false,
+    // tokens chosen to land on the cost: Sonnet $2/M input, GPT-5.5 $5/M input (built-in prices)
+    inputTokens: Math.round(cost / (provider === 'anthropic' ? 2 : 5) * 1e6), outputTokens: 0, toolCalls: 0, tenantId, userId: null });
+  await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
+    sdk: { name: '@obzerver/node', version: '0.24.1' }, service: { id: 'bot', version: '1', instance: 'h:1' }, traces: [], errors: [], logs: [], runtime: [], metrics: [],
+    llm: [call(at(3), 'anthropic', 'claude-sonnet-5-5-20261001', 4, 'acme'), call(at(2), 'anthropic', 'claude-sonnet-5-5', 1, 'acme'), call(at(2), 'anthropic', 'claude-sonnet-5-5', 1, 'globex'), call(at(2), 'openai', 'gpt-5.5', 1, 'globex')] } });
+  const est = srv.db.get<{ c: number }>('SELECT SUM(cost) c FROM llm_calls')!.c;
+  close(est, 7, 'estimated $7');
+
+  assert.equal((await srv.app.inject({ method: 'PUT', url: '/api/llm/billing/anthropic', payload: { key: 'not-a-key' } })).statusCode, 400);
+  const st = (await srv.app.inject({ method: 'PUT', url: '/api/llm/billing/anthropic', payload: { key: 'sk-ant-admin01-' + 'a'.repeat(40) } })).json();
+  assert.equal(st.anthropic.connected, true);
+  assert.equal(st.anthropic.error, null);
+  assert.doesNotMatch(JSON.stringify(st), /a{20}/, 'the key never comes back');
+  assert.deepEqual([seen.anthropicAuth[0], seen.anthropicAuth[1], seen.anthropicBeta, seen.pages], ['bearer', 'sk-ant-admin01-' + 'a'.repeat(40), 'analytics-usage-cost-2026-08-24', 4], 'x-api-key after a refused bearer; two pages for each of the two 31-day windows (35 days)');
+  await srv.app.inject({ method: 'PUT', url: '/api/llm/billing/openai', payload: { key: 'sk-admin-' + 'b'.repeat(40), scope: ['proj_1'] } });
+  assert.equal(seen.openaiAuth, 'Bearer sk-admin-' + 'b'.repeat(40));
+
+  const r = (await srv.app.inject({ url: `/api/llm/reconcile?from=${now - 7 * DAY}&to=${now}` })).json();
+  // Billed: Sonnet 5 + 3, web search 1, Opus 2.5, GPT 2 = $13.50 against $7 estimated.
+  close(r.totals.billed, 13.5); close(r.totals.estimated, 7);
+  const row = (m: string) => r.rows.find((x: Json) => x.model === m);
+  close(row('claude-sonnet-5-5').billed, 8); close(row('claude-sonnet-5-5').estimated, 6);
+  assert.equal(row('claude-opus-5-5').note, 'not_seen');
+  assert.deepEqual(r.other.map((o: Json) => [o.kind, o.amount]), [['web_search', 1]]);
+  close(row('gpt-5.5').billed, 2);
+
+  // Spend and budgets: each call scaled by its day and model; web search spread over that day's Anthropic calls.
+  // acme: $4 × 5/4 = 5, plus $1 × (3/2 + 1/2) = 2 → 7. globex: $1 × 2 + $1 × 2 (GPT) = 4. Not-seen Opus counts for no one.
+  const sp = (await srv.app.inject({ url: `/api/llm/spend?from=${now - 7 * DAY}&to=${now}&by=tenant` })).json();
+  assert.equal(sp.billed, true);
+  close(sp.rows.find((x: Json) => x.key === 'acme').cost, 7); close(sp.rows.find((x: Json) => x.key === 'globex').cost, 4);
+  // The page's cost card and chart follow the bill too.
+  const ovb = (await srv.app.inject({ url: `/api/llm/overview?from=${now - 7 * DAY}&to=${now}` })).json();
+  assert.equal(ovb.billed, true);
+  close(ovb.total.cost, sp.total);
+  close(ovb.points.reduce((a: number, x: Json) => a + x.cost, 0), sp.total);
+  const { budgetReport } = await import('../dist/llm.js');
+  const b = budgetReport(srv.db);
+  assert.equal(b.billed, true);
+  // The month so far: whichever of those days fall in this month.
+  const inMonth = [3, 2].filter((n) => day(n).slice(0, 7) === new Date(now).toISOString().slice(0, 7));
+  close(b.cost, (inMonth.includes(3) ? 5 : 0) + (inMonth.includes(2) ? 6 : 0));
+
+  // Disconnecting forgets the bills: estimates again.
+  await srv.app.inject({ method: 'DELETE', url: '/api/llm/billing/anthropic' });
+  await srv.app.inject({ method: 'DELETE', url: '/api/llm/billing/openai' });
+  assert.equal((await srv.app.inject({ url: `/api/llm/spend?from=${now - 7 * DAY}&to=${now}&by=tenant` })).json().billed, false);
+  await srv.app.close(); fake.close();
+});
+
+test('0.24.1: one-hour cache writes cost twice the input price; the rest of the writes, the five-minute price', () => {
+  const p = priceOf('claude-sonnet-5-5')!.price;
+  // 1M input: 600k plain, 400k written, of which 100k for an hour. $2 input, $2.5 five-minute writes, $4 hour writes.
+  close(costOf(p, { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 400_000, cacheWrite1hTokens: 100_000 }), 0.6 * 2 + 0.3 * 2.5 + 0.1 * 4);
+});

@@ -4,7 +4,7 @@
 import { llmTargetOf, recordOf, applyResponse, StreamReader, errorOf, contentFor, secretsIn, type LlmRecord } from './capture';
 import type { ObzerverPlugin, PluginApi } from './api';
 
-export const PLUGIN_VERSION = '0.24.0';
+export const PLUGIN_VERSION = '0.24.1';
 
 export interface LlmPluginOptions {
   /** Keep the conversation (prompts, responses, tool calls) with each call. Default: the SDK's `llm.captureContent` (true). */
@@ -62,6 +62,7 @@ function record(api: PluginApi, o: Resolved, call: Parameters<Parameters<PluginA
         provider: r.provider, model: r.model ?? r.responseModel, ...(r.responseModel && r.responseModel !== r.model ? { responseModel: r.responseModel } : {}), api: r.api, stream: r.stream,
         inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens, reasoningTokens: r.reasoningTokens,
         ...(r.estimated ? { estimated: true } : {}), finishReason: r.finishReason, toolCalls: r.toolCalls, ttftMs: r.ttftMs, status: r.status,
+        ...(r.serviceTier ? { serviceTier: r.serviceTier } : {}), ...(r.cacheWrite1hTokens ? { cacheWrite1hTokens: r.cacheWrite1hTokens } : {}),
         settings: r.settings, tools: r.tools,
         ...(content ? { messages: content.messages, output: content.output, ...(content.truncated ? { truncated: true } : {}) } : {}),
       };
@@ -82,7 +83,7 @@ function record(api: PluginApi, o: Resolved, call: Parameters<Parameters<PluginA
       provider: r.provider, api: r.api, model: r.model, responseModel: r.responseModel, stream: r.stream,
       inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens, reasoningTokens: r.reasoningTokens,
       estimated: r.estimated, finishReason: r.finishReason, toolCalls: r.toolCalls, ttftMs: r.ttftMs, status: r.status, error: r.error,
-      userId: trace?.userId ?? null, tenantId: trace?.tenantId ?? null,
+      userId: trace?.userId ?? null, tenantId: trace?.tenantId ?? null, serviceTier: r.serviceTier, cacheWrite1hTokens: r.cacheWrite1hTokens,
     });
   };
   const run = () => call.next().then(async (res: Response) => {

@@ -15,7 +15,7 @@ export interface FeatureContext {
   app: FastifyInstance;
   db: Db;
   projects: Projects;
-  config: { llmBudgetCheckMs?: number };
+  config: { llmBudgetCheckMs?: number; llmBillingUrls?: Partial<Record<'anthropic' | 'openai', string>> };
   read: <T = any>(module: any, fn: string, ...args: unknown[]) => Promise<T>;
   w: (q: Q.WindowQuery) => Q.Window;
   notFound: (reply: FastifyReply) => unknown;
@@ -29,6 +29,8 @@ export interface FeatureContext {
 export interface ServerFeature extends FeatureFacts {
   routes?(ctx: FeatureContext): void;
   tools?: Tool[];
+  /** Work run in the background for every project (the server's listen()). */
+  background?: Array<{ label: string; everyMs: number; firstAfterMs?: number; run(ctx: FeatureContext, slug: string): unknown }>;
   /** After a batch is stored for a project. */
   afterIngest?(ctx: FeatureContext, slug: string, counts: IngestCounts): void;
 }

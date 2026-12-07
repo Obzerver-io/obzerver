@@ -8,6 +8,7 @@ import { createServer } from '../../server/src/server';
 import { generate, seedConfig } from '../../server/src/seed';
 import { rebuild, seedHistory } from '../../server/src/history';
 import { replay } from '../../server/src/anomalies';
+import { seedDemoBilling } from '../../server/src/llmbilling';
 import { backfillUsage } from '../../server/src/db';
 import { DEMO_MODEL_URL } from './model';
 
@@ -44,6 +45,7 @@ export function startEngine(onProgress: (fraction: number, label: string) => voi
     mark('history');
     // The late scenarios come after the history, so they are unusual; then anomaly detection over the last hours.
     await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, release, late: true });
+    seedDemoBilling(srv.db, now);
     rebuild(srv.db, now - 2 * 3600e3);
     for (const t of replay(srv.db, now - 4 * 3600e3, now)) await srv.alerts.onAnomaly(t);
     mark('anomalies');

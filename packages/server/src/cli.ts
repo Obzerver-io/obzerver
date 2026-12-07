@@ -13,6 +13,7 @@ const { generate, seedConfig } = await import('./seed.js');
 const { rebuild, seedHistory } = await import('./history.js');
 const { backfillUsage } = await import('./db.js');
 const { VERSION } = await import('./version.js');
+const { seedDemoBilling } = await import('./llmbilling.js');
 
 const args = process.argv.slice(2);
 const cmd = args[0] && !args[0].startsWith('-') ? args[0] : 'start';
@@ -85,6 +86,8 @@ async function seed(): Promise<void> {
   // Then the late scenarios (unusual against that history), and anomaly detection over the demo's last hours.
   const now = Date.now();
   await generate(srv.ingest, { hours, rpm, now, release: r.release, late: true });
+  // 0.24.1: what the providers billed, made from the demo's calls once they are all in.
+  seedDemoBilling(srv.db, now);
   rebuild(srv.db, now - 2 * 3600e3);
   const { replay } = await import('./anomalies.js');
   const opened = replay(srv.db, now - 4 * 3600e3, now);

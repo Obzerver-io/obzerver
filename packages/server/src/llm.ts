@@ -4,6 +4,7 @@
 import { getSetting, setSetting, type Db } from './db.js';
 import { priceOf, costOf, type Price } from './pricing.js';
 import { bucketFor, tenantWhere } from './queries.js';
+import { factors, hasBills } from './llmbilling.js';
 
 export interface LlmEntry {
   ts: number; durationMs: number; traceId: string | null; spanId: string | null; operation: string | null;
@@ -11,6 +12,7 @@ export interface LlmEntry {
   inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; reasoningTokens: number | null;
   estimated: boolean; finishReason: string | null; toolCalls: number; ttftMs: number | null; status: number | null; error: string | null;
   userId: string | null; tenantId: string | null;
+  serviceTier: string | null; cacheWrite1hTokens: number | null;
 }
 
 const n = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() && Number.isFinite(Number(v)) ? Number(v) : null);
@@ -41,6 +43,7 @@ export function entryOf(x: Record<string, unknown>): LlmEntry | null {
     inputTokens: n(x.inputTokens), outputTokens: n(x.outputTokens), cacheReadTokens: n(x.cacheReadTokens), cacheWriteTokens: n(x.cacheWriteTokens), reasoningTokens: n(x.reasoningTokens),
     estimated: !!x.estimated, finishReason: s(x.finishReason, 40), toolCalls: Math.max(0, n(x.toolCalls) ?? 0), ttftMs: n(x.ttftMs), status: n(x.status), error: s(x.error, 500),
     userId: s(x.userId, 200), tenantId: s(x.tenantId, 200),
+    serviceTier: s(x.serviceTier, 40), cacheWrite1hTokens: n(x.cacheWrite1hTokens),
   };
 }
 
@@ -62,7 +65,7 @@ export function priceEntry(e: LlmEntry, overrides: Record<string, Price>): { cos
 export function priceSpan(span: { kind?: string; attrs?: Record<string, unknown> }, overrides: Record<string, Price>): void {
   if (span.kind !== 'llm' || !span.attrs) return;
   const a = span.attrs;
-  const p = priceEntry({ model: s(a.model, 120), responseModel: s(a.responseModel, 120), inputTokens: n(a.inputTokens), outputTokens: n(a.outputTokens), cacheReadTokens: n(a.cacheReadTokens), cacheWriteTokens: n(a.cacheWriteTokens) } as LlmEntry, overrides);
+  const p = priceEntry({ model: s(a.model, 120), responseModel: s(a.responseModel, 120), inputTokens: n(a.inputTokens), outputTokens: n(a.outputTokens), cacheReadTokens: n(a.cacheReadTokens), cacheWriteTokens: n(a.cacheWriteTokens), cacheWrite1hTokens: n(a.cacheWrite1hTokens) } as LlmEntry, overrides);
   a.cost = p.cost;
   a.pricedAs = p.priced;
 }
@@ -72,10 +75,10 @@ export function insertLlm(db: Db, ctx: { service: string; env: string | null; ve
   for (const e of entries) {
     const p = priceEntry(e, overrides);
     db.run(`INSERT INTO llm_calls(ts, service, env, version, trace_id, span_id, operation, provider, api, model, response_model, stream, input_tokens, output_tokens,
-      cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated, finish_reason, tool_calls, ttft_ms, duration, status, error, cost, priced_as, user_id, tenant_id)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      cache_read_tokens, cache_write_tokens, reasoning_tokens, estimated, finish_reason, tool_calls, ttft_ms, duration, status, error, cost, priced_as, user_id, tenant_id, service_tier, cache_write_1h_tokens)
+      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     e.ts, ctx.service, ctx.env, ctx.version, e.traceId, e.spanId, e.operation, e.provider, e.api, modelOf(e), e.responseModel, e.stream ? 1 : 0, e.inputTokens, e.outputTokens,
-    e.cacheReadTokens, e.cacheWriteTokens, e.reasoningTokens, e.estimated ? 1 : 0, e.finishReason, e.toolCalls, e.ttftMs, e.durationMs, e.status, e.error, p.cost, p.priced, e.userId, e.tenantId);
+    e.cacheReadTokens, e.cacheWriteTokens, e.reasoningTokens, e.estimated ? 1 : 0, e.finishReason, e.toolCalls, e.ttftMs, e.durationMs, e.status, e.error, p.cost, p.priced, e.userId, e.tenantId, e.serviceTier, e.cacheWrite1hTokens);
     k++;
   }
   return k;
@@ -173,16 +176,26 @@ export function overview(db: Db, q: LlmWindow): Record<string, unknown> {
   const start = Math.floor(q.from / size) * size;
   const n = Math.ceil((q.to - start) / size);
   const top = cur.rows.filter((r) => r.cost).slice(0, 4).map((r) => r.key);
+  // 0.24.1: the cost card and chart follow the bill where the providers have reported (the Models tab stays estimated).
+  const billed = hasBills(db);
+  const f = billed ? factors(db, q.from - len, q.to) : null;
+  const total = { ...cur.total }, previous = { ...prev };
+  if (billed) {
+    const pw = whereOf({ ...q, from: q.from - len, to: q.from });
+    if (total.cost != null) total.cost = costBy(db, where, args, null, q.from, q.to).by.get('') ?? 0;
+    if (previous.cost != null) previous.cost = costBy(db, pw.where, pw.args, null, q.from - len, q.from).by.get('') ?? 0;
+  }
   const pts = Array.from({ length: n }, (_, i) => ({ t: start + i * size, calls: 0, failed: 0, cost: 0, tokens: 0, ...Object.fromEntries([...top, 'other'].map((m) => [`m:${m}`, 0])) } as Record<string, number>));
-  for (const r of db.all<{ ts: number; model: string | null; cost: number | null; error: string | null; i: number | null; o: number | null }>(
-    `SELECT ts, model, cost, error, input_tokens i, output_tokens o FROM llm_calls WHERE ${where}`, ...args)) {
+  for (const r of db.all<{ ts: number; provider: string; model: string | null; cost: number | null; error: string | null; i: number | null; o: number | null }>(
+    `SELECT ts, provider, model, cost, error, input_tokens i, output_tokens o FROM llm_calls WHERE ${where}`, ...args)) {
     const i = Math.floor((r.ts - start) / size);
     if (i < 0 || i >= n) continue;
     const p = pts[i];
-    p.calls++; if (r.error) p.failed++; p.cost += r.cost ?? 0; p.tokens += (r.i ?? 0) + (r.o ?? 0);
-    p[`m:${r.model && top.includes(r.model) ? r.model : 'other'}`] += r.cost ?? 0;
+    const c = (r.cost ?? 0) * (f && r.cost ? f(new Date(r.ts).toISOString().slice(0, 10), r.provider, r.model) : 1);
+    p.calls++; if (r.error) p.failed++; p.cost += c; p.tokens += (r.i ?? 0) + (r.o ?? 0);
+    p[`m:${r.model && top.includes(r.model) ? r.model : 'other'}`] += c;
   }
-  return { total: cur.total, previous: prev, ttftP50Ms: ttft.length ? ttft[Math.floor(ttft.length / 2)] : null, bucketMs: size, models: top, points: pts };
+  return { total, previous, billed, ttftP50Ms: ttft.length ? ttft[Math.floor(ttft.length / 2)] : null, bucketMs: size, models: top, points: pts };
 }
 
 /** Single calls, newest (or slowest, most expensive, failed) first, each with its request. */
@@ -201,22 +214,44 @@ export function recentCalls(db: Db, q: LlmWindow & { sort?: 'recent' | 'slow' | 
 
 // ---------------------------------------------------------------- spend: who, and against the budgets (0.23.2)
 
+/**
+ * 0.24.1: cost summed by a column, scaled to what the providers billed where they have (llmbilling.ts); estimated
+ * elsewhere. `col` is an SQL expression (or null for one total).
+ */
+function costBy(db: Db, where: string, args: Array<string | number>, col: string | null, from: number, to: number): { by: Map<string, number>; billed: boolean } {
+  const k = col ?? "''";
+  if (!hasBills(db)) {
+    return { by: new Map(db.all<{ k: string; c: number | null }>(`SELECT ${k} k, SUM(cost) c FROM llm_calls WHERE ${where} GROUP BY k`, ...args).map((r) => [r.k, r.c ?? 0])), billed: false };
+  }
+  const f = factors(db, from, to);
+  const by = new Map<string, number>();
+  for (const r of db.all<{ k: string; day: string; provider: string; model: string | null; c: number | null }>(
+    `SELECT ${k} k, strftime('%Y-%m-%d', ts / 1000, 'unixepoch') day, provider, model, SUM(cost) c FROM llm_calls WHERE ${where} AND cost IS NOT NULL GROUP BY k, day, provider, model`, ...args)) {
+    by.set(r.k, (by.get(r.k) ?? 0) + (r.c ?? 0) * f(r.day, r.provider, r.model));
+  }
+  return { by, billed: true };
+}
+
 export interface SpendRow { key: string; calls: number; cost: number | null; previous: number | null; share: number; topModel: string | null; failed: number }
 
 /** Who spent in a window (tenants, users, routes or jobs), with the window before for the change, and each one's
  *  main model. The share is of the window's priced cost. */
-export function spend(db: Db, q: LlmWindow & { by: 'tenant' | 'user' | 'operation'; limit?: number }): { total: number | null; attributed: number; rows: SpendRow[] } {
+export function spend(db: Db, q: LlmWindow & { by: 'tenant' | 'user' | 'operation'; limit?: number }): { total: number | null; attributed: number; billed: boolean; rows: SpendRow[] } {
   const col = BY[q.by];
   const { where, args } = whereOf(q);
   const len = q.to - q.from;
   const prev = whereOf({ ...q, from: q.from - len, to: q.from });
-  const rows = db.all<{ k: string; calls: number; cost: number | null; failed: number }>(`SELECT ${col} k, COUNT(*) calls, SUM(cost) cost, SUM(error IS NOT NULL) failed FROM llm_calls WHERE ${where} GROUP BY k ORDER BY SUM(cost) DESC, COUNT(*) DESC LIMIT ?`, ...args, Math.min(q.limit ?? 100, 500));
-  const before = new Map(db.all<{ k: string; cost: number | null }>(`SELECT ${col} k, SUM(cost) cost FROM llm_calls WHERE ${prev.where} GROUP BY k`, ...prev.args).map((r) => [r.k, r.cost]));
-  const total = db.get<{ c: number | null }>(`SELECT SUM(cost) c FROM llm_calls WHERE ${where}`, ...args)!.c;
+  const counts = db.all<{ k: string; calls: number; priced: number; failed: number }>(`SELECT ${col} k, COUNT(*) calls, SUM(cost IS NOT NULL) priced, SUM(error IS NOT NULL) failed FROM llm_calls WHERE ${where} GROUP BY k`, ...args);
+  // 0.24.1: costs scaled to the bill where the providers have reported.
+  const now = costBy(db, where, args, col, q.from, q.to);
+  const before = costBy(db, prev.where, prev.args, col, q.from - len, q.from).by;
+  const total = counts.some((r) => r.priced) ? [...now.by.values()].reduce((a, c) => a + c, 0) : null;
   const none = q.by === 'tenant' ? '(no tenant)' : q.by === 'user' ? '(no user)' : '(outside a request)';
   const top = (k: string) => db.get<{ m: string | null }>(`SELECT model m FROM llm_calls WHERE ${where} AND ${col} = ? GROUP BY model ORDER BY SUM(cost) DESC, COUNT(*) DESC LIMIT 1`, ...args, k)?.m ?? null;
-  const out = rows.map((r) => ({ key: r.k, calls: r.calls, cost: r.cost, previous: before.get(r.k) ?? null, share: total ? (r.cost ?? 0) / total : 0, topModel: top(r.k), failed: r.failed }));
-  return { total, attributed: out.filter((r) => r.key !== none).reduce((a, r) => a + (r.cost ?? 0), 0), rows: out };
+  const out = counts.map((r) => ({ key: r.k, calls: r.calls, failed: r.failed, cost: r.priced ? now.by.get(r.k) ?? 0 : null, previous: before.get(r.k) ?? null }))
+    .sort((x, y) => (y.cost ?? 0) - (x.cost ?? 0) || y.calls - x.calls).slice(0, Math.min(q.limit ?? 100, 500))
+    .map((r) => ({ ...r, share: total ? (r.cost ?? 0) / total : 0, topModel: top(r.key) }));
+  return { total, attributed: out.filter((r) => r.key !== none).reduce((a, r) => a + (r.cost ?? 0), 0), billed: now.billed, rows: out };
 }
 
 export interface LlmBudget {
@@ -259,7 +294,7 @@ const monthStart = (now: number) => { const d = new Date(now); return Date.UTC(d
 const monthKey = (now: number) => new Date(now).toISOString().slice(0, 7);
 
 export interface BudgetReport {
-  month: string; budget: LlmBudget; cost: number; lastMonth: number; forecast: number | null; pct: number | null; unpriced: number;
+  month: string; budget: LlmBudget; cost: number; billed: boolean; lastMonth: number; forecast: number | null; pct: number | null; unpriced: number;
   days: Array<{ day: string; cost: number }>;
   tenants: Array<{ key: string; cost: number; pct: number | null }>; users: Array<{ key: string; cost: number; pct: number | null }>;
   overTenants: number; overUsers: number; notified: Array<{ pct: number; ts: number }>;
@@ -270,7 +305,8 @@ export function budgetReport(db: Db, now = Date.now()): BudgetReport {
   const b = budgetOf(db);
   const from = monthStart(now);
   const prevFrom = monthStart(from - 1);
-  const sum = (a: number, z: number) => db.get<{ c: number | null }>('SELECT SUM(cost) c FROM llm_calls WHERE ts >= ? AND ts < ?', a, z)!.c ?? 0;
+  // 0.24.1: billed where the providers have reported, estimated after.
+  const sum = (a: number, z: number) => costBy(db, 'ts >= ? AND ts < ?', [a, z], null, a, z).by.get('') ?? 0;
   const cost = sum(from, now + 1);
   const end = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth() + 1, 1);
   const elapsed = (now - from) / (end - from);
@@ -278,13 +314,13 @@ export function budgetReport(db: Db, now = Date.now()): BudgetReport {
   const forecast = now - from >= 86400e3 ? cost / elapsed : null;
   const days = new Map<string, number>();
   for (let t = from; t < end; t += 86400e3) days.set(new Date(t).toISOString().slice(0, 10), 0);
-  for (const r of db.all<{ d: string; c: number | null }>("SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch') d, SUM(cost) c FROM llm_calls WHERE ts >= ? AND ts <= ? GROUP BY d", from, now)) days.set(r.d, r.c ?? 0);
-  const who = (col: 'tenant_id' | 'user_id', cap: number | null) => db.all<{ k: string; c: number }>(`SELECT ${col} k, SUM(cost) c FROM llm_calls WHERE ts >= ? AND ts <= ? AND ${col} IS NOT NULL GROUP BY k HAVING c > 0 ORDER BY c DESC LIMIT 10`, from, now)
-    .map((r) => ({ key: r.k, cost: r.c, pct: cap ? (r.c / cap) * 100 : null }));
-  const over = (col: 'tenant_id' | 'user_id', cap: number | null) => (cap ? db.get<{ n: number }>(`SELECT COUNT(*) n FROM (SELECT ${col} FROM llm_calls WHERE ts >= ? AND ts <= ? AND ${col} IS NOT NULL GROUP BY ${col} HAVING SUM(cost) >= ?)`, from, now, cap)!.n : 0);
+  for (const [d, c] of costBy(db, 'ts >= ? AND ts <= ?', [from, now], "strftime('%Y-%m-%d', ts / 1000, 'unixepoch')", from, now).by) days.set(d, c);
+  const per = (col: 'tenant_id' | 'user_id') => [...costBy(db, `ts >= ? AND ts <= ? AND ${col} IS NOT NULL`, [from, now], col, from, now).by.entries()].filter(([, c]) => c > 0).sort((x, y) => y[1] - x[1]);
+  const who = (col: 'tenant_id' | 'user_id', cap: number | null) => per(col).slice(0, 10).map(([key, c]) => ({ key, cost: c, pct: cap ? (c / cap) * 100 : null }));
+  const over = (col: 'tenant_id' | 'user_id', cap: number | null) => (cap ? per(col).filter(([, c]) => c >= cap).length : 0);
   const state = stateOf(db, now);
   return {
-    month: monthKey(now), budget: b, cost, lastMonth: sum(prevFrom, from), forecast, pct: b.monthly ? (cost / b.monthly) * 100 : null,
+    month: monthKey(now), budget: b, cost, billed: hasBills(db), lastMonth: sum(prevFrom, from), forecast, pct: b.monthly ? (cost / b.monthly) * 100 : null,
     unpriced: db.get<{ n: number }>('SELECT COUNT(*) n FROM llm_calls WHERE ts >= ? AND ts <= ? AND cost IS NULL', from, now)!.n,
     days: [...days.entries()].map(([day, c]) => ({ day, cost: c })),
     tenants: who('tenant_id', b.perTenant), users: who('user_id', b.perUser), overTenants: over('tenant_id', b.perTenant), overUsers: over('user_id', b.perUser),
@@ -312,7 +348,7 @@ export function checkBudget(db: Db, project: string, now = Date.now()): BudgetNo
   const usd = (v: number) => `$${v.toFixed(v < 10 ? 2 : 0)}`;
   const where = project === 'default' ? '' : ` in project ${project}`;
   if (b.monthly != null) {
-    const cost = db.get<{ c: number | null }>('SELECT SUM(cost) c FROM llm_calls WHERE ts >= ? AND ts <= ?', from, now)!.c ?? 0;
+    const cost = costBy(db, 'ts >= ? AND ts <= ?', [from, now], null, from, now).by.get('') ?? 0;
     const pct = (cost / b.monthly) * 100;
     const crossed = b.thresholds.filter((t) => pct >= t && !st.notified.some((x) => x.pct === t));
     if (crossed.length) {
@@ -323,7 +359,7 @@ export function checkBudget(db: Db, project: string, now = Date.now()): BudgetNo
   }
   const overs = (col: 'tenant_id' | 'user_id', cap: number | null, seen: string[], noun: string) => {
     if (cap == null) return;
-    const rows = db.all<{ k: string; c: number }>(`SELECT ${col} k, SUM(cost) c FROM llm_calls WHERE ts >= ? AND ts <= ? AND ${col} IS NOT NULL GROUP BY k HAVING c >= ? ORDER BY c DESC`, from, now, cap)
+    const rows = [...costBy(db, `ts >= ? AND ts <= ? AND ${col} IS NOT NULL`, [from, now], col, from, now).by.entries()].map(([k, c]) => ({ k, c })).filter((r) => r.c >= cap).sort((x, y) => y.c - x.c)
       .filter((r) => !seen.includes(r.k));
     if (!rows.length) return;
     seen.push(...rows.map((r) => r.k));

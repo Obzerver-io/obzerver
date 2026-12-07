@@ -218,6 +218,11 @@ async function main() {
     await page.locator('#llm-content').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'center' }));
     await wait(400);
   });
+  // 0.24.1: real costs from the providers' bills (the demo seeds them).
+  await shot('llm-reconcile', '/llm/spend?range=7d&mode=advanced');
+  await shot('settings-llm-billing', '/settings?mode=advanced#llm-billing', async () => {
+    await page.locator('#llm-billing').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+  });
   await shot('settings-llm-prices', '/settings?mode=advanced#llm-prices', async () => {
     await page.locator('#llm-prices').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await wait(400);

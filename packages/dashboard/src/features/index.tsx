@@ -8,6 +8,7 @@ import LlmCalls from '../pages/LlmCalls';
 import SqlServer from '../pages/SqlServer';
 import { LlmPricesCard, LlmContentCard } from '../components/LlmPrices';
 import { LlmBudgetCard } from '../components/LlmBudget';
+import { LlmBillingCard } from '../components/LlmBilling';
 import { Card } from '../components/ui';
 import { useLinkQS } from '../lib/ctx';
 
@@ -64,7 +65,7 @@ export const FEATURES: DashboardFeature[] = [
     id: 'llm',
     nav: { to: '/llm', label: 'LLM calls', Icon: Sparkles, group: 'Activity', after: '/traces' },
     routes: [{ path: 'llm', Page: LlmCalls }, { path: 'llm/:tab', Page: LlmCalls }],
-    settingsCards: [LlmPricesCard, LlmContentCard],
+    settingsCards: [LlmPricesCard, LlmBillingCard, LlmContentCard],
     usageCards: [LlmBudgetCard],
     setupCard: LlmSetup,
   },

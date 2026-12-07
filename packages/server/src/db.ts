@@ -76,11 +76,17 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   ts INTEGER NOT NULL, service TEXT NOT NULL, env TEXT, version TEXT, trace_id TEXT, span_id TEXT, operation TEXT,
   provider TEXT, api TEXT, model TEXT, response_model TEXT, stream INTEGER, input_tokens INTEGER, output_tokens INTEGER,
   cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated INTEGER, finish_reason TEXT, tool_calls INTEGER,
-  ttft_ms REAL, duration REAL, status INTEGER, error TEXT, cost REAL, priced_as TEXT, user_id TEXT, tenant_id TEXT
+  ttft_ms REAL, duration REAL, status INTEGER, error TEXT, cost REAL, priced_as TEXT, user_id TEXT, tenant_id TEXT, service_tier TEXT, cache_write_1h_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS llm_calls_ts ON llm_calls(ts);
 CREATE INDEX IF NOT EXISTS llm_calls_trace ON llm_calls(trace_id);
 CREATE INDEX IF NOT EXISTS llm_calls_model_ts ON llm_calls(model, ts);
+-- 0.24.1: what the providers billed, per day, model (as given, and as priced), kind of charge and tier, in USD.
+CREATE TABLE IF NOT EXISTS llm_billed (
+  day TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, model_key TEXT NOT NULL, kind TEXT NOT NULL, tier TEXT NOT NULL,
+  amount REAL NOT NULL, list_amount REAL, requests INTEGER
+);
+CREATE INDEX IF NOT EXISTS llm_billed_day ON llm_billed(provider, day);
 -- 0.22.2: deadlocks, from system_health's xml_deadlock_report. signature: the same statements again (one group).
 CREATE TABLE IF NOT EXISTS mssql_deadlocks (
   id INTEGER PRIMARY KEY, server TEXT NOT NULL, ts INTEGER NOT NULL, hash TEXT NOT NULL, signature TEXT NOT NULL, title TEXT, pattern TEXT,
@@ -340,7 +346,7 @@ export class Db {
       // 0.22.2: where reading SQL Server's deadlock reports got to.
       mssql_servers: [['dl_file', 'TEXT'], ['dl_offset', 'INTEGER']],
       // 0.23.2: whose LLM call it was.
-      llm_calls: [['user_id', 'TEXT'], ['tenant_id', 'TEXT']],
+      llm_calls: [['user_id', 'TEXT'], ['tenant_id', 'TEXT'], ['service_tier', 'TEXT'], ['cache_write_1h_tokens', 'INTEGER']],
       // 0.23.3: LLM SLOs can be narrowed to one model.
       slos: [['model', 'TEXT']],
       anomalies: [['group_id', 'INTEGER'], ['links', 'TEXT']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
