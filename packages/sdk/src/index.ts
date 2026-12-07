@@ -16,6 +16,7 @@ export type * from './protocol';
 export type { ObzerverPlugin, PluginApi, PluginSpan, PluginTrace, FetchCall, FetchHook } from './plugins';
 export type { Redactor } from './redact';
 export type { Scrubber, ScrubOptions, ScrubFound, PiiKind } from './scrub';
+export type { SignalRedaction, RedactionSignal } from './redaction';
 
 export interface SpanHandle {
   end(error?: unknown): void;

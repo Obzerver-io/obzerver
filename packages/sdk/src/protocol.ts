@@ -250,6 +250,8 @@ export interface IngestPayload {
   metrics?: WireMetric[];
   /** 0.23.0: every LLM call, sampled or not (no content): what it used, so cost is counted exactly. */
   llm?: WireLlmCall[];
+  /** 0.25.4: what the SDK took out before sending, by signal and kind (counts only). */
+  redactions?: WireRedaction[];
 }
 
 /** One LLM call's usage. The server prices it. */
@@ -269,7 +271,7 @@ export interface WireLlmCall {
   serviceTier?: string | null; cacheWrite1hTokens?: number | null;
 }
 
-export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets' | 'llm';
+export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets' | 'llm' | 'redactions';
 
 export interface QueueItems {
   traces: WireTrace;
@@ -279,4 +281,8 @@ export interface QueueItems {
   metrics: WireMetric;
   secrets: WireSecret;
   llm: WireLlmCall;
+  redactions: WireRedaction;
 }
+
+/** 0.25.4: how many values were taken out of a signal, by kind (email, secret…), since the last batch. Never values. */
+export interface WireRedaction { ts: number; signal: 'logs' | 'traces' | 'sql' | 'llm'; kind: string; count: number }

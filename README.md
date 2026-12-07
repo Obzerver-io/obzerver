@@ -240,7 +240,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.25.3`), the minor line (`0.24`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.25.4`), the minor line (`0.25`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -258,7 +258,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.25.3`.
+- **Pinning a version:** `OBZERVER_VERSION=0.25.4`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -304,7 +304,7 @@ What the image does:
 | `maxSpans` | `10000` | Spans recorded per request or job (minimum 100). Past it, spans are counted, not kept, and the request's page says how many were left out. At most 2000 are sent after collapsing |
 | `skipSpans` | none | HTTP requests whose spans aren't sent: a list of status codes (`[404, 410]`) or `({ method, route, status, durationMs }) => boolean`. The request is still counted, timed and failed as usual; its page says the spans were left out |
 | `sourceContext` | `{ linesOfContext: 5, maxFrames: 5 }` | Source lines on in-app frames |
-| `redaction` | on | Built-in key and pattern redaction (passwords in `key=value`, `key: value` and JSON form, connection-string passwords, auth headers, cookies, bearer/JWT, AWS, GitHub, Stripe, Slack and Google keys, PEM private keys, card numbers with a Luhn check) plus your own `keys` and `patterns`. Secrets found in logs and error messages are also reported (rule and place, never the value): see *Secret leaks* |
+| `redaction` | on | Built-in key and pattern redaction, and personal data (0.25.4: `pii`, `pseudonymize`, and per-signal `logs`/`traces`/`sql`/`llm` rules; `OBZERVER_REDACT_PII=off`; see [docs/redaction.md](docs/redaction.md)) (passwords in `key=value`, `key: value` and JSON form, connection-string passwords, auth headers, cookies, bearer/JWT, AWS, GitHub, Stripe, Slack and Google keys, PEM private keys, card numbers with a Luhn check) plus your own `keys` and `patterns`. Secrets found in logs and error messages are also reported (rule and place, never the value): see *Secret leaks* |
 | `http.ignore` | `['/favicon.ico']` | Strings, regexes, `{ method, path }` or predicates |
 | `http.getUserId` | `req.user.id`/`sub` | Users view |
 | `http.getTenantId` | `req.user.tenantId`/`tenant_id`/`orgId`/`organizationId`/`org_id` | The user's tenant (organization, account, workspace) in the Users view, user pages and incidents. Without one, the email domain is shown as the tenant, marked *email domain*. `obzerver.setTenant(id)` sets it from your code (jobs too) |
@@ -413,6 +413,20 @@ One Obzerver server can hold several **projects**: products, clients or teams th
 ### Status pages
 
 Create a page under **Respond → Status pages**, add components (an app, optionally narrowed to a route or job, with an optional latency limit) and publish it. The public page is served at `https://<your-obzerver>/status/<slug>` and as JSON at `/api/public/status/<slug>` (CORS-enabled, no password even if `OBZERVER_PASSWORD` is set). A component is *degraded*, *partial outage* or *major outage* based on the lower bound of a 95% confidence interval on its failure rate over the last 10 minutes, so a handful of errors on low traffic doesn't flip it to an outage.
+
+### Redaction before storage (0.25.4)
+
+Sensitive data is taken out **before it is stored**, in the app and again at the collector, so it can't come back out through the API, MCP or an export. On by default, with separate rules for logs, traces, database statements and LLM conversations:
+
+- Secrets become `[REDACTED]`; card numbers, IBANs and SSNs become `[CARD]`, `[IBAN]`, `[SSN]`.
+- Emails, phone numbers and IPs become **pseudonyms**, `[EMAIL:7f3a9c21]`: the same token for the same value everywhere, so a customer can still be followed, and **searching by the real email finds them**. The value is never stored.
+- Your own fields and patterns: the `redaction` option in the app, or **Settings → Redaction** for every app (OpenTelemetry ones included), with 30 days of what was taken out.
+
+Details: [docs/redaction.md](docs/redaction.md).
+
+![Logs searched by a customer's real email, finding the pseudonyms logged instead](docs/screenshots/logs-pseudonym-search.png)
+
+![Settings → Redaction: rules per signal, and what was taken out in the last 30 days](docs/screenshots/settings-redaction.png)
 
 ### Secret leaks (logs, errors, LLM prompts)
 
@@ -630,7 +644,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.25.3`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.25.4`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

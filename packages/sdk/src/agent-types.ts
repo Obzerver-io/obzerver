@@ -10,6 +10,8 @@ export interface AgentHooks {
   readonly options: ResolvedOptions;
   readonly redactor: Redactor;
   readonly scrubber: import('./scrub').Scrubber;
+  readonly redact: import('./redaction').SignalScrubbers;
+  readonly redacted: import('./redaction').RedactionCounts;
   readonly frameworks: Set<string>;
   readonly transport: Transport | null;
   inLog: boolean;

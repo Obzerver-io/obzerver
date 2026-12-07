@@ -66,7 +66,7 @@ function wrapRequestFn(agent: AgentHooks, mod: { request: RequestFn }): void {
     try {
       const d = describeClientRequest(req);
       span.name = `${d.method} ${d.host}`;
-      span.attrs = { host: d.host, url: `${d.protocol}//${d.host}${agent.redactor.string(d.path)}`, method: d.method };
+      span.attrs = { host: d.host, url: `${d.protocol}//${d.host}${agent.redact.traces.text(d.path)}`, method: d.method };
       if (!req.headersSent && !req.getHeader('traceparent')) req.setHeader('traceparent', traceparentFor(store.trace, span));
     } catch { /* headers may already be flushed */ }
     req.once('response', (res: IncomingMessage) => {
@@ -140,7 +140,7 @@ export function patchFetch(agent: AgentHooks): void {
     }
     return runSpan(`${method} ${host}`, 'http', () => {
       const span = als.getStore()!.span!;
-      span.attrs = { host, url: `${url.protocol}//${host}${agent.redactor.string(url.pathname)}`, method };
+      span.attrs = { host, url: `${url.protocol}//${host}${agent.redact.traces.text(url.pathname)}`, method };
       const headers = new Headers(init?.headers || (typeof input === 'object' && 'headers' in input ? input.headers : undefined));
       if (!headers.has('traceparent')) headers.set('traceparent', traceparentFor(store.trace, span));
       return orig.call(this, input, { ...(init || {}), headers }).then((res: Response) => {

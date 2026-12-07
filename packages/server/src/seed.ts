@@ -5,8 +5,10 @@ import crypto from 'node:crypto';
 import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData, WireDatabase } from '@obzerver/node/protocol';
 import type { Ingest } from './ingest.js';
 import { VERSION } from './version.js';
+import { pseudonymSecret, pseudonymToken } from '@obzerver/node/pseudonym';
+import { recordRedactions, saveProjectRules, projectRules } from './redaction.js';
 import { weekdayFactor } from './history.js';
-import type { Db } from './db.js';
+import { setSetting, type Db } from './db.js';
 import { saveSlo } from './slos.js';
 import { savePage, createIncident, updateIncident } from './status.js';
 import { seedSqlServer, type BlockingScenario, type DeadlockScenario } from './mssqlseed.js';
@@ -721,7 +723,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         if ((attacker && chance(0.92)) || chance(0.006)) { const s = svc('AuthService.login'); t.add(s, 'redis INCR', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'INCR' }); status = 429; t.close(s); break; }
         const s = svc('AuthService.login'); q(s, 'user', 1.4); t.add(s, 'bcrypt.compare', 'function', logn(55, 0.15)); if (chance(0.08)) status = 401;
         // v1.5.0 left a debug line that logs failed logins with the password (the server catches and redacts it).
-        if (status === 401 && version !== '1.4.0') log(batch, ts + t.cursor, 'warn', `Login failed for ${userId || 'maya@acme.io'} password: ${['hunter2', 'Winter2026!', 'qwerty123'][Math.floor(rnd() * 3)]}`, traceId, s.id, 'AuthService');
+        if (status === 401 && version !== '1.4.0') log(batch, ts + t.cursor, 'warn', `Login failed for ${asLogged(userId || 'maya@acme.io', '')} password: ${['hunter2', 'Winter2026!', 'qwerty123'][Math.floor(rnd() * 3)]}`, traceId, s.id, 'AuthService');
         t.close(s); break;
       }
       case 'POST /checkout': {
@@ -756,7 +758,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         t.cursor = bc.start + bc.duration;
         t.close(s);
         status = 201;
-        log(batch, ts + t.cursor, 'info', `Order placed for ${userId || 'guest'}`, traceId, s.id, 'CheckoutService');
+        log(batch, ts + t.cursor, 'info', `Order placed for ${asLogged(userId, 'guest')}`, traceId, s.id, 'CheckoutService');
         break;
       }
       default: break;
@@ -781,7 +783,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
       tr.capture = { reason: 'slow', headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/json' } };
       log(batch, ts + total, 'warn', `Slow request ${op} took ${total.toFixed(0)}ms`, traceId, h.id, 'http');
     }
-    if (chance(0.15) && op !== 'GET /health') log(batch, ts + 1, 'debug', `${method} ${tr.path} user=${userId || 'anonymous'}`, traceId, t.root.id, 'http');
+    if (chance(0.15) && op !== 'GET /health') log(batch, ts + 1, 'debug', `${method} ${tr.path} user=${asLogged(userId, 'anonymous')}`, traceId, t.root.id, 'http');
     batch.traces.push(tr);
     count++;
   }
@@ -1057,7 +1059,32 @@ const DATABASES: Record<string, WireDatabase[] | undefined> = (() => {
   };
 })();
 
+// 0.25.4: the demo apps use the SDK, which takes emails out of logs before sending: the same pseudonym an app would send.
+export const DEMO_INGEST_KEY = 'obz_demo';
+const DEMO_SECRET = pseudonymSecret(DEMO_INGEST_KEY);
+const asLogged = (user: string | null, fallback: string): string => (user && user.includes('@') ? `[EMAIL:${pseudonymToken(DEMO_SECRET, 'email', user.trim().toLowerCase())}]` : user || fallback);
+
 export function seedConfig(db: Db): void {
+  setSetting(db, 'demo_ingest_key', DEMO_INGEST_KEY);
+  // A rule of the shop's own: national ids in logs, and voucher codes masked as [VOUCHER].
+  if (!Object.keys(projectRules(db).signals).length) saveProjectRules(db, { signals: { logs: { keys: ['nationalId'], patterns: [{ name: 'voucher', pattern: 'VCH-[A-Z0-9]{8}' }] } } });
+  // 0.25.4: 30 days of what was taken out before storage, in the apps and at the collector (the OpenTelemetry worker).
+  if (!db.get('SELECT 1 FROM redaction_counts LIMIT 1')) {
+    let x = 7; const r = () => ((x = (x * 16807) % 2147483647) / 2147483647);
+    for (let d = 29; d >= 0; d--) {
+      const at = Date.now() - d * 86400e3, w = weekdayFactor(at);
+      recordRedactions(db, 'shop-api', [
+        { ts: at, signal: 'logs', kind: 'email', count: Math.round(410 * w + r() * 60) },
+        { ts: at, signal: 'traces', kind: 'email', count: Math.round(160 * w + r() * 30) },
+        { ts: at, signal: 'traces', kind: 'secret', count: Math.round(95 * w + r() * 20) },
+        { ts: at, signal: 'llm', kind: 'email', count: Math.round(38 * w + r() * 10) },
+        { ts: at, signal: 'llm', kind: 'phone', count: Math.round(9 * w + r() * 4) },
+        { ts: at, signal: 'llm', kind: 'card', count: r() < 0.3 ? 1 : 0 },
+        { ts: at, signal: 'sql', kind: 'email', count: Math.round(22 * w + r() * 6) },
+      ], {}, at);
+      recordRedactions(db, 'shop-worker', [], { logs: { email: Math.round(70 * w + r() * 15), ip: Math.round(12 * w) }, traces: { secret: Math.round(8 * w) } }, at);
+    }
+  }
   // 0.22.0: a SQL Server the collector "polls": the reports database, with the blocking generated above and a day of wait stats.
   seedSqlServer(db, blockingScenarios, deadlockScenarios);
   // The shop's database was upgraded from PostgreSQL 15.8 three days ago.

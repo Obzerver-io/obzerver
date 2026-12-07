@@ -149,7 +149,7 @@ test('AWS Bedrock: Converse, ConverseStream, InvokeModel (Claude and Llama) and 
   const spans = spansOf('bedrock-job').filter((s) => s.kind === 'llm');
   assert.equal(spans.length, 5);
   assert.equal(spans[0].attrs!.output && (spans[0].attrs!.output as Any).content, 'Converse says hi.');
-  assert.match(JSON.stringify(spans[0].attrs!.messages), /\[EMAIL\]/, 'scrubbed like any other prompt');
+  assert.match(JSON.stringify(spans[0].attrs!.messages), /\[EMAIL:[0-9a-f]{8}\]/, 'scrubbed like any other prompt (0.25.4: as a pseudonym)');
   assert.deepEqual(spans[0].attrs!.settings, { maxTokens: 200, temperature: 0.2 });
   assert.equal((spans[1].attrs!.output as Any).content, 'Streamed reply.');
   assert.ok((spans[1].attrs!.ttftMs as number) >= 0, 'time to first token on streams');

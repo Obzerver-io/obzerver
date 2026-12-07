@@ -17,7 +17,7 @@ export interface TransportOptions {
 
 export type Queues = { [K in QueueKind]: QueueItems[K][] };
 
-const KINDS: QueueKind[] = ['traces', 'errors', 'logs', 'runtime', 'metrics', 'secrets', 'llm'];
+const KINDS: QueueKind[] = ['traces', 'errors', 'logs', 'runtime', 'metrics', 'secrets', 'llm', 'redactions'];
 
 export class Transport {
   readonly endpoint: string;
@@ -26,7 +26,7 @@ export class Transport {
   private readonly maxQueue: number;
   private readonly timer: NodeJS.Timeout;
   meta: Pick<IngestPayload, 'sdk' | 'service'> | null = null;
-  readonly q: Queues = { traces: [], errors: [], logs: [], runtime: [], metrics: [], secrets: [], llm: [] };
+  readonly q: Queues = { traces: [], errors: [], logs: [], runtime: [], metrics: [], secrets: [], llm: [], redactions: [] };
   private dropped = 0;
   private sending = false;
   private failures = 0;
@@ -60,6 +60,7 @@ export class Transport {
       metrics: this.q.metrics.splice(0, 5000),
       secrets: this.q.secrets.splice(0, 500),
       llm: this.q.llm.splice(0, 5000),
+      redactions: this.q.redactions.splice(0, 500),
     };
   }
 
@@ -70,7 +71,11 @@ export class Transport {
     }
   }
 
+  /** Called at the start of each flush, to add what is counted rather than queued (0.25.4: redaction counts). */
+  beforeFlush: (() => void) | null = null;
+
   async flush(): Promise<void> {
+    try { this.beforeFlush?.(); } catch { /* counts only */ }
     if (this.sending || this.size() === 0 || !this.meta || Date.now() < this.pausedUntil) return;
     this.sending = true;
     try {

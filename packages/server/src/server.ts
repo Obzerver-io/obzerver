@@ -1,3 +1,4 @@
+import { Redaction, recordRedactions, projectRules, saveProjectRules, redactionSummary, type Counts as RedactionCounts } from './redaction.js';
 import { decodeLogsProtobuf, decodeLogsJson, logsToPayloads, decodeMetricsProtobuf, decodeMetricsJson, metricsToPayloads, CumulativeState } from './otlp-signals.js';
 import { VERSION } from './version.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -120,6 +121,8 @@ export interface ObzerverServer {
   db: Db;
   config: ServerConfig;
   alerts: Alerts;
+  /** 0.25.4: redaction before storage (rules, pseudonym secrets for search). */
+  redaction: Redaction;
   /** Ingest into the default project. */
   ingest: Ingest;
   projects: Projects;
@@ -250,11 +253,21 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return i;
   };
   /** Meter a batch, store what the plan keeps, and count it. */
+  /** 0.25.4: redaction in the collector (redaction.ts). */
+  const redaction = new Redaction();
+  // The demo's apps "sent" with this key, so searching the demo by a real email finds its pseudonyms.
+  const demoKey = getSetting(root, 'demo_ingest_key');
+  if (demoKey) redaction.noteKey(DEFAULT_PROJECT, 'demo', demoKey);
   const meteredIngest = (slug: string, payload: IngestPayload) => {
     const a = usage.admit(payload);
     if (a.refuse) return a;
     const svc = payload.service || ({} as IngestPayload['service']);
+    // 0.25.4: redaction before storage: OpenTelemetry data gets the defaults, all data the project's own rules.
+    const pdb = projects.db(slug);
+    let redacted: RedactionCounts = {};
+    try { redacted = redaction.apply(slug, pdb, a.payload, a.payload.sdk?.name === '@obzerver/node'); } catch (e) { app.log.warn({ err: e, slug }, 'redaction failed'); }
     const accepted = projects.run(slug, () => ingestFor(slug)(a.payload));
+    try { recordRedactions(pdb, String(svc?.id || 'unknown').slice(0, 200), a.payload.redactions, redacted); } catch { /* counts only */ }
     for (const f of FEATURES) f.afterIngest?.(featureCtx, slug, accepted);
     usage.record(projects.db(slug), String(svc?.id || 'unknown').slice(0, 200), svc?.environment ? String(svc.environment).slice(0, 40) : null, a);
     return { ...a, accepted };
@@ -478,6 +491,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       const slow = limits.ingest.take(`${k.slug}:${k.id}`);
       if (slow) return tooMany(reply, slow);
       req.ingestKey = k;
+      redaction.noteKey(k.slug, String(k.id), key);
       // Busy: refuse before reading the body. The SDK keeps the batch and sends it after Retry-After.
       const busy = ingestQueue.shouldShed();
       if (busy) return reply.code(429).header('retry-after', String(busy)).send({ error: 'Obzerver is busy writing; send this batch again later.', busy: true });
@@ -661,7 +675,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const prompt = Q.agentPrompt(db, req.params.id);
     return prompt ? { prompt } : notFound(reply);
   });
-  app.get<WQ>('/api/traces', async (req) => await read('queries', 'traces', w(req.query), { q: req.query.q, failed: req.query.failed, minDuration: req.query.minDuration, kind: req.query.kind, limit: req.query.limit }));
+  app.get<WQ>('/api/traces', async (req) => await read('queries', 'traces', w(req.query), { q: req.query.q, tokens: req.query.q ? redaction.searchTokens(currentProjectSlug(), String(req.query.q)) : null, failed: req.query.failed, minDuration: req.query.minDuration, kind: req.query.kind, limit: req.query.limit }));
   app.get<{ Params: { traceId: string } }>('/api/traces/:traceId', async (req, reply) => await read('queries', 'traceById', req.params.traceId) ?? notFound(reply));
   app.get<WQ>('/api/errors', async (req) => await read('queries', 'errorGroups', w(req.query), { handled: req.query.handled ?? '0', status: req.query.status, codes: req.query.codes, q: req.query.q }));
   // Anomalies found without rules: open ones, and closed ones that overlap the window.
@@ -687,7 +701,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     db.run('UPDATE error_groups SET status = ?, resolved_at = ? WHERE fingerprint = ?', status, status === 'resolved' ? Date.now() : null, req.params.fp);
     return { ok: true };
   });
-  app.get<WQ>('/api/logs', async (req) => await read('queries', 'logs', w(req.query), { level: req.query.level, q: req.query.q, traceId: req.query.traceId, before: req.query.before, limit: req.query.limit }));
+  // 0.25.4: the project's redaction rules (Settings → Redaction), and what was taken out before storage (Usage).
+  app.get('/api/redaction', async () => ({ rules: projectRules(db), summary: redactionSummary(db, new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)) }));
+  app.put('/api/redaction', async (req, reply) => {
+    const r = saveProjectRules(db, req.body);
+    if ('error' in r) return reply.code(400).send(r);
+    return { rules: r };
+  });
+  app.get<WQ>('/api/logs', async (req) => await read('queries', 'logs', w(req.query), { level: req.query.level, q: req.query.q, tokens: req.query.q ? redaction.searchTokens(currentProjectSlug(), String(req.query.q)) : null, traceId: req.query.traceId, before: req.query.before, limit: req.query.limit }));
   app.get<WQ>('/api/functions', async (req) => await read('queries', 'functions', w(req.query)));
   app.get<WQ>('/api/queries', async (req) => await read('queries', 'queries', w(req.query)));
   app.get<WQ>('/api/pools', async (req) => await read('queries', 'pools', w(req.query)));
@@ -1117,7 +1138,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db: root, config, alerts, ingest, projects, usage, aiMeter, ingestQueue, sqlserver, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
+    app, db: root, config, alerts, ingest, redaction, projects, usage, aiMeter, ingestQueue, sqlserver, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');

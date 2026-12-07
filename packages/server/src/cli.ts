@@ -77,6 +77,7 @@ async function seed(): Promise<void> {
   const r = await generate(srv.ingest, { hours, rpm, onProgress: () => process.stdout.write('.') });
   process.stdout.write(` done: ${r.requests} requests in ${((Date.now() - t) / 1000).toFixed(1)}s\n`);
   seedConfig(srv.db);
+  srv.redaction.noteKey('default', 'demo', 'obz_demo');
   // Usage by the day each event happened (live ingest counts by arrival).
   backfillUsage(srv.db);
   srv.usage.invalidate();

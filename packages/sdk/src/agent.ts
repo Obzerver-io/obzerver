@@ -1,4 +1,6 @@
-import { createScrubber, type Scrubber } from './scrub';
+import { type Scrubber, type ScrubFound } from './scrub';
+import { pseudonymSecret, pseudonymToken } from './pseudonym';
+import { signalScrubbers, RedactionCounts, type SignalScrubbers, type RedactionSignal } from './redaction';
 import { subscribePostgresJs, patchPostgresJs, patchBetterSqlite3, patchLibsql, patchPlanetscale } from './instrument/drivers';
 import { installPrisma } from './instrument/prisma';
 import * as fs from 'node:fs';
@@ -242,6 +244,10 @@ export class Agent implements AgentHooks {
   readonly redactor: Redactor;
   /** 0.25.1: secrets and personal data out of LLM content (and anything else a plugin scrubs). */
   readonly scrubber: Scrubber;
+  /** 0.25.4: secrets and personal data out of each signal before it is sent. */
+  readonly redact: SignalScrubbers;
+  /** What was taken out since the last flush, for the Usage page. */
+  readonly redacted = new RedactionCounts();
   readonly frameworks = new Set<string>();
   transport: Transport | null = null;
   runtime: RuntimeSampler | null = null;
@@ -257,7 +263,12 @@ export class Agent implements AgentHooks {
     this.options = resolveOptions(options, this.cwd);
     Trace.maxSpans = this.options.maxSpans;
     this.redactor = createRedactor(options.redaction);
-    this.scrubber = createScrubber(this.redactor, this.options.llm.scrub);
+    // 0.25.4: one scrubber per signal (secrets and personal data), set by `redaction` and its logs/traces/sql/llm rules.
+    // Pseudonyms are keyed by the ingest key (see pseudonym.ts): the server can make the same ones, nobody else can.
+    const secret = this.options.appKey ? pseudonymSecret(this.options.appKey) : null;
+    this.redact = signalScrubbers(options.redaction, options.llm?.scrub, /^(0|false|off|no)$/i.test(process.env.OBZERVER_REDACT_PII ?? ''),
+      secret ? (kind, value) => pseudonymToken(secret, kind, value) : undefined);
+    this.scrubber = this.redact.llm;
   }
 
   log(...args: unknown[]): void { process.stderr.write(`[obzerver] ${args.join(' ')}\n`); }
@@ -267,6 +278,7 @@ export class Agent implements AgentHooks {
     const o = this.options;
     if (!o.enabled) { this.debug('disabled'); return this; }
     this.transport = new Transport(o, (m) => this.log(m));
+    this.transport.beforeFlush = () => { const now = Date.now(); for (const r of this.redacted.take()) this.transport!.push('redactions', { ts: now, ...r }); };
     const frameworks = this.frameworks;
     this.transport.meta = {
       sdk: { name: '@obzerver/node', version: SDK_VERSION },
@@ -541,15 +553,15 @@ export class Agent implements AgentHooks {
       let capture: CaptureData | undefined;
       if (cap && (unhandled || errorEvents.length || duration >= cap.slowerThanMs)) {
         const headers: Record<string, unknown> = {};
-        for (const h of [...DEFAULT_CAPTURE_HEADERS, ...cap.headers]) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
-        capture = { headers: this.redactor.value(headers), reason: unhandled ? 'failed' : errorEvents.length ? 'error' : 'slow' };
+        for (const h of [...DEFAULT_CAPTURE_HEADERS, ...(Array.isArray(cap.headers) ? cap.headers : [])]) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
+        capture = { headers: this.tr(headers), reason: unhandled ? 'failed' : errorEvents.length ? 'error' : 'slow' };
         const q = String(req.url || '').split('?')[1];
-        if (q) capture.query = this.redactor.string(q).slice(0, 2000);
+        if (q) capture.query = this.trs(q).slice(0, 2000);
         if (cap.body) {
           const body = fwReq.body ?? (req as { body?: unknown }).body;
           if (body !== undefined) {
             const max = (typeof cap.body === 'object' && cap.body.maxBytes) || 4096;
-            const s = typeof body === 'string' ? body : JSON.stringify(this.redactor.value(body));
+            const s = typeof body === 'string' ? this.trs(body) : JSON.stringify(this.tr(body));
             capture.body = s.length > max ? `${s.slice(0, max)}…` : s;
           }
         }
@@ -561,18 +573,18 @@ export class Agent implements AgentHooks {
         const params = fwReq.params;
         if (params && typeof params === 'object') {
           const out: Record<string, string> = {};
-          for (const [k, v] of Object.entries(params).slice(0, 20)) if (v != null && v !== '') out[k] = this.redactor.string(String(v)).slice(0, 200);
+          for (const [k, v] of Object.entries(params).slice(0, 20)) if (v != null && v !== '') out[k] = this.trs(String(v)).slice(0, 200);
           if (Object.keys(out).length) request.params = out;
         }
         const q = String(req.url || '').split('?')[1];
-        if (q) request.query = this.redactor.string(q).slice(0, 2000);
+        if (q) request.query = this.trs(q).slice(0, 2000);
         const body = fwReq.body ?? (req as { body?: unknown }).body;
         if (!gql && body !== undefined && body !== null && !(typeof body === 'object' && !Buffer.isBuffer(body) && !Array.isArray(body) && !Object.keys(body).length)) {
           request.bodyShape = shapeOf(body);
           const always = cap && (cap.body === 'always' || (typeof cap.body === 'object' && cap.body?.always));
           if (always) {
             const max = (typeof cap.body === 'object' && cap.body?.maxBytes) || 4096;
-            const s = typeof body === 'string' ? this.redactor.string(body) : Buffer.isBuffer(body) ? `(${body.length} bytes)` : JSON.stringify(this.redactor.value(body));
+            const s = typeof body === 'string' ? this.trs(body) : Buffer.isBuffer(body) ? `(${body.length} bytes)` : JSON.stringify(this.tr(body));
             request.body = s.length > max ? `${s.slice(0, max)}…` : s;
           }
         }
@@ -580,9 +592,9 @@ export class Agent implements AgentHooks {
       }
       this.emitTrace(trace, {
         request,
-        graphql: gql ? { ...gql, document: gql.document ? this.redactor.string(gql.document) : undefined } : undefined,
+        graphql: gql ? { ...gql, document: gql.document ? this.trs(gql.document) : undefined } : undefined,
         failMessage: gqlFailed ? `${gql!.errors} GraphQL error${gql!.errors === 1 ? '' : 's'} in the response` : null,
-        method, route: route || '(unmatched)', path: this.redactor.string(trace.path), status,
+        method, route: route ? this.trs(route) : '(unmatched)', path: this.trs(trace.path), status,
         userId: userId != null ? String(userId) : null, tenantId: tenantId != null ? String(tenantId) : null, unhandled, capture, errorEvents,
         slow: !!cap && duration >= cap.slowerThanMs,
       });
@@ -592,13 +604,13 @@ export class Agent implements AgentHooks {
   makeErrorEvent(err: unknown, trace: Trace | null, { status, unhandled, route }: { status?: number | null; unhandled: boolean; route?: string | null }): WireError {
     const found = new Set<string>();
     const ev = buildError(err, { cwd: this.cwd, redactor: this.watching(found), sourceOptions: this.options.sourceContext, handled: !unhandled });
-    if (found.size) this.reportSecrets(found, 'error', { logger: null, level: 'error', operation: route || trace?.name || null, traceId: trace ? trace.traceId : null, sample: ev.message });
+    if (found.size) this.reportSecrets(found, 'error', { logger: null, level: 'error', operation: route || trace?.name ? this.trs((route || trace?.name)!) : null, traceId: trace ? trace.traceId : null, sample: ev.message });
     return {
       ...ev,
       handled: !unhandled,
       httpStatus: status ?? null,
       traceId: trace ? trace.traceId : null,
-      operation: route || trace?.name || null,
+      operation: route || trace?.name ? this.trs((route || trace?.name)!) : null,
       kind: trace ? trace.kind : 'process',
       userId: trace?.userId ? String(trace.userId) : null,
       tenantId: trace?.tenantId ? String(trace.tenantId) : null,
@@ -637,7 +649,7 @@ export class Agent implements AgentHooks {
     let out: WireSpan[] = trace.spans.map((s) => ({
       id: s.id, parentId: s.parentId, name: s.name, kind: s.kind,
       start: +(s.start - t0).toFixed(3), duration: +(s.end! - s.start).toFixed(3), self: +selfOf(s).toFixed(3),
-      attrs: Object.keys(s.attrs).length ? this.redactor.value(s.attrs) : undefined, error: s.error ? this.redactor.string(s.error) : undefined,
+      attrs: Object.keys(s.attrs).length ? this.spanAttrs(s.kind, s.attrs) : undefined, error: s.error ? this.trs(s.error) : undefined,
     }));
     const sc = this.options.spanCollapse;
     if (sc) out = collapseSpans(out, sc.threshold, sc.keepSlowest);
@@ -709,7 +721,7 @@ export class Agent implements AgentHooks {
       spanId: trace.root.id,
       parentSpanId: trace.parentSpanId,
       kind: trace.kind,
-      name: trace.name,
+      name: this.trs(trace.name),
       method: f.method || null,
       route: f.route || null,
       path: f.path || null,
@@ -722,7 +734,7 @@ export class Agent implements AgentHooks {
       errorClass: firstErr ? firstErr.class : null,
       fingerprint: firstErr ? firstErr.fingerprint : null,
       errorMessage: firstErr ? firstErr.message.slice(0, 300) : (f.failMessage || null),
-      tags: Object.keys(trace.tags).length ? this.redactor.value(trace.tags) : undefined,
+      tags: Object.keys(trace.tags).length ? this.tr(trace.tags) : undefined,
       capture: f.capture,
       ...(f.request ? { request: f.request } : {}),
       queue: f.queue || null,
@@ -776,7 +788,7 @@ export class Agent implements AgentHooks {
         const cap = this.options.http.capture;
         if (cap && (cap.body === 'always' || (typeof cap.body === 'object' && cap.body?.always))) {
           const max = (typeof cap.body === 'object' && cap.body?.maxBytes) || 4096;
-          const text = JSON.stringify(this.redactor.value(f.request));
+          const text = JSON.stringify(this.tr(f.request));
           request.body = text.length > max ? `${text.slice(0, max)}…` : text;
         }
       }
@@ -839,19 +851,41 @@ export class Agent implements AgentHooks {
     const t = store?.trace;
     if (t) t.logs++;
     const found = new Set<string>();
-    const text = this.redactor.string(String(message), (r) => found.add(r)).slice(0, 8000);
-    const cleanAttrs = attrs ? this.redactor.value(attrs, (r) => found.add(r)) : undefined;
+    const kinds: ScrubFound = {};
+    const text = this.redact.logs.text(String(message), kinds, (r) => found.add(r)).slice(0, 8000);
+    const cleanAttrs = attrs ? this.redact.logs.value(attrs, kinds, (r) => found.add(r)) : undefined;
+    this.redacted.add('logs', kinds);
     this.transport.push('logs', {
       ts: Date.now(), level, message: text, logger: logger || null,
       traceId: t ? t.traceId : null, spanId: store?.span ? store.span.id : null,
       attrs: cleanAttrs,
     });
-    if (found.size) this.reportSecrets(found, 'log', { logger: logger || null, level, operation: t ? t.name : null, traceId: t ? t.traceId : null, sample: text });
+    if (found.size) this.reportSecrets(found, 'log', { logger: logger || null, level, operation: t ? this.trs(t.name) : null, traceId: t ? t.traceId : null, sample: text });
   }
 
   /** The agent's redactor, also collecting which secret rules matched. */
   private watching(found: Set<string>): Redactor {
-    return { string: (x, f) => this.redactor.string(x, (r) => { found.add(r); f?.(r); }), value: (v, f) => this.redactor.value(v, (r) => { found.add(r); f?.(r); }) };
+    // 0.25.4: error messages and stacks get the logs' rules (personal data too: "no account for dana@example.com").
+    const kinds: ScrubFound = {};
+    const done = () => this.redacted.add('logs', kinds);
+    return {
+      string: (x, f) => { const out = this.redact.logs.text(x, kinds, (r) => { found.add(r); f?.(r); }); done(); for (const k in kinds) delete kinds[k]; return out; },
+      value: (v, f) => { const out = this.redact.logs.value(v, kinds, (r) => { found.add(r); f?.(r); }); done(); for (const k in kinds) delete kinds[k]; return out; },
+    };
+  }
+
+  /** Traces' rules over a value or a string, counting what was taken out (0.25.4). */
+  private tr<T>(v: T): T { const k: ScrubFound = {}; const out = this.redact.traces.value(v, k); this.redacted.add('traces', k); return out; }
+  private trs(v: string): string { const k: ScrubFound = {}; const out = this.redact.traces.text(v, k); this.redacted.add('traces', k); return out; }
+  /** A span's attributes: database spans get the SQL rules, LLM spans were scrubbed by the plugin (secrets again
+   *  here), the rest get the traces' rules. */
+  private spanAttrs(kind: string, attrs: Record<string, unknown>): Record<string, unknown> {
+    if (kind === 'llm') return this.redactor.value(attrs);
+    const signal: RedactionSignal = kind === 'db' || kind === 'orm' || kind === 'pool' ? 'sql' : 'traces';
+    const k: ScrubFound = {};
+    const out = this.redact[signal].value(attrs, k);
+    this.redacted.add(signal, k);
+    return out;
   }
 
   private readonly secretSeen = new Map<string, { at: number; pending: number }>();

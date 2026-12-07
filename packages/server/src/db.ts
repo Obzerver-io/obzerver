@@ -20,6 +20,9 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 10000;
 
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
+-- 0.25.4: how many values were taken out before storage, by day, service, signal (logs, traces, sql, llm), kind
+-- (email, secret, a project pattern…) and where (the SDK in the app, or the collector). Never the values.
+CREATE TABLE IF NOT EXISTS redaction_counts (day TEXT NOT NULL, service TEXT NOT NULL, signal TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, service, signal, kind, source));
 
 -- API keys. Only a SHA-256 hash is stored; the key itself is shown once, when it is created.
 -- kind: ingest (apps send telemetry) or read (scripts and CI read the API). environment: an ingest key

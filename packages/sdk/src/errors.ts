@@ -39,7 +39,7 @@ export function parseStack(stack: unknown, cwd: string): StackFrame[] {
   return frames;
 }
 
-function attachSource(frames: StackFrame[], { linesOfContext = 5, maxFrames = 5 }: SourceContextOptions = {}): StackFrame[] {
+function attachSource(frames: StackFrame[], { linesOfContext = 5, maxFrames = 5 }: SourceContextOptions = {}, clean: (s: string) => string = (s) => s): StackFrame[] {
   let n = 0;
   for (const f of frames) {
     if (!f.inApp || n >= maxFrames) continue;
@@ -48,7 +48,8 @@ function attachSource(frames: StackFrame[], { linesOfContext = 5, maxFrames = 5 
     n++;
     const start = Math.max(0, f.line - 1 - linesOfContext);
     const end = Math.min(lines.length, f.line + linesOfContext);
-    f.context = { start: start + 1, lines: lines.slice(start, end).map((l) => l.slice(0, 300)) };
+    // 0.25.4: code can hold a hard-coded address or key too: the lines get the same rules as the message.
+    f.context = { start: start + 1, lines: lines.slice(start, end).map((l) => clean(l.slice(0, 300))) };
   }
   return frames;
 }
@@ -90,7 +91,7 @@ export function buildError(err: unknown, { cwd, redactor, sourceOptions, handled
   const message = redactor.string(isErr ? String(e.message ?? '') : String(err)).slice(0, 2000);
   const stack = isErr && typeof e.stack === 'string' ? redactor.string(e.stack).slice(0, 8000) : '';
   let frames = parseStack(stack, cwd).slice(0, 30);
-  if (sourceOptions !== false) frames = attachSource(frames, sourceOptions);
+  if (sourceOptions !== false) frames = attachSource(frames, sourceOptions, (l) => redactor.string(l));
   const status = statusOf(err);
   return {
     ts: Date.now(),

@@ -298,11 +298,15 @@ test('0.25.1: personal data and secrets are scrubbed out of prompts, tool argume
   const sent = JSON.stringify(traces.filter((t) => t.name === 'pii-agent'));
   for (const v of raw) assert.ok(!sent.includes(v) && !sent.includes(JSON.stringify(v).slice(1, -1)), `${v} never leaves the app`);
   const text = JSON.stringify(s.attrs!.messages);
-  for (const m of ['[EMAIL]', '[PHONE]', '[IBAN]', '[CARD]', '[SSN]', '[IP]', '[REDACTED]']) assert.ok(text.includes(m), `${m} in place of the value`);
-  assert.match(text, /Refund \[EMAIL\], phone \[PHONE\]/, 'the rest of the text is kept');
+  // 0.25.4: emails, phones and IPs are pseudonyms ([EMAIL:7f3a9c21]); the rest plain markers.
+  for (const m of [/\[EMAIL:[0-9a-f]{8}\]/, /\[PHONE:[0-9a-f]{8}\]/, /\[IP:[0-9a-f]{8}\]/, /\[IBAN\]/, /\[CARD\]/, /\[SSN\]/, /\[REDACTED\]/]) assert.match(text, m);
+  assert.match(text, /Refund \[EMAIL:[0-9a-f]{8}\], phone \[PHONE:[0-9a-f]{8}\]/, 'the rest of the text is kept');
   const tool = (s.attrs!.messages as Array<{ role: string; toolCalls?: Array<{ name: string; args: string }> }>).find((m) => m.toolCalls)!.toolCalls![0];
   assert.equal(tool.name, 'lookup_customer');
-  assert.deepEqual(JSON.parse(tool.args), { email: '[EMAIL]', ssn: '[SSN]' }, 'tool arguments too');
+  const args = JSON.parse(tool.args);
+  assert.match(args.email, /^\[EMAIL:[0-9a-f]{8}\]$/);
+  assert.equal(args.ssn, '[SSN]', 'tool arguments too');
+  assert.ok(text.split(args.email).length > 2, 'the same email is the same token in the prompt, the tool call and its result');
   const counts = Object.fromEntries((s.attrs!.scrubbed as Array<{ kind: string; count: number }>).map((x) => [x.kind, x.count]));
   assert.deepEqual(counts, { email: 3, phone: 2, iban: 1, card: 1, ssn: 1, ip: 1, secret: 1 }, 'how many of each kind, never the values');
 });

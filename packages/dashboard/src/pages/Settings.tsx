@@ -11,6 +11,8 @@ import { Link } from 'react-router-dom';
 /** Kept for older imports: connecting an app lives on the Setup page now. */
 export { SetupSnippets } from './Setup';
 
+import { RedactionCard } from '../components/RedactionCard';
+
 export default function SettingsPage() {
   const link = useLinkQS();
   const uses = useWin().meta?.uses;
@@ -36,6 +38,8 @@ export default function SettingsPage() {
         </Card>
       )}
       <IntegrationsSummary />
+      {/* 0.25.4: the project's redaction rules, applied by the collector before storage. */}
+      <RedactionCard />
       {/* LLM settings once the project makes LLM calls (0.23.3). */}
       {/* Features' settings, once the project uses them (0.24.0). */}
       {FEATURES.filter((f) => usedBy(uses, f.id)).flatMap((f) => f.settingsCards ?? []).map((C, i) => <C key={i} />)}

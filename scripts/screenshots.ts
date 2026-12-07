@@ -232,6 +232,15 @@ async function main() {
     await page.locator('#llm-prices').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await wait(400);
   });
+  // 0.25.4: Settings → Redaction (the project's rules and what was taken out), and Logs searched by a customer's real
+  // email, finding the pseudonyms the app logged instead of it.
+  await shot('settings-redaction', '/settings?mode=advanced#redaction', async () => {
+    await page.locator('#redaction').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+    await wait(300);
+  });
+  const withUser = await (await fetch(`${BASE}/api/traces?from=${Date.now() - 86400e3}&to=${Date.now()}&q=POST%20%2Fcheckout&limit=50`)).json() as Array<{ user_id: string | null }>;
+  const email = withUser.map((t) => t.user_id).find((u) => u && u.includes('@') && !u.startsWith('bot-'));
+  if (email) await shot('logs-pseudonym-search', `/logs?range=24h&mode=advanced&q=${encodeURIComponent(email[0].toUpperCase() + email.slice(1))}`);
   await shot('releases', '/releases?range=24h&service=shop-api&version=1.5.0');
   await shot('profiler', '/profiler?range=24h', async () => { await page.locator('h2', { hasText: 'Memory' }).first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' })); await wait(300); });
   await shot('secrets', `/secrets?range=24h${secret ? `&fp=${secret.fingerprint}` : ''}`);

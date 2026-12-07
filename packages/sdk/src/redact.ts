@@ -6,6 +6,23 @@ export interface RedactionOptions {
   keys?: string[];
   patterns?: RegExp[];
   replacement?: string;
+  /**
+   * 0.25.4: personal data (emails, phone numbers, cards, IBANs, SSNs, IP addresses) taken out of every signal before
+   * it is sent, each replaced by its kind ([EMAIL]…). Default true; false or a list of kinds. OBZERVER_REDACT_PII=off.
+   */
+  pii?: boolean | import('./scrub').PiiKind[];
+  /**
+   * 0.25.4: kinds kept as a stable token instead of a bare marker, `[EMAIL:7f3a9c21]`, so a customer can still be
+   * followed and searched for (type the email into search) without the value being stored. Default email, phone and
+   * IP; cards, IBANs and SSNs are always plain markers. `false`: plain markers for all.
+   */
+  pseudonymize?: boolean | import('./scrub').PiiKind[];
+  /** 0.25.4: rules for one signal, on top of these: log messages and attributes, request captures and span
+   *  attributes, database statements, and LLM conversations. */
+  logs?: import('./redaction').SignalRedaction;
+  traces?: import('./redaction').SignalRedaction;
+  sql?: import('./redaction').SignalRedaction;
+  llm?: import('./redaction').SignalRedaction;
 }
 
 export interface Redactor {

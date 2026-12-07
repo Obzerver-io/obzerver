@@ -130,7 +130,12 @@ export function apiFor(agent: AgentHooks & { log(...a: unknown[]): void; transpo
     },
     send(kind, item) { try { agent.transport?.push(kind, item); } catch (e) { agent.debug(`plugin ${plugin}: send failed`, e); } },
     redactor: agent.redactor,
-    scrubber: agent.scrubber,
+    // LLM conversations: the app's llm rules, counted for the Usage page (0.25.4).
+    scrubber: {
+      get pii() { return agent.scrubber?.pii ?? false; },
+      text: (s, found, onRule) => { const k: Record<string, number> = {}; const out = agent.scrubber.text(s, k, onRule); agent.redacted.add('llm', k); if (found) for (const [x, n] of Object.entries(k)) found[x] = (found[x] ?? 0) + n; return out; },
+      value: (v, found, onRule) => { const k: Record<string, number> = {}; const out = agent.scrubber.value(v, k, onRule); agent.redacted.add('llm', k); if (found) for (const [x, n] of Object.entries(k)) found[x] = (found[x] ?? 0) + n; return out; },
+    },
     reportSecrets: (...a) => agent.reportSecrets(...a),
     currentSpan() {
       const s = als.getStore()?.span;

@@ -38,8 +38,9 @@ export interface OperationRow extends Stats {
 }
 
 export interface OperationQuery { kind?: string; name: string; service?: string; sort?: string; filter?: string; limit?: number | string; offset?: number | string }
-export interface TracesQuery { q?: string; failed?: string | boolean; minDuration?: string | number; kind?: string; limit?: number | string }
-export interface LogsQuery { level?: string; q?: string; traceId?: string; before?: string | number; limit?: number | string }
+/** `tokens` (0.25.4): an email, phone or IP typed into search, as the pseudonyms it is stored as; searched instead of q. */
+export interface TracesQuery { q?: string; tokens?: string[] | null; failed?: string | boolean; minDuration?: string | number; kind?: string; limit?: number | string }
+export interface LogsQuery { level?: string; q?: string; tokens?: string[] | null; traceId?: string; before?: string | number; limit?: number | string }
 
 export interface ExecSpan {
   id: string; parentId: string | null; name: string; kind: string; start: number; duration: number; self: number; count?: number;
@@ -856,14 +857,17 @@ export function traceById(db: Db, traceId: string) {
   return r ? execution(db, r.id) : null;
 }
 
-export function traces(db: Db, w: Window, { q, failed, minDuration, kind, limit = 100 }: TracesQuery = {}): Row[] {
+export function traces(db: Db, w: Window, { q, tokens, failed, minDuration, kind, limit = 100 }: TracesQuery = {}): Row[] {
   const s = scope(w, 't');
   let where = s.sql;
   const args: Array<string | number> = [...s.args];
   if (kind) { where += ' AND t.kind = ?'; args.push(kind); }
   if (failed === '1' || failed === true) where += ' AND t.failed = 1';
   if (minDuration) { where += ' AND t.duration >= ?'; args.push(Number(minDuration)); }
-  if (q) {
+  if (tokens?.length) {
+    where += ` AND (${tokens.map(() => '(t.name LIKE ? OR t.path LIKE ? OR t.error_message LIKE ?)').join(' OR ')})`;
+    for (const tk of tokens) args.push(`%${tk}%`, `%${tk}%`, `%${tk}%`);
+  } else if (q) {
     const term = String(q).trim();
     if (/^[0-9a-f]{32}$/i.test(term)) { where += ' AND t.trace_id = ?'; args.push(term.toLowerCase()); } else {
       where += ' AND (t.name LIKE ? OR t.path LIKE ? OR t.user_id = ? OR t.error_message LIKE ?)';
@@ -1040,7 +1044,7 @@ function logRow(l: Row): LogEntry {
 
 type LevelBucket = { t: number; debug: number; info: number; warn: number; error: number };
 
-export function logs(db: Db, w: Window, { level, q, traceId, before, limit = 200 }: LogsQuery = {}) {
+export function logs(db: Db, w: Window, { level, q, tokens, traceId, before, limit = 200 }: LogsQuery = {}) {
   const s = scope(w, '', 'logs');
   let where = s.sql;
   const args: Array<string | number> = [...s.args];
@@ -1049,7 +1053,8 @@ export function logs(db: Db, w: Window, { level, q, traceId, before, limit = 200
     where += ` AND level IN (${levels.map(() => '?').join(',')})`;
     args.push(...levels);
   }
-  if (q) { where += ' AND message LIKE ?'; args.push(`%${q}%`); }
+  if (tokens?.length) { where += ` AND (${tokens.map(() => 'message LIKE ?').join(' OR ')})`; for (const tk of tokens) args.push(`%${tk}%`); }
+  else if (q) { where += ' AND message LIKE ?'; args.push(`%${q}%`); }
   if (traceId) { where += ' AND trace_id = ?'; args.push(traceId); }
   if (before) { where += ' AND id < ?'; args.push(Number(before)); }
   const rows = db.all(`SELECT * FROM logs WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`, ...args, Math.min(1000, Number(limit)));

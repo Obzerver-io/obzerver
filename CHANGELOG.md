@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.25.4
+
+Redaction before storage: on by default, per signal, and with no debugging cost.
+
+### Added
+- **Personal data is taken out before storage**, in the app and at the collector, never just hidden in the dashboard: what isn't stored can't come back out through the API, MCP or an export. Logs, traces, database statements and LLM conversations each have their own rules (`redaction.logs`, `.traces`, `.sql`, `.llm`).
+- **Pseudonyms instead of blanks**: emails, phone numbers and IPs become a stable token (`[EMAIL:7f3a9c21]`, an HMAC keyed by a secret derived from the ingest key). The same customer has the same token in every log, request and error, and **searching Requests or Logs by the real value finds them** (letter case, and spaces or dashes in phone numbers, don't matter). Cards, IBANs and SSNs become `[CARD]`, `[IBAN]`, `[SSN]`; secrets stay `[REDACTED]`. `redaction.pseudonymize: false` gives plain markers.
+- **Settings → Redaction**, one tab per area (logs, traces, database, LLM): the project's rules, applied by the collector to every app (OpenTelemetry ones included) from the moment they're saved: personal data on or off per signal, more field names, named patterns (`[ORDER]`). Invalid patterns are refused. Also `GET`/`PUT /api/redaction`.
+- **What was taken out**, last 30 days, per kind and signal, in the apps and at the collector (counts only).
+- Error source-context lines and error operations are redacted too.
+- `docs/redaction.md`.
+
+### Changed
+- **Personal data is now redacted by default in logs and traces**, not only in LLM content. Apps on `^0.25` get it with the next install; `OBZERVER_REDACT_PII=off` (or `redaction.pii: false`) keeps 0.25.3's behaviour.
+- The collector redacts personal data in data from OpenTelemetry apps before storing it.
+- LLM content uses pseudonyms too (`[EMAIL:…]` instead of `[EMAIL]`).
+- The demo's apps log pseudonyms, and searching the demo by a customer's email finds them.
+
 ## v0.25.3
 
 Caches on the Queries page.
