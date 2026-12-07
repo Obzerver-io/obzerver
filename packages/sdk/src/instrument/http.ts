@@ -5,7 +5,7 @@ import { als, runSpan, startSpan, traceparentFor } from '../context';
 import { kTrace, type AgentHooks, type TracedRequest } from '../agent-types';
 import { normalizeSql, summarizeSql, insideDbSpan } from './db';
 import { neonQueryOf } from './drivers';
-import { llmTargetOf, recordOf, applyResponse, StreamReader, errorOf, contentFor, type LlmTarget, type LlmRecord } from './llm';
+import { llmTargetOf, recordOf, applyResponse, StreamReader, errorOf, contentFor, secretsIn, type LlmTarget, type LlmRecord } from './llm';
 
 const kPatched = Symbol.for('obzerver.patched');
 type Patchable = Function & { [kPatched]?: boolean };
@@ -175,12 +175,22 @@ function llmFetch(agent: AgentHooks, orig: typeof fetch, self: unknown, input: s
       if (r.error) span.fail(r.error);
       span.finish();
     }
+    // 0.23.2: a secret sent to the provider (or coming back from it) is a leak, reported to Secrets.
+    if (agent.options.llm.detectSecrets) {
+      try {
+        const found = secretsIn(r, agent.redactor, agent.options.llm.captureContent);
+        const where = (sample: string) => ({ logger: r.model ?? r.responseModel ?? r.provider, level: null, operation: inTrace ? store!.trace.name : null, traceId: inTrace ? store!.trace.traceId : null, sample });
+        if (found.prompt) agent.reportSecrets(found.prompt.rules, 'llm-prompt', where(found.prompt.sample));
+        if (found.response) agent.reportSecrets(found.response.rules, 'llm-response', where(found.response.sample));
+      } catch (e) { agent.debug('llm secret scan failed', e); }
+    }
     try {
       agent.transport?.push('llm', {
         ts: started, durationMs, traceId: inTrace ? store!.trace.traceId : null, spanId: span?.id ?? null, operation: inTrace ? store!.trace.name : null,
         provider: r.provider, api: r.api, model: r.model, responseModel: r.responseModel, stream: r.stream,
         inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens, reasoningTokens: r.reasoningTokens,
         estimated: r.estimated, finishReason: r.finishReason, toolCalls: r.toolCalls, ttftMs: r.ttftMs, status: r.status, error: r.error,
+        userId: inTrace ? store!.trace.userId : null, tenantId: inTrace ? store!.trace.tenantId : null,
       });
     } catch (e) { agent.debug('llm record failed', e); }
   };

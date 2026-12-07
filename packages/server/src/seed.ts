@@ -223,6 +223,37 @@ export interface GenerateOptions {
   late?: boolean;
 }
 
+/** 30 days of the demo assistant's LLM usage before the seeded day, as usage records. Its own random sequence. */
+function llmHistory(ingest: Ingest, before: number): void {
+  let sd = 2302;
+  const r = (): number => { sd = (sd * 1664525 + 1013904223) % 4294967296; return sd / 4294967296; };
+  const MODELS: Array<[string, string, number, number, number]> = [
+    // model, provider, share, input tokens (median), output tokens (median)
+    ['claude-sonnet-5-5', 'anthropic', 0.52, 2000, 110], ['gpt-5.4-mini', 'openai', 0.21, 210, 4], ['text-embedding-3-small', 'openai', 0.21, 14, 0], ['gemini-2.5-flash', 'google', 0.06, 900, 70],
+  ];
+  const heavy = [USERS[0], USERS[DOMAINS.length], USERS[2 * DOMAINS.length]];
+  for (let d = 30; d >= 1; d--) {
+    const day = before - d * 86400e3;
+    const weekday = new Date(day).getUTCDay();
+    const n = Math.round((weekday === 0 || weekday === 6 ? 700 : 1500) * (1 - d / 90) * (0.85 + r() * 0.3));
+    const llm: unknown[] = [];
+    for (let i = 0; i < n; i++) {
+      let x = r(), k = 0;
+      while (k < MODELS.length - 1 && x > MODELS[k][2]) { x -= MODELS[k][2]; k++; }
+      const [model, provider, , inTok, outTok] = MODELS[k];
+      const user = r() < 0.08 ? null : r() < 0.35 ? heavy[Math.floor(r() * 3)] : USERS[Math.floor(r() * USERS.length)];
+      const hourShape = 0.35 + Math.sin(Math.PI * Math.min(1, Math.max(0, (r() * 24 - 6) / 14)));
+      const ts = Math.round(day + Math.min(86399e3, (6 + r() * 14) * 3600e3 * hourShape / 1.35));
+      const fail = r() < 0.004;
+      llm.push({ ts, durationMs: Math.round(inTok * (0.3 + r())), traceId: null, spanId: null, operation: 'POST /assistant/chat', provider, api: model.startsWith('text-embedding') ? 'embeddings' : 'chat', model,
+        responseModel: null, stream: provider === 'anthropic', inputTokens: Math.round(inTok * (0.8 + r() * 0.4)), outputTokens: Math.round(outTok * (0.7 + r() * 0.6)),
+        cacheReadTokens: provider === 'anthropic' && r() < 0.7 ? 1536 : null, cacheWriteTokens: null, reasoningTokens: null, estimated: false, finishReason: null, toolCalls: 0,
+        ttftMs: provider === 'anthropic' ? Math.round(300 + r() * 300) : null, status: fail ? 429 : 200, error: fail ? '429 rate_limit_error' : null, userId: user, tenantId: tenantOf(user) });
+    }
+    ingest({ sdk: { name: '@obzerver/node', version: '0.23.2' }, service: { id: 'assistant-api', version: '0.9.0', instance: 'assistant-api-1:1' }, traces: [], errors: [], logs: [], runtime: [], metrics: [], llm } as never);
+  }
+}
+
 export async function generate(ingest: Ingest, opts: GenerateOptions = {}): Promise<{ requests: number; release: number }> {
   flat = !!opts.flat;
   try { return await generateAll(ingest, opts); } finally { flat = false; }
@@ -478,6 +509,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
   /** 0.23.0. The support assistant: an agent on Claude (a tool call, then the answer, streamed) with an OpenAI embedding
    *  for search. Every LLM call is an llm span, and a usage record (priced by the server). */
   const QUESTIONS = ['Where is my order #A-1042? It was due Monday.', 'Can I change the delivery address on order #A-2210?', 'Why was I charged twice for order #A-3307?', 'Do you ship to Norway?'];
+  let assistantN = 0;
   function assistantCall(ts: number, userId: string | null): void {
     const traceId = hex(16);
     const route = 'POST /assistant/chat';
@@ -486,7 +518,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     t.cursor = h.start + 0.3;
     const b = batchFor('assistant-api', '0.9.0', 'assistant-api-1:1');
     const llm = (b.llm ??= []);
-    const q = pick(QUESTIONS);
+    // Now and then a customer pastes their password into the chat: masked, and reported as a leak to the LLM.
+    const q = ++assistantN % 250 === 137 ? 'I cannot log in. My email is in my profile and my password: Winter2026!Acme' : pick(QUESTIONS);
     const sys = 'You are the support assistant for Acme Shop. Answer briefly. Use lookupOrder for anything about an order. Never promise refunds.';
     const call = (name: string, attrs: Record<string, unknown>, dur: number, error?: string) => {
       const sp = t.add(h, name, 'llm', dur, attrs, { error });
@@ -893,7 +926,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     if (Math.floor(m / 60000) % 107 === 0 && m < now - 15 * 60000) reportsBlocking(m + rnd2() * 30000, Math.min(95000, Math.max(4000, logn2(16000, 0.7))), 1 + Math.floor(rnd2() * 4));
     for (let i = 0; i < Math.round(n * 0.07); i++) accountsCall(m + rnd() * 60000, chance(0.8) ? pick(USERS) : null);
     for (let i = 0; i < Math.round(n * 0.05); i++) blogCall(m + rnd() * 60000, chance(0.3) ? pick(USERS) : null);
-    for (let i = 0; i < Math.round(n * 0.03); i++) assistantCall(m + rnd() * 60000, chance(0.6) ? pick(USERS) : null);
+    // A few heavy users (one tenant above all) make the Spend tab worth reading.
+    for (let i = 0; i < Math.round(n * 0.03); i++) assistantCall(m + rnd() * 60000, chance(0.08) ? null : chance(0.35) ? USERS[Math.floor(rnd() * 3) * DOMAINS.length] : pick(USERS));
     for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');
     for (let i = 0; i < Math.round(n * 0.05); i++) job(m + rnd() * 60000, 'generate-invoice', 'invoices');
     const minute = new Date(m).getUTCMinutes();
@@ -962,6 +996,9 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
   // Now: an export that failed left its transaction open 2.5 minutes ago, and three sales reports wait on it.
   reportsBlocking(now - 150000, 0, 3, true);
   flush();
+  // 0.23.2: the assistant's LLM usage over the 30 days before (usage records only, no traces), growing a little each
+  // week, so the month's spend, the forecast and "vs before" have something to go on.
+  llmHistory(ingest, start);
   if (!withStaging) return { requests: count, release };
 
   // A small staging copy of shop-api, so the demo has a second environment to switch to.

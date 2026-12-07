@@ -106,6 +106,8 @@ export interface ServerConfig {
   publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; anomalyIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
   dashboardMode: 'simple' | 'advanced';
   ingestRate: number; ingestQueue: number; shedLagMs: number; readThreads: number; trustProxy: boolean | string;
+  /** How often LLM budgets are checked per project after LLM calls arrive (default 30 s; tests use 0). */
+  llmBudgetCheckMs?: number;
 }
 
 export interface ObzerverServer {
@@ -241,12 +243,30 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (!i) { i = createIngest(projects.db(slug), { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); }, onSecret: (e) => { void alerts.onSecretLeak(e); } }); ingests.set(slug, i); }
     return i;
   };
+  /** 0.23.2: LLM budgets, checked after LLM calls arrive (at most every 30 seconds per project); crossings are emailed. */
+  const budgetChecked = new Map<string, number>();
+  const checkLlmBudget = (slug: string) => {
+    const now = Date.now();
+    if (now - (budgetChecked.get(slug) ?? 0) < (config.llmBudgetCheckMs ?? 30_000)) return;
+    budgetChecked.set(slug, now);
+    try {
+      const db = projects.db(slug);
+      const notices = LLM.checkBudget(db, slug, now);
+      const to = LLM.budgetOf(db).notify.trim();
+      for (const n of notices) {
+        app.log.info(n.subject);
+        if (to) void sendMail(root, { to: parseRecipients(to), subject: n.subject, text: n.text,
+          html: `<p>${n.text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>${config.publicUrl ? `<p><a href="${config.publicUrl}/usage">Open Usage in Obzerver</a></p>` : ''}` }).catch((e: Error) => app.log.warn(`llm budget email: ${e.message}`));
+      }
+    } catch (e) { app.log.warn(`llm budget: ${(e as Error).message}`); }
+  };
   /** Meter a batch, store what the plan keeps, and count it. */
   const meteredIngest = (slug: string, payload: IngestPayload) => {
     const a = usage.admit(payload);
     if (a.refuse) return a;
     const svc = payload.service || ({} as IngestPayload['service']);
     const accepted = projects.run(slug, () => ingestFor(slug)(a.payload));
+    if (accepted.llm) checkLlmBudget(slug);
     usage.record(projects.db(slug), String(svc?.id || 'unknown').slice(0, 200), svc?.environment ? String(svc.environment).slice(0, 40) : null, a);
     return { ...a, accepted };
   };
@@ -736,11 +756,24 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return reply.header('content-type', 'application/xml').header('content-disposition', `attachment; filename="deadlock-${req.params.id}.xdl"`).send(xml);
   });
   app.get<IdParam>('/api/executions/:id/llm', async (req) => await read('llm', 'forExecution', Number(req.params.id)));
-  const llmWin = (q: Q.WindowQuery) => { const x = w(q); return { from: x.from, to: x.to, service: x.service, env: x.env }; };
-  app.get<WQ & { Querystring: { by?: 'model' | 'operation' } }>('/api/llm/usage', async (req) => await read('llm', 'usage', { ...llmWin(req.query), by: req.query.by }));
+  const llmWin = (q: Q.WindowQuery) => { const x = w(q); return { from: x.from, to: x.to, service: x.service, env: x.env, tenant: x.tenant, tenantGuessed: x.tenantGuessed, user: x.user }; };
+  app.get<WQ & { Querystring: { by?: LLM.UsageBy } }>('/api/llm/usage', async (req) => await read('llm', 'usage', { ...llmWin(req.query), by: req.query.by }));
+  // 0.23.2: who spends (tenants, users, routes and jobs), the budgets, and what is kept of conversations.
+  app.get<WQ & { Querystring: { by?: 'tenant' | 'user' | 'operation' } }>('/api/llm/spend', async (req) =>
+    await read('llm', 'spend', { ...llmWin(req.query), by: req.query.by === 'user' || req.query.by === 'operation' ? req.query.by : 'tenant' }));
+  app.get('/api/llm/budget', async () => await read('llm', 'budgetReport'));
+  app.put<{ Body: Partial<LLM.LlmBudget> }>('/api/llm/budget', async (req, reply) => {
+    try { LLM.saveBudget(db, req.body ?? {}); } catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
+    budgetChecked.delete(currentProjectSlug());
+    return LLM.budgetReport(db);
+  });
+  app.get('/api/llm/content', async () => LLM.contentSetting(db));
+  app.put<{ Body: Partial<LLM.ContentSetting> }>('/api/llm/content', async (req, reply) => {
+    try { return LLM.saveContentSetting(db, req.body ?? {}); } catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
+  });
   app.get<WQ>('/api/llm/overview', async (req) => await read('llm', 'overview', llmWin(req.query)));
-  app.get<WQ & { Querystring: { sort?: 'recent' | 'slow' | 'cost' | 'failed'; model?: string; operation?: string } }>('/api/llm/calls', async (req) =>
-    await read('llm', 'recentCalls', { ...llmWin(req.query), sort: req.query.sort, model: req.query.model || null, operation: req.query.operation || null, limit: 200 }));
+  app.get<WQ & { Querystring: { sort?: 'recent' | 'slow' | 'cost' | 'failed'; model?: string; operation?: string; tenant?: string; user?: string } }>('/api/llm/calls', async (req) =>
+    await read('llm', 'recentCalls', { ...llmWin(req.query), sort: req.query.sort, model: req.query.model || null, operation: req.query.operation || null, tenant: req.query.tenant || null, user: req.query.user || null, limit: 200 }));
   // Prices: the built-in table and this project's overrides (USD per million tokens). Already-stored calls keep their cost.
   app.get('/api/llm/prices', async () => ({ asOf: PRICES_AS_OF, builtIn: BUILT_IN_PRICES, overrides: overridesOf(db),
     // Models called in the last 30 days with no price: what to add.

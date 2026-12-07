@@ -7,6 +7,7 @@ import { Card, PageHeader, Spinner, ErrorBox, StateTag, DataTable, ShareBar, Fie
 import { SERIES } from '../components/charts';
 import { UsageBar, STATE_TEXT, events, pctText } from '../components/Plan';
 import { Input, Select } from '../components/form';
+import { LlmBudgetCard } from '../components/LlmBudget';
 
 type PlanId = 'self-hosted' | 'free' | 'pro' | 'scale' | 'enterprise';
 interface Plan { id: PlanId; name: string; included: number | null; retentionDays: number | null; features: { logs: boolean; alerts: boolean; slos: boolean }; overage: 'none' | 'reduce' | 'billed' }
@@ -120,6 +121,7 @@ export default function UsagePage() {
 
       <ByProject report={u} />
 
+      <LlmBudgetCard />
       <AskObzeriUsage />
 
       <Card title="What counts" right={<Info size={14} className="text-mute" />}>

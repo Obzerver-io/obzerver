@@ -1512,7 +1512,7 @@ function whoCalled(rows: Array<{ tenant_id: string | null; user_id: string | nul
 }
 
 /** Which requests are a tenant's: the ones the app tagged with it, or (`guessed`) untagged ones whose user has that email domain. */
-function tenantWhere(id: string, guessed: boolean): { sql: string; args: string[] } {
+export function tenantWhere(id: string, guessed: boolean): { sql: string; args: string[] } {
   return guessed
     ? { sql: "tenant_id IS NULL AND user_id LIKE ? ESCAPE '\\'", args: [`%@${id.replace(/[\\%_]/g, (c) => `\\${c}`)}`] }
     : { sql: 'tenant_id = ?', args: [id] };

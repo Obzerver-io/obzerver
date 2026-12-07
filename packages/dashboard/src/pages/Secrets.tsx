@@ -26,27 +26,27 @@ export default function Secrets() {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader icon={<ShieldAlert size={18} style={{ color: '#ff6b6b' }} />} title="Secrets in logs"
-        sub="Passwords, tokens, API keys, private keys and card numbers that reached a log line or an error message. They are redacted before storage (the value is never kept); each row is a place in your code that logs one." />
+      <PageHeader icon={<ShieldAlert size={18} style={{ color: '#ff6b6b' }} />} title="Secret leaks"
+        sub="Passwords, tokens, API keys, private keys and card numbers that reached a log line or an error message, or were sent to an LLM in a prompt (or came back in its response). They are redacted before storage (the value is never kept); each row is a place in your code." />
 
       {data && data.open > 0 && (
         <div className="rounded-xl border px-4 py-3 flex items-start gap-3" style={{ borderColor: '#6b2330', background: 'rgba(208,59,59,.10)' }}>
           <ShieldAlert size={18} className="shrink-0 mt-0.5" style={{ color: '#ff6b6b' }} />
           <div className="text-[13px] leading-relaxed">
-            <b style={{ color: '#ffb0b0' }}>{data.open} place{data.open === 1 ? '' : 's'} in your code log{data.open === 1 ? 's' : ''} secrets.</b>{' '}
-            <span className="text-ink2">Fix the log line, then mark it resolved. If a secret may have been exposed before it was redacted (other log sinks, stdout, a log shipper), rotate it.</span>
+            <b style={{ color: '#ffb0b0' }}>{data.open} place{data.open === 1 ? '' : 's'} in your code leak{data.open === 1 ? 's' : ''} secrets.</b>{' '}
+            <span className="text-ink2">Fix the code, then mark it resolved. If a secret may have been exposed before it was redacted (other log sinks, stdout, a log shipper), rotate it. A secret sent to an LLM provider reached that provider: rotate it.</span>
           </div>
         </div>
       )}
 
       {selected && (
-        <Card title={detail.data ? <span className="inline-flex items-center gap-2"><span style={{ color: '#ff9b9b' }}>{detail.data.label}</span><span className="text-mute font-normal">in {detail.data.source === 'error' ? 'an error message' : 'logs'}</span></span> : 'Leak'}
+        <Card title={detail.data ? <span className="inline-flex items-center gap-2"><span style={{ color: '#ff9b9b' }}>{detail.data.label}</span><span className="text-mute font-normal">{SOURCE_LONG[detail.data.source] ?? 'in logs'}</span></span> : 'Leak'}
           right={<button className="btn btn-ghost h-6" onClick={() => select(null)}>Close</button>}>
           {detail.error ? <ErrorBox error={detail.error} /> : !detail.data ? <Spinner /> : (
             <div className="flex flex-col gap-4 text-[12.5px]">
               <div className="grid grid-cols-2 @lg:grid-cols-4 gap-4">
                 <div><div className="text-mute">Where</div><div className="font-medium">{detail.data.service}</div><div className="text-ink2">{detail.data.operation ? <OpName name={detail.data.operation} /> : 'outside a request or job'}</div></div>
-                <div><div className="text-mute">Logger</div><div className="font-medium mono">{detail.data.logger || '—'}</div><div className="text-mute">{detail.data.detectedBy === 'sdk' ? 'Redacted by the SDK, in the process' : 'Redacted by the server, before storage'}</div></div>
+                <div><div className="text-mute">{isLlm(detail.data.source) ? 'Model' : 'Logger'}</div><div className="font-medium mono">{detail.data.logger || '—'}</div><div className="text-mute">{detail.data.detectedBy === 'sdk' ? 'Redacted by the SDK, in the process' : 'Redacted by the server, before storage'}</div></div>
                 <div><div className="text-mute">Seen</div><div className="font-medium">{num(detail.data.count)} times</div><div className="text-ink2">first <Ago ts={detail.data.firstSeen} />{detail.data.firstVersion ? ` in ${detail.data.firstVersion}` : ''} · last <Ago ts={detail.data.lastSeen} /></div></div>
                 <div className="flex flex-col items-start gap-1.5">
                   <div className="text-mute">Status</div>
@@ -82,8 +82,8 @@ export default function Secrets() {
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
             <DataTable rows={data.groups} initialSort="last" rowKey={(g: any) => g.fingerprint} onRow={(g: any) => select(g.fingerprint)}
-              empty={<Empty title={status === 'open' ? 'No secrets in your logs' : 'Nothing here'} icon={<ShieldCheck size={20} className="text-[#3fb68b]" />}>
-                The SDK redacts passwords, tokens, keys and card numbers before logs leave your process, and the server checks again on arrival. Anything that gets through shows up here with a critical alert.
+              empty={<Empty title={status === 'open' ? 'No secret leaks' : 'Nothing here'} icon={<ShieldCheck size={20} className="text-[#3fb68b]" />}>
+                The SDK redacts passwords, tokens, keys and card numbers before logs, errors and LLM conversations leave your process, and the server checks again on arrival. Anything that gets through shows up here with a critical alert.
               </Empty>}
               cols={[
                 { key: 'r', label: 'What leaked', sort: (g: any) => g.label, render: (g: any) => (
@@ -92,7 +92,7 @@ export default function Secrets() {
                     {g.status !== 'open' && <StateTag kind={g.status === 'resolved' ? 'good' : 'neutral'}>{g.status === 'resolved' ? 'fixed' : g.status}</StateTag>}
                   </div>
                 ) },
-                { key: 's', label: 'In', render: (g: any) => <span className="text-ink2">{g.source === 'error' ? 'error message' : 'log line'}</span> },
+                { key: 's', label: 'In', render: (g: any) => <span className="text-ink2">{SOURCE[g.source] ?? 'log line'}</span> },
                 { key: 'w', label: 'Where', sort: (g: any) => `${g.service} ${g.operation}`, render: (g: any) => <div className="min-w-0"><div>{g.service}</div><div className="text-mute text-[11.5px]">{g.operation ? <OpName name={g.operation} /> : 'outside a request or job'}{g.logger ? ` · ${g.logger}` : ''}</div></div> },
                 { key: 'ex', label: 'Example (redacted)', render: (g: any) => <span className="mono text-[11.5px] text-ink2 truncate inline-block max-w-[380px] align-bottom">{highlight(g.sample || '')}</span> },
                 { key: 'win', label: 'In window', num: true, sort: (g: any) => g.inWindow, render: (g: any) => num(g.inWindow) },
@@ -106,6 +106,10 @@ export default function Secrets() {
     </div>
   );
 }
+
+const SOURCE: Record<string, string> = { log: 'log line', error: 'error message', 'llm-prompt': 'LLM prompt', 'llm-response': 'LLM response' };
+const SOURCE_LONG: Record<string, string> = { log: 'in logs', error: 'in an error message', 'llm-prompt': 'sent to an LLM in a prompt', 'llm-response': 'in an LLM response' };
+const isLlm = (s: string) => s === 'llm-prompt' || s === 'llm-response';
 
 /** Shows [REDACTED] as a red tag inside the stored text. */
 function highlight(text: string) {

@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   ts INTEGER NOT NULL, service TEXT NOT NULL, env TEXT, version TEXT, trace_id TEXT, span_id TEXT, operation TEXT,
   provider TEXT, api TEXT, model TEXT, response_model TEXT, stream INTEGER, input_tokens INTEGER, output_tokens INTEGER,
   cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, estimated INTEGER, finish_reason TEXT, tool_calls INTEGER,
-  ttft_ms REAL, duration REAL, status INTEGER, error TEXT, cost REAL, priced_as TEXT
+  ttft_ms REAL, duration REAL, status INTEGER, error TEXT, cost REAL, priced_as TEXT, user_id TEXT, tenant_id TEXT
 );
 CREATE INDEX IF NOT EXISTS llm_calls_ts ON llm_calls(ts);
 CREATE INDEX IF NOT EXISTS llm_calls_trace ON llm_calls(trace_id);
@@ -338,6 +338,8 @@ export class Db {
       // 0.21.1: anomalies that happened together share a group; links say why.
       // 0.22.2: where reading SQL Server's deadlock reports got to.
       mssql_servers: [['dl_file', 'TEXT'], ['dl_offset', 'INTEGER']],
+      // 0.23.2: whose LLM call it was.
+      llm_calls: [['user_id', 'TEXT'], ['tenant_id', 'TEXT']],
       anomalies: [['group_id', 'INTEGER'], ['links', 'TEXT']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'], ['tp_queue', 'REAL'], ['tp_threads', 'REAL'], ['platform', 'TEXT'],
@@ -355,6 +357,9 @@ export class Db {
     // 0.22.0: the SQL Server session (SPID) a statement ran on, so the collector's sessions lead to their requests.
     this.raw.exec('CREATE INDEX IF NOT EXISTS spans_session ON spans(session_id, ts) WHERE session_id IS NOT NULL');
     this.raw.exec('CREATE INDEX IF NOT EXISTS traces_env_ts ON traces(env, ts)');
+    // 0.23.2: LLM spend by tenant and by user.
+    this.raw.exec('CREATE INDEX IF NOT EXISTS llm_calls_tenant ON llm_calls(tenant_id, ts) WHERE tenant_id IS NOT NULL');
+    this.raw.exec('CREATE INDEX IF NOT EXISTS llm_calls_user ON llm_calls(user_id, ts) WHERE user_id IS NOT NULL');
     // 0.18: tenants set by the app (getTenantId, setTenant, the OTLP tenant.id attribute).
     this.raw.exec('CREATE INDEX IF NOT EXISTS traces_tenant ON traces(tenant_id, ts) WHERE tenant_id IS NOT NULL');
     // 0.16: every column the dashboard's numbers need, so a window is read from this index alone (no table

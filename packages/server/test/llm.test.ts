@@ -138,3 +138,69 @@ test('the LLM calls page: overview with the window before, calls filtered and so
   assert.deepEqual((await srv.app.inject({ url: '/api/llm/prices' })).json().unpriced, [{ model: 'home-llama', calls: 1 }]);
   await srv.app.close();
 });
+
+test('0.23.2: who spends (tenant, user, route), the tenant picker, budgets and their emails, conversations kept or not, leaks to LLMs', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0, llmBudgetCheckMs: 0 } as never);
+  const now = Date.now();
+  const send = (payload: Json) => srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
+    sdk: { name: '@obzerver/node', version: '0.23.2' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1' }, traces: [], errors: [], logs: [], runtime: [], metrics: [], ...payload } });
+  const rec = (ago: number, model: string, i: number, extra: Json = {}) => ({ ts: now - ago, durationMs: 800, traceId: null, spanId: null, operation: 'POST /chat', provider: 'openai', api: 'chat',
+    model, stream: false, inputTokens: i, outputTokens: 0, toolCalls: 0, ...extra });
+  // The user and tenant come with the record, or from the request it ran in (set after the call).
+  const tid = 'a1'.repeat(16);
+  const span = (id: string, error?: string) => ({ id, parentId: 'r'.repeat(16), name: 'chat gpt-5.5', kind: 'llm', start: 1, duration: 800, self: 800, ...(error ? { error } : {}),
+    attrs: { provider: 'openai', model: 'gpt-5.5', inputTokens: 1000, outputTokens: 10, messages: [{ role: 'user', content: 'hi' }], output: { role: 'assistant', content: 'hello' } } });
+  const trace = (spans: Json[], tenantId = 'globex') => ({ traceId: tid, spanId: 'r'.repeat(16), parentSpanId: null, kind: 'http', name: 'POST /chat', method: 'POST', route: '/chat', path: '/chat', status: 200,
+    ts: now - 2000, duration: 900, userId: 'bob', tenantId, failed: false, errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: true,
+    spans: [{ id: 'r'.repeat(16), parentId: null, name: 'POST /chat', kind: 'request', start: 0, duration: 900, self: 100 }, ...spans] });
+  await srv.app.inject({ method: 'PUT', url: '/api/llm/content', payload: { keep: 'failed' } });
+  assert.equal((await srv.app.inject({ method: 'PUT', url: '/api/llm/content', payload: { keep: 'some' } })).statusCode, 400);
+  await send({ traces: [trace([span('s1'.repeat(8)), span('s2'.repeat(8), 'HTTP 500')])], llm: [
+    rec(2000, 'gpt-5.5', 1000, { traceId: tid, spanId: 's1'.repeat(8) }), rec(2000, 'gpt-5.5', 1000, { traceId: tid, spanId: 's2'.repeat(8), error: 'HTTP 500', status: 500 }),
+    rec(60_000, 'gpt-5.5', 2_000_000, { userId: 'ann', tenantId: 'acme' }), rec(70_000, 'gpt-5.5', 500_000, { userId: 'cid', tenantId: 'acme', operation: 'job nightly' }),
+    rec(80_000, 'gpt-5.5', 100_000)],
+    secrets: [{ ts: now, source: 'llm-prompt', rule: 'password', logger: 'gpt-5.5', level: null, operation: 'POST /chat', traceId: tid, sample: 'my password: [REDACTED]', count: 1 }] });
+  const rows = srv.db.all<Json>('SELECT user_id, tenant_id FROM llm_calls WHERE trace_id = ?', tid);
+  assert.deepEqual(rows.map((r) => [r.user_id, r.tenant_id]), [['bob', 'globex'], ['bob', 'globex']], 'taken from the request');
+  const spans = JSON.parse(srv.db.get<{ data: string }>('SELECT data FROM traces WHERE trace_id = ?', tid)!.data).spans as Json[];
+  const [ok, failed] = spans.filter((x) => x.kind === 'llm');
+  assert.equal(ok.attrs.messages, undefined, 'a successful call\'s conversation is not kept');
+  assert.equal(ok.attrs.contentDropped, 'failed');
+  assert.equal(failed.attrs.messages[0].content, 'hi', 'a failed one\'s is');
+
+  const spend = (q: string) => srv.app.inject({ url: `/api/llm/spend?range=3600000${q}` }).then((r) => r.json());
+  const t = await spend('&by=tenant');
+  assert.deepEqual(t.rows.map((r: Json) => r.key), ['acme', '(no tenant)', 'globex']);
+  assert.equal(t.rows[0].topModel, 'gpt-5.5');
+  assert.ok(Math.abs(t.attributed - (t.total - t.rows[1].cost)) < 1e-9);
+  assert.deepEqual((await spend('&by=user')).rows.slice(0, 2).map((r: Json) => r.key), ['ann', 'cid']);
+  assert.deepEqual((await spend('&by=operation')).rows.map((r: Json) => r.key).sort(), ['POST /chat', 'job nightly']);
+  // The dashboard's tenant picker narrows every LLM view.
+  assert.equal((await srv.app.inject({ url: '/api/llm/overview?range=3600000&tenant=acme' })).json().total.calls, 2);
+  assert.deepEqual((await srv.app.inject({ url: '/api/llm/calls?range=3600000&user=bob' })).json().map((c: Json) => c.tenantId), ['globex', 'globex']);
+
+  // Budgets: checked, emailed once (logged here, no mail set up), and shown.
+  assert.equal((await srv.app.inject({ method: 'PUT', url: '/api/llm/budget', payload: { monthly: -5 } })).statusCode, 400);
+  const r = (await srv.app.inject({ method: 'PUT', url: '/api/llm/budget', payload: { monthly: 5, perTenant: 4, perUser: null, thresholds: [50, 100] } })).json();
+  assert.equal(r.budget.monthly, 5);
+  const { checkBudget, budgetReport } = await import('../dist/llm.js');
+  const n1 = checkBudget(srv.db, 'default');
+  assert.deepEqual(n1.map((x: Json) => x.subject), ["Obzerver: 100% of this month's LLM budget used", 'Obzerver: tenant acme is over the LLM budget']);
+  assert.deepEqual(checkBudget(srv.db, 'default'), [], 'each told once a month');
+  const rep = budgetReport(srv.db);
+  assert.deepEqual([rep.overTenants, rep.tenants[0].key, rep.notified.map((x: Json) => x.pct)], [1, 'acme', [50, 100]]);
+  assert.ok(rep.pct! > 100 && rep.days.length >= 28);
+
+  // Leaks to an LLM: reported by the SDK, and found by the server in conversations it gets unmasked (OpenTelemetry).
+  const groups = srv.db.all<Json>('SELECT source, rule, logger, detected_by FROM secret_groups ORDER BY source');
+  assert.deepEqual(groups.map((g) => [g.source, g.rule, g.logger, g.detected_by]), [['llm-prompt', 'password', 'gpt-5.5', 'sdk']]);
+  const { describeLeak } = await import('../dist/secrets.js');
+  assert.equal(describeLeak({ rule: 'password', source: 'llm-prompt', service: 'bot', operation: 'POST /chat', logger: 'gpt-5.5' }), 'Password sent to gpt-5.5 from bot (at POST /chat)');
+  await srv.app.inject({ method: 'PUT', url: '/api/llm/content', payload: { keep: 'all' } });
+  await send({ traces: [{ ...trace([{ ...span('s3'.repeat(8)), attrs: { ...span('').attrs, messages: [{ role: 'user', content: 'use key AKIAABCDEFGHIJKLMNOP' }] } }]), traceId: 'b2'.repeat(16) }] });
+  const g2 = srv.db.get<Json>("SELECT source, rule, detected_by FROM secret_groups WHERE rule = 'aws_key'")!;
+  assert.deepEqual([g2.source, g2.detected_by], ['llm-prompt', 'server']);
+  const kept = JSON.parse(srv.db.get<{ data: string }>('SELECT data FROM traces WHERE trace_id = ?', 'b2'.repeat(16))!.data).spans.find((x: Json) => x.kind === 'llm');
+  assert.doesNotMatch(kept.attrs.messages[0].content, /AKIA/);
+  await srv.app.close();
+});

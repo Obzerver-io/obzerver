@@ -272,12 +272,12 @@ const TOOLS: Tool[] = [
   },
   {
     name: 'llm_usage',
-    description: 'LLM calls (OpenAI, Anthropic, Google, Vercel AI SDK, or OpenTelemetry gen_ai spans): calls, failures, provider 429s, tokens (input, output, cached) and cost in USD, by model or by operation (the route or job that made them), most expensive first, with p50/p95 latency and time to first token. calls: "slow" | "cost" | "failed" | "recent" also lists single calls with the request that made them. Cost is null for models with no known price.',
-    inputSchema: schema({ minutes: { type: 'number', description: 'Default 1440' }, by: { type: 'string', enum: ['model', 'operation'] }, calls: { type: 'string', enum: ['recent', 'slow', 'cost', 'failed'] } }),
+    description: 'LLM calls (OpenAI, Anthropic, Google, Vercel AI SDK, or OpenTelemetry gen_ai spans): calls, failures, provider 429s, tokens (input, output, cached) and cost in USD, by model, by operation (the route or job that made them), by tenant or by user, most expensive first, with p50/p95 latency and time to first token. calls: "slow" | "cost" | "failed" | "recent" also lists single calls with the request that made them. Cost is null for models with no known price.',
+    inputSchema: schema({ minutes: { type: 'number', description: 'Default 1440' }, by: { type: 'string', enum: ['model', 'operation', 'tenant', 'user'] }, budget: { type: 'boolean', description: "Also this month's spend against the LLM budgets (monthly, per tenant, per user) and the forecast" }, calls: { type: 'string', enum: ['recent', 'slow', 'cost', 'failed'] } }),
     run: (db, a) => {
       const now = Date.now(); const q = { from: now - (Number(a.minutes) || 1440) * 60000, to: now };
-      const u = LLM.usage(db, { ...q, by: a.by === 'operation' ? 'operation' : 'model' });
-      return { ...u, ...(a.calls ? { calls: LLM.recentCalls(db, { ...q, sort: a.calls, limit: 20 }).map((c) => ({ ...c, executionId: c.executionId ?? undefined })) } : {}) };
+      const u = LLM.usage(db, { ...q, by: (['operation', 'tenant', 'user'] as const).find((x) => x === a.by) ?? 'model' });
+      return { ...u, ...(a.budget ? { budget: LLM.budgetReport(db) } : {}), ...(a.calls ? { calls: LLM.recentCalls(db, { ...q, sort: a.calls, limit: 20 }).map((c) => ({ ...c, executionId: c.executionId ?? undefined })) } : {}) };
     },
   },
   {

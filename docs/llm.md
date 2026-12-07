@@ -49,11 +49,32 @@ init({ llm: { captureContent: false } });
 
 or set `OBZERVER_LLM_CONTENT=false`.
 
+The server has its own setting per project, **Settings → LLM conversations**:
+
+- **Keep every conversation** (the default)
+- **Only failed calls:** enough to debug errors and refusals
+- **Don't keep conversations:** for prompts with personal or customer data
+
+It applies to calls arriving from then on. Tokens, cost, timing and leak reports work the same whatever you choose. The waterfall says when a conversation wasn't kept.
+
+![LLM conversations in Settings](screenshots/settings-llm-content.png)
+
 | Option | Default | |
 | --- | --- | --- |
 | `llm.captureContent` | `true` (`OBZERVER_LLM_CONTENT`) | Record the conversation and the response |
 | `llm.maxContentChars` | `32000` | Characters of conversation kept per call, at least 1000 |
+| `llm.detectSecrets` | `true` | Report secrets found in prompts and responses as leaks |
 | `instrument.llm` | `true` | Set to `false` to stop recording LLM calls |
+
+### Whose call it was
+
+Each call carries the user and tenant of the request it ran in, as your app sets them with `obzerver.setUser()` and `obzerver.setTenant()`. A user or tenant set later in the request still counts. Calls outside a request have neither.
+
+### Leaks to the provider
+
+A secret in a prompt, or in a tool call's arguments, has reached the LLM provider. Examples are a password a customer typed into the chat, an API key in a document you added for context, or a token in a tool result. Obzerver masks it in its own copy and reports it in **Diagnose → Secret leaks** as *sent to `<model>`*, with the route or job it came from. That opens a critical issue and fires the *Secret leaked* alert, like a leak into logs. A secret in a response is reported as *returned by `<model>`*.
+
+Detection works whether or not conversations are captured, and the value is never stored. To turn it off: `llm: { detectSecrets: false }`.
 
 ## Other languages: OpenTelemetry `gen_ai`
 
@@ -82,13 +103,36 @@ Their usage is kept and priced the same way.
   - totals for the window: cost (with the change from the window before), calls, failures, provider 429s and the median time to first token
   - cost over time by model, and calls and failures over time
   - every call: newest, slowest, most expensive or failed. Opening one takes you to its request with that call open in the waterfall.
+- **Spend:** who spends.
+  - Cost per **tenant**, per **user** or per **route or job** in the window, with each one's share, the change from the window before, and the model it mostly uses. Opening one lists its calls.
+  - This month against the budgets, on top.
+  - If most of the cost has no tenant or user, it says how to set them.
 - **Models:** each model's calls, failures and 429s, tokens in (and how much came from the cache) and out, cost per call, p50 and p95 latency, time to first token, and total cost. Opening one lists its calls.
 
-The page follows the environment and application pickers at the top, like every other page.
+The page follows the environment, application, tenant and user pickers at the top, like every other page.
 
 ![The LLM calls page](screenshots/llm-calls.png)
 
 ![Models](screenshots/llm-models.png)
+
+![Spend](screenshots/llm-spend.png)
+
+## Budgets
+
+**Usage → LLM spend** shows, for the project:
+
+- what your apps' LLM calls cost this month (UTC), last month, and the pace to the end of the month
+- the cost per day
+- the tenants and users spending most
+
+It also holds the budgets:
+
+- **Monthly budget:** an email at each threshold you choose (default 80% and 100%), once a month each
+- **Per tenant** and **per user**, monthly: an email listing those that went over, once a month each
+
+Budgets warn. They never block your app's calls. Emails go to the addresses on the card and need email set up in Integrations → Email.
+
+![LLM spend on Usage](screenshots/usage-llm-spend.png)
 
 ## Prices
 
@@ -123,11 +167,14 @@ curl -X PUT http://localhost:4319/api/llm/prices -H 'content-type: application/j
 
 ## MCP and API
 
-- **MCP:** `llm_usage` gives calls, failures, provider 429s, tokens and cost, by model or by operation. It can also list single calls (the slowest, the most expensive, the failed) with the request that made each. Ask Obzeri uses it too.
+- **MCP:** `llm_usage` gives calls, failures, provider 429s, tokens and cost, by model, operation, tenant or user. With `budget: true` it also gives this month against the budgets. It can also list single calls (the slowest, the most expensive, the failed) with the request that made each. Ask Obzeri uses it too.
 - **API:**
   - `GET /api/executions/:id/llm`
   - `GET /api/llm/overview` (totals, the window before, the time series)
-  - `GET /api/llm/usage?by=model|operation`
+  - `GET /api/llm/usage?by=model|operation|tenant|user`
+  - `GET /api/llm/spend?by=tenant|user|operation`
+  - `GET /api/llm/budget` and `PUT /api/llm/budget`
+  - `GET /api/llm/content` and `PUT /api/llm/content`
   - `GET /api/llm/calls?sort=recent|slow|cost|failed&model=`
 
 Each takes the dashboard's window (`range` or `from`/`to`) and the `service` and `env` filters.
@@ -135,5 +182,4 @@ Each takes the dashboard's window (`range` or `from`/`to`) and the `service` and
 
 ## Coming next
 
-- **0.23.2:** cost per user, tenant and route, tied to Usage budgets, and secret-leak reports from prompts.
 - **0.23.3:** alerts on cost spikes, error rates, 429s and slow first tokens, and LLM SLOs.

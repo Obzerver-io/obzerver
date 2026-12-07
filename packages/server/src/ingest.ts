@@ -1,7 +1,7 @@
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { profileKey, micros, MINUTE, SLOT_MS, type Db } from './db.js';
 import { recordFinding, scanText, type SecretGroupEvent } from './secrets.js';
-import { entryOf, entryOfSpan, insertLlm, priceSpan, type LlmEntry } from './llm.js';
+import { entryOf, entryOfSpan, insertLlm, priceSpan, contentSetting, type LlmEntry, type ContentKeep } from './llm.js';
 import { overridesOf } from './pricing.js';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
@@ -116,16 +116,35 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
     let overrides: ReturnType<typeof overridesOf> | null = null;
     const prices = () => (overrides ??= overridesOf(db));
     const llmFromSpans: LlmEntry[] = [];
-    /** Mask secrets in an llm span's messages and output. */
-    const maskLlm = (a: Record<string, unknown>) => {
-      const fix = (m: unknown) => {
+    const whose = new Map<string, { userId: string | null; tenantId: string | null }>();
+    /** Mask secrets in an llm span's messages and output; what the server finds (OpenTelemetry senders don't mask)
+     *  is reported as a leak, like the SDK's own reports. */
+    const maskLlm = (a: Record<string, unknown>, at: { traceId: string | null; operation: string | null; ts: number }) => {
+      const fix = (m: unknown, source: 'llm-prompt' | 'llm-response') => {
         if (!m || typeof m !== 'object') return;
         const o = m as { content?: unknown; toolCalls?: Array<{ args?: unknown }> };
-        if (typeof o.content === 'string') o.content = scanText(o.content).text ?? o.content;
-        for (const c of Array.isArray(o.toolCalls) ? o.toolCalls : []) if (typeof c?.args === 'string') c.args = scanText(c.args).text ?? c.args;
+        const scan = (v: string): string => {
+          const r = scanText(v);
+          for (const rule of r.rules) {
+            found({ ts: at.ts, source, rule, logger: str(a.model, 100) ?? str(a.provider, 100), level: null, operation: at.operation, traceId: at.traceId, sample: (r.text ?? '').slice(0, 300), count: 1, detectedBy: 'server' });
+          }
+          return r.text ?? v;
+        };
+        if (typeof o.content === 'string') o.content = scan(o.content);
+        for (const c of Array.isArray(o.toolCalls) ? o.toolCalls : []) if (typeof c?.args === 'string') c.args = scan(c.args);
       };
-      for (const m of Array.isArray(a.messages) ? a.messages : []) fix(m);
-      fix(a.output);
+      for (const m of Array.isArray(a.messages) ? a.messages : []) fix(m, 'llm-prompt');
+      fix(a.output, 'llm-response');
+    };
+    /** 0.23.2: what this project keeps of conversations (Settings): all of them, only failed calls', or none. */
+    const contentMode = () => (mode ??= contentSetting(db).keep);
+    let mode: ContentKeep | undefined;
+    const keepContent = (sp: { error?: unknown; attrs?: Record<string, unknown> }) => {
+      const m = contentMode();
+      if (m === 'all' || !sp.attrs || (m === 'failed' && sp.error)) return;
+      if (!('messages' in sp.attrs) && !('output' in sp.attrs)) return;
+      delete sp.attrs.messages; delete sp.attrs.output; delete sp.attrs.truncated;
+      sp.attrs.contentDropped = m;
     };
     db.tx(() => {
       const existing = db.get<{ instances: string | null }>('SELECT instances FROM services WHERE id = ?', service);
@@ -160,9 +179,11 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         // already; OpenTelemetry SDKs may not). Their usage is kept below, when the batch has no usage records.
         for (const sp of list(t.spans)) {
           if (sp?.kind !== 'llm' || !sp.attrs) continue;
-          maskLlm(sp.attrs);
+          maskLlm(sp.attrs, { traceId: str(t.traceId, 64), operation: str(t.name, 300), ts: num(t.ts) || now });
+          keepContent(sp);
           priceSpan(sp, prices());
-          if (!Array.isArray(payload.llm)) { const e = entryOfSpan({ traceId: t.traceId, ts: num(t.ts) || now, name: str(t.name, 300) || 'unknown' }, sp as never); if (e) llmFromSpans.push(e); }
+          if (!Array.isArray(payload.llm)) { const e = entryOfSpan({ traceId: t.traceId, ts: num(t.ts) || now, name: str(t.name, 300) || 'unknown', userId: str(t.userId, 200), tenantId: str(t.tenantId, 200) }, sp as never); if (e) llmFromSpans.push(e); }
+          else whose.set(str(t.traceId, 64) ?? '', { userId: str(t.userId, 200), tenantId: str(t.tenantId, 200) });
         }
         const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spansSkipped: t.spansSkipped ? true : undefined, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql), rpc: rpcInfo(t.rpc) };
         const { lastId: row } = st.trace.run(
@@ -216,6 +237,11 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
 
       // LLM usage: the SDK's records (every call), else what the llm spans said.
       const llmEntries = Array.isArray(payload.llm) ? payload.llm.map((x) => entryOf(x as unknown as Record<string, unknown>)).filter((x): x is LlmEntry => !!x) : llmFromSpans;
+      // A user or tenant set after the call (later in the request) is on the trace: the call gets it too.
+      for (const e of llmEntries) {
+        const w = e.traceId ? whose.get(e.traceId) : undefined;
+        if (w) { e.userId ??= w.userId; e.tenantId ??= w.tenantId; }
+      }
       if (llmEntries.length) counts.llm = insertLlm(db, { service, env, version }, llmEntries.slice(0, 20000), prices());
 
       for (const e of list(payload.errors)) {
@@ -258,7 +284,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       for (const x of list(payload.secrets)) {
         if (!x || !x.rule) continue;
         found({
-          ts: num(x.ts) || now, source: x.source === 'error' ? 'error' : 'log', rule: str(x.rule, 40)!, logger: str(x.logger, 100), level: str(x.level, 10),
+          ts: num(x.ts) || now, source: x.source === 'error' || x.source === 'llm-prompt' || x.source === 'llm-response' ? x.source : 'log', rule: str(x.rule, 40)!, logger: str(x.logger, 100), level: str(x.level, 10),
           // The trace's final name (route template) beats what the SDK knew mid-request.
           operation: operationOf(x.traceId) ?? str(x.operation, 300), traceId: str(x.traceId, 64), sample: scanText(str(x.sample, 300)).text || '',
           count: Math.max(1, Math.min(1e6, num(x.count) || 1)), detectedBy: 'sdk',

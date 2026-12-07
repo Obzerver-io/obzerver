@@ -337,6 +337,30 @@ export function errorOf(j: unknown, status: number): string {
  * The conversation as sent with the span: each message's text capped, secrets masked, and the whole capped at
  * maxChars (the oldest middle messages go first; the system prompt and the last messages stay).
  */
+/** Secrets in what was sent to the provider and in what came back: the rules that matched, and a masked sample
+ *  around the first one (only when content may be captured). At most 200k characters of each side are read. */
+export function secretsIn(r: LlmRecord, redactor: Redactor, withSample: boolean): { prompt: { rules: Set<string>; sample: string } | null; response: { rules: Set<string>; sample: string } | null } {
+  const scan = (texts: string[]) => {
+    const rules = new Set<string>();
+    let sample = '';
+    let budget = 200_000;
+    for (const t of texts) {
+      if (budget <= 0) break;
+      const part = t.length > budget ? t.slice(0, budget) : t;
+      budget -= part.length;
+      const before = rules.size;
+      const masked = redactor.string(part, (rule) => rules.add(rule));
+      if (!sample && rules.size > before && withSample) {
+        const at = Math.max(0, masked.indexOf('[REDACTED]'));
+        sample = (at > 120 ? '…' : '') + masked.slice(Math.max(0, at - 120), at + 160) + (masked.length > at + 160 ? '…' : '');
+      }
+    }
+    return rules.size ? { rules, sample: sample || (withSample ? '' : '(content not captured)') } : null;
+  };
+  const textsOf = (m: LlmMessage) => [m.content, ...(m.toolCalls?.map((c) => c.args) ?? [])];
+  return { prompt: scan((r.messages ?? []).flatMap(textsOf)), response: r.output ? scan(textsOf(r.output)) : null };
+}
+
 export function contentFor(r: LlmRecord, redactor: Redactor, maxChars: number): { messages: LlmMessage[]; output: LlmMessage | null; truncated: boolean } {
   const per = Math.max(500, Math.floor(maxChars / 4));
   let truncated = false;

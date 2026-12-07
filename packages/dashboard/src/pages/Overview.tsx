@@ -47,8 +47,8 @@ export default function Overview() {
         <button className="text-left rounded-xl border px-4 py-3 flex items-center gap-3 hover:brightness-110" style={{ borderColor: '#6b2330', background: 'rgba(208,59,59,.12)' }} onClick={() => nav(link('/secrets'))}>
           <ShieldAlert size={20} className="shrink-0" style={{ color: '#ff6b6b' }} />
           <div className="min-w-0 flex-1 text-[13px]">
-            <div><b style={{ color: '#ffb0b0' }}>Secrets are reaching your logs</b> <span className="text-ink2">· {data.secrets.open} place{data.secrets.open === 1 ? '' : 's'} to fix{data.secrets.inWindow ? ` · ${num(data.secrets.inWindow)} in this window` : ''} · redacted before storage</span></div>
-            <div className="text-ink2 truncate text-[12px] mt-0.5">{data.secrets.top.map((g: any) => `${g.label} in ${g.source === 'error' ? 'error messages' : 'logs'} of ${g.service}${g.operation ? ` at ${g.operation}` : ''}`).join(' · ')}</div>
+            <div><b style={{ color: '#ffb0b0' }}>Secrets are leaking</b> <span className="text-ink2">· {data.secrets.open} place{data.secrets.open === 1 ? '' : 's'} to fix{data.secrets.inWindow ? ` · ${num(data.secrets.inWindow)} in this window` : ''} · redacted before storage</span></div>
+            <div className="text-ink2 truncate text-[12px] mt-0.5">{data.secrets.top.map((g: any) => `${g.label} ${g.source === 'error' ? 'in error messages of' : g.source === 'llm-prompt' ? 'sent to an LLM by' : g.source === 'llm-response' ? 'in LLM responses to' : 'in logs of'} ${g.service}${g.operation ? ` at ${g.operation}` : ''}`).join(' · ')}</div>
           </div>
           <span className="btn h-7 shrink-0">Review</span>
         </button>

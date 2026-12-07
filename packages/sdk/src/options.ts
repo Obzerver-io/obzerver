@@ -97,8 +97,10 @@ export interface ObzerverOptions {
    * LLM calls (OpenAI, Anthropic, Google GenAI, the Vercel AI SDK, and OpenAI-compatible APIs), 0.23.0. Tokens and
    * timing are always recorded; the conversation (prompts, responses, tool calls) is sent with sampled traces unless
    * `captureContent` is false, with secrets masked and at most `maxContentChars` (default 32000) per call.
+   * `detectSecrets` (default true, 0.23.2) reports secrets found in prompts sent to a provider, and in its responses,
+   * to Secrets, whether or not the conversation is captured; the text itself is never sent unmasked.
    */
-  llm?: { captureContent?: boolean; maxContentChars?: number };
+  llm?: { captureContent?: boolean; maxContentChars?: number; detectSecrets?: boolean };
   /** Directory used to resolve the app's package.json and modules. Default process.cwd() */
   cwd?: string;
 }
@@ -129,5 +131,5 @@ export interface ResolvedOptions {
   http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; requestDetails: boolean; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
   graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
-  llm: { captureContent: boolean; maxContentChars: number };
+  llm: { captureContent: boolean; maxContentChars: number; detectSecrets: boolean };
 }

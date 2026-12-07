@@ -79,7 +79,9 @@ export function LlmDetail({ a, duration, error }: { a: Record<string, any>; dura
           {out && <><div className="text-mute text-[10.5px] uppercase tracking-wider mt-1">Response</div><Message m={out} /></>}
           {a.truncated && <div className="text-mute text-[11px]">Long content was shortened before sending.</div>}
         </div>
-      ) : <div className="text-mute text-[11.5px]">No prompt or response captured (content capture is off for this app).</div>}
+      ) : <div className="text-mute text-[11.5px]">{a.contentDropped === 'failed' ? 'Conversation not kept: this project keeps only failed calls\' conversations (Settings → LLM conversations).'
+        : a.contentDropped === 'none' ? 'Conversation not kept: this project doesn\'t keep LLM conversations (Settings → LLM conversations).'
+        : 'No prompt or response captured (content capture is off for this app).'}</div>}
     </div>
   );
 }

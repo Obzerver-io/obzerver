@@ -10,7 +10,7 @@ export const REDACTED = '[REDACTED]';
 export const secretLabel = (rule: string) => SECRET_LABELS[rule] || 'Secret';
 
 export interface SecretFinding {
-  ts: number; service: string; version: string | null; instance: string | null; source: 'log' | 'error'; rule: string;
+  ts: number; service: string; version: string | null; instance: string | null; source: 'log' | 'error' | 'llm-prompt' | 'llm-response'; rule: string;
   logger: string | null; level: string | null; operation: string | null; traceId: string | null; sample: string; count: number;
   detectedBy: 'sdk' | 'server';
 }
@@ -57,6 +57,11 @@ export function recordFinding(db: Db, f: SecretFinding): SecretGroupEvent | null
 /** What a leak is called in alerts and issues: "Password in logs of shop-api at POST /login". */
 export function describeLeak(g: Pick<SecretGroupEvent, 'rule' | 'source' | 'service' | 'operation' | 'logger'>): string {
   const where = [g.operation && `at ${g.operation}`, g.logger && `logger ${g.logger}`].filter(Boolean).join(', ');
+  if (g.source === 'llm-prompt' || g.source === 'llm-response') {
+    // The logger of an LLM leak is the model it went to (or came from).
+    const at = [g.operation && `at ${g.operation}`].filter(Boolean).join('');
+    return `${secretLabel(g.rule)} ${g.source === 'llm-prompt' ? 'sent to' : 'returned by'} ${g.logger ?? 'an LLM'} from ${g.service}${at ? ` (${at})` : ''}`;
+  }
   return `${secretLabel(g.rule)} in ${g.source === 'error' ? 'an error message' : 'logs'} of ${g.service}${where ? ` (${where})` : ''}`;
 }
 

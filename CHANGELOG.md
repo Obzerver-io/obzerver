@@ -2,6 +2,36 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.23.2
+
+LLM calls, part 3: who spends, and what leaks.
+
+### Added
+- **Spend tab** on the LLM calls page. It shows cost per **tenant**, **user** or **route and job** in the window, with:
+  - each one's share
+  - the change from the window before
+  - the model each one mostly uses
+  - its calls, one click away
+
+  This month against the budgets sits on top. When most of the cost has no tenant or user, the tab says how to set them.
+- **Every LLM call carries its user and tenant**, from the request it ran in (`setUser` / `setTenant`, even when set after the call). The tenant and user pickers now narrow every LLM view.
+- **LLM budgets** on **Usage → LLM spend**, per project:
+  - **Budgets:** a monthly budget emailed at thresholds (default 80% and 100%), and monthly budgets **per tenant** and **per user**, emailed once a month for each one that goes over.
+  - **On the card:** this month, last month, the pace to the end of the month, cost per day, and the tenants and users spending most against their budgets.
+  - Budgets warn and never block.
+- **Secrets sent to an LLM are leaks.** A password, key, token or card number in a prompt or tool arguments (or in a response) is masked in Obzerver's copy and reported in **Secret leaks**, naming the model and the route or job. The alert and issue say it reached the provider, so rotate it. This works whether or not conversations are captured, and the server also finds them in OpenTelemetry conversations. SDK option `llm.detectSecrets` (default on).
+- **Settings → LLM conversations:** keep every conversation, only failed calls', or none, per project. Tokens, cost, timing and leak reports are kept either way. The waterfall says when a conversation wasn't kept.
+- MCP `llm_usage`: `by: tenant | user`, and `budget: true` for this month against the budgets.
+- API:
+  - `GET /api/llm/spend`
+  - `GET /api/llm/budget` and `PUT /api/llm/budget`
+  - `GET /api/llm/content` and `PUT /api/llm/content`
+  - `/api/llm/*` take `tenant` and `user`
+- The demo's assistant has heavy users (one tenant above all), 30 days of LLM history, and a customer who pastes a password into the chat.
+
+### Changed
+- **Secrets in logs** is now **Secret leaks**, since it covers LLM prompts too. The built-in alert is now *Secret leaked (logs, errors, LLM prompts)*.
+
 ## v0.23.1
 
 LLM calls, part 2: see it.

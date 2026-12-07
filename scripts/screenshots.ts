@@ -207,6 +207,17 @@ async function main() {
   // 0.23.1: the LLM calls page (both tabs) and LLM prices in Settings.
   await shot('llm-calls', '/llm/calls?range=24h&mode=advanced');
   await shot('llm-models', '/llm/models?range=24h&mode=advanced');
+  // 0.23.2: who spends, budgets on Usage, conversations in Settings, and a leak to an LLM.
+  await fetch(`${BASE}/api/llm/budget`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ monthly: 25, perTenant: 4, perUser: 1.5, thresholds: [50, 80, 100] }) });
+  await shot('llm-spend', '/llm/spend?range=24h&mode=advanced');
+  await shot('usage-llm-spend', '/usage?mode=advanced#llm-budget', async () => {
+    await page.locator('#llm-budget').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+    await wait(600);
+  });
+  await shot('settings-llm-content', '/settings?mode=advanced', async () => {
+    await page.locator('#llm-content').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'center' }));
+    await wait(400);
+  });
   await shot('settings-llm-prices', '/settings?mode=advanced#llm-prices', async () => {
     await page.locator('#llm-prices').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await wait(400);

@@ -20,6 +20,8 @@ export interface AgentHooks {
   currentTraceId(): string | null;
   startRpc(path: string, traceparent: unknown): Trace | null;
   finishRpc(trace: Trace, f: { code: number; err?: unknown; type: 'unary' | 'serverStream' | 'clientStream' | 'bidi'; messagesIn?: number; messagesOut?: number; request?: unknown }): void;
+  /** A secret was found (and masked) in an LLM prompt or response (0.23.2). */
+  reportSecrets(rules: Set<string>, source: 'llm-prompt' | 'llm-response', where: { logger: string | null; level: string | null; operation: string | null; traceId: string | null; sample: string }): void;
   debug(...args: unknown[]): void;
 }
 

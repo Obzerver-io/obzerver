@@ -30,7 +30,7 @@ export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family:
   cpu: { label: 'CPU', unit: '%', family: 'Runtime' },
   custom_metric: { label: 'Custom metric', unit: '', family: 'Custom' },
   slo_burn: { label: 'SLO burn rate', unit: '×', family: 'SLO' },
-  secret_leak: { label: 'Secret leaked into logs', unit: '', family: 'Security' },
+  secret_leak: { label: 'Secret leaked (logs, errors, LLM prompts)', unit: '', family: 'Security' },
   anomaly: { label: 'Anomaly detected', unit: '', family: 'Anomalies' },
   rate_limited: { label: 'Rate-limited requests (429 %)', unit: '%', family: 'Request' },
   rate_limited_users: { label: 'Users rate-limited (429)', unit: 'users', family: 'Request' },
@@ -353,7 +353,11 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
   async function onSecretLeak(e: SecretGroupEvent): Promise<void> {
     const what = describeLeak(e);
     const msg = `${e.kind === 'reopened' ? 'Leaked again after being marked fixed' : 'Leaked'}: ${what}${e.version ? ` — version ${e.version}` : ''}. `
-      + `It was redacted ${e.detectedBy === 'sdk' ? 'by the SDK before leaving the process' : 'by the server before being stored'}; fix the code that logs it, and rotate the secret if it may have been exposed elsewhere.`;
+      + (e.source === 'llm-prompt'
+        ? `Obzerver stored it redacted, but your app sent it to the LLM provider: rotate it, and fix the code that puts it in the prompt (or mask it before the call).`
+        : e.source === 'llm-response'
+          ? `The LLM returned it in a response (Obzerver stored it redacted): find where the model got it (a document, a tool result, an earlier prompt), and rotate it.`
+          : `It was redacted ${e.detectedBy === 'sdk' ? 'by the SDK before leaving the process' : 'by the server before being stored'}; fix the code that logs it, and rotate the secret if it may have been exposed elsewhere.`);
     const link = publicUrl ? withProject(`${publicUrl}/secrets?fp=${e.fingerprint}`) : null;
     const now = Date.now();
     const g = db.get<{ issue_id: number | null }>('SELECT issue_id FROM secret_groups WHERE fingerprint = ?', e.fingerprint);
@@ -364,7 +368,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
       db.run("UPDATE issues SET status = CASE WHEN status IN ('resolved', 'closed') THEN 'open' ELSE status END, updated = ?, timeline = ? WHERE id = ?", now, JSON.stringify(tl), issue.id);
     } else {
       const r = db.run(`INSERT INTO issues(title, status, severity, description, source_type, source_ref, service, created, updated, timeline) VALUES(?, 'open', 'critical', ?, 'secret', ?, ?, ?, ?, ?)`,
-        `Secret leak: ${what}`.slice(0, 200), `${msg}\n\nExample (redacted): ${e.sample}`, e.fingerprint, e.service, now, now, JSON.stringify([{ ts: now, text: 'Opened automatically: a secret reached the logs' }]));
+        `Secret leak: ${what}`.slice(0, 200), `${msg}\n\nExample (redacted): ${e.sample}`, e.fingerprint, e.service, now, now, JSON.stringify([{ ts: now, text: `Opened automatically: ${e.source === 'llm-prompt' ? 'a secret was sent to an LLM' : e.source === 'llm-response' ? 'an LLM returned a secret' : 'a secret reached the logs'}` }]));
       db.run('UPDATE secret_groups SET issue_id = ? WHERE fingerprint = ?', Number(r.lastId), e.fingerprint);
       onIssueOpened?.(Number(r.lastId));
     }

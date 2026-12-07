@@ -220,8 +220,8 @@ export interface ServiceInfo {
 
 export interface WireSecret {
   ts: number;
-  /** Where it was about to leak: a log line or an error message. */
-  source: 'log' | 'error';
+  /** Where it was about to leak: a log line, an error message, or (0.23.2) a prompt sent to an LLM or its response. */
+  source: 'log' | 'error' | 'llm-prompt' | 'llm-response';
   rule: string;
   logger: string | null;
   level: string | null;
@@ -261,6 +261,8 @@ export interface WireLlmCall {
   /** Counted from the text: the provider didn't report usage (a stream without it). */
   estimated: boolean;
   finishReason: string | null; toolCalls: number; ttftMs: number | null; status: number | null; error: string | null;
+  /** 0.23.2: who it was for: the request's user and tenant (setUser / setTenant), when known. */
+  userId?: string | null; tenantId?: string | null;
 }
 
 export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets' | 'llm';

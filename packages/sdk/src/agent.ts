@@ -147,7 +147,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
     instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, ...(options.instrument || {}) },
-    llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000) },
+    llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000), detectSecrets: options.llm?.detectSecrets ?? true },
   };
 }
 
@@ -783,7 +783,7 @@ export class Agent implements AgentHooks {
    * report that it happened, and where, so the code that logs it can be fixed. Each place is reported at
    * most once a minute; repeats in between are counted into the next report.
    */
-  reportSecrets(rules: Set<string>, source: 'log' | 'error', where: { logger: string | null; level: string | null; operation: string | null; traceId: string | null; sample: string }): void {
+  reportSecrets(rules: Set<string>, source: 'log' | 'error' | 'llm-prompt' | 'llm-response', where: { logger: string | null; level: string | null; operation: string | null; traceId: string | null; sample: string }): void {
     if (!this.transport) return;
     const now = Date.now();
     for (const rule of rules) {

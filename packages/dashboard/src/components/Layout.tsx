@@ -26,7 +26,7 @@ const NAV = [
   { title: 'Diagnose', items: [
     { to: '/anomalies', label: 'Anomalies', Icon: Radar, badge: 'anomalies' },
     { to: '/errors', label: 'Errors', Icon: Bug },
-    { to: '/secrets', label: 'Secrets in logs', Icon: ShieldAlert, badge: 'secrets' },
+    { to: '/secrets', label: 'Secret leaks', Icon: ShieldAlert, badge: 'secrets' },
     { to: '/logs', label: 'Logs', Icon: ScrollText },
     { to: '/services', label: 'Services', Icon: Boxes },
     { to: '/queries', label: 'Queries', Icon: Database },

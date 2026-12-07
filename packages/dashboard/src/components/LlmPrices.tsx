@@ -100,3 +100,38 @@ export function LlmPricesCard() {
     </Card>
   );
 }
+
+/** 0.23.2: what the server keeps of LLM conversations for this project. Tokens, cost and timing are kept either way. */
+export function LlmContentCard() {
+  const s = useApi<{ keep: 'all' | 'failed' | 'none' }>('/api/llm/content');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (s.error) return <Card title="LLM conversations"><ErrorBox error={s.error} /></Card>;
+  if (!s.data) return <Card title="LLM conversations"><Spinner /></Card>;
+  const choose = async (keep: 'all' | 'failed' | 'none') => {
+    setBusy(true); setErr(null);
+    try { await api('/api/llm/content', { method: 'PUT', json: { keep } }); await s.reload(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  };
+  const opts = [
+    ['all', 'Keep every conversation', 'Prompts, responses and tool calls, with secrets masked, for every sampled call.'],
+    ['failed', 'Only failed calls', 'Enough to debug errors and refusals; successful calls keep tokens, cost and timing only.'],
+    ['none', 'Don\'t keep conversations', 'For prompts with personal or customer data. Tokens, cost, timing and leak reports still work.'],
+  ] as const;
+  return (
+    <Card title={<span id="llm-content" className="inline-flex items-center gap-2 scroll-mt-20"><Sparkles size={14} />LLM conversations</span>}
+      sub="What this project keeps of what your apps send to LLMs and get back. Applies to calls from now on; to stop them leaving your app at all, set llm.captureContent: false in the SDK.">
+      <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-2" role="radiogroup" aria-label="LLM conversations">
+        {opts.map(([k, title, sub]) => (
+          <button key={k} role="radio" aria-checked={s.data!.keep === k} disabled={busy} onClick={() => s.data!.keep !== k && choose(k)}
+            className={`text-left rounded-lg border px-3 py-2.5 transition-colors ${s.data!.keep === k ? 'border-brand/60 bg-[rgba(255,61,127,.08)]' : 'border-line hover:bg-[#1b1b25] hover:border-line2'}`}>
+            <div className="flex items-center gap-2 text-[12.8px] font-medium">
+              <span className={`w-3 h-3 rounded-full border ${s.data!.keep === k ? 'border-brand bg-brand' : 'border-line2'}`} />{title}
+            </div>
+            <div className="text-mute text-[11.5px] mt-1 leading-snug">{sub}</div>
+          </button>
+        ))}
+      </div>
+      {err && <div className="text-[12px] mt-2" style={{ color: '#ff8a8a' }}>{err}</div>}
+    </Card>
+  );
+}

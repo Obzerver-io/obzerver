@@ -8,12 +8,13 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import type { IngestPayload, WireTrace, WireSpan, WireLlmCall } from '../dist/protocol.js';
+import type { IngestPayload, WireTrace, WireSpan, WireLlmCall, WireSecret } from '../dist/protocol.js';
 import type { Obzerver } from '../dist/index.js';
 
 const require = createRequire(import.meta.url);
 const traces: WireTrace[] = [];
 const llm: WireLlmCall[] = [];
+const secrets: WireSecret[] = [];
 let collector: http.Server, provider: http.Server, base = '';
 let obzerver: Obzerver;
 const seen: Array<{ path: string; body: any }> = [];
@@ -98,7 +99,7 @@ before(async () => {
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       const p = JSON.parse(zlib.gunzipSync(Buffer.concat(chunks)).toString()) as IngestPayload;
-      traces.push(...(p.traces || [])); llm.push(...(p.llm || []));
+      traces.push(...(p.traces || [])); llm.push(...(p.llm || [])); secrets.push(...(p.secrets || []));
       res.end('{"ok":true}');
     });
   });
@@ -251,4 +252,22 @@ test('outside a trace: no span, but the usage is recorded; errors and 429s too',
   const mine = llm.slice(before);
   assert.deepEqual(mine.map((x) => [x.traceId, x.spanId, x.model, x.status]), [[null, null, 'gpt-4o-mini', 200], [null, null, 'rate-limited', 429]]);
   assert.match(mine[1].error!, /^HTTP 429: Rate limit reached/);
+});
+
+test('0.23.2: each call says whose it was (user, tenant); a secret in a prompt or a response is reported as a leak, masked', async () => {
+  const { default: OpenAI } = await import('openai');
+  const client = new OpenAI({ apiKey: 'sk-test', baseURL: `${base}/v1` });
+  await obzerver.job('tenant-agent', async () => {
+    obzerver.setUser('u-42');
+    obzerver.setTenant('acme');
+    await client.chat.completions.create({ model: 'gpt-4.1-mini', messages: [{ role: 'user', content: 'Deploy with password=hunter2-secret-pass and token ghp_' + 'A'.repeat(36) }] });
+  })();
+  await settle();
+  const r = llm.find((x) => x.operation === 'tenant-agent')!;
+  assert.deepEqual([r.userId, r.tenantId], ['u-42', 'acme']);
+  const leaks = secrets.filter((x) => x.source === 'llm-prompt' && x.operation === 'tenant-agent');
+  assert.deepEqual(leaks.map((x) => x.rule).sort(), ['github_token', 'password'].sort());
+  assert.equal(leaks[0].logger, 'gpt-4.1-mini', 'the model it was sent to');
+  for (const l of leaks) { assert.doesNotMatch(l.sample, /hunter2|ghp_A/); assert.match(l.sample, /\[REDACTED\]/); }
+  assert.ok(secrets.some((x) => x.source === 'llm-prompt' && x.operation === 'support-agent' && x.rule === 'card'), 'the first test\'s card number was reported too');
 });
