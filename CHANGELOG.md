@@ -22,6 +22,12 @@ Plugins. What only some apps need now ships as its own package, starting with LL
 - **LLM calls without the plugin still work in 0.24.** The copy built into `@obzerver/node` is used when `@obzerver/plugin-llm` isn't installed. It says once that it is moving, and it is removed in 0.25. The `llm` and `instrument.llm` options work unchanged with the plugin.
 - **Connect an app:** the *LLM calls* card says to install `@obzerver/plugin-llm`.
 
+### Fixed
+- **The browser demo had no LLM calls.** It generates 8 requests a minute, and the assistant's 3% share rounded to none. Occasional demo services now carry fractions over from minute to minute, so light traffic still has them. The blog service was hit the same way.
+- **The demo's 30 days of LLM history were added twice:** by `obzerver seed`'s second pass, and by the browser demo's second pass and each live top-up. They are now added once.
+- The LLM calls page's empty state says to install `@obzerver/plugin-llm`.
+- Dollar amounts show cents from $1 up ("On pace for $57.65", not "$57.651").
+
 ### Publishing
 - Order: `@obzerver/node`, then `@obzerver/plugin-llm` (its first publish needs `--access public`), then `@obzerver/server`.
 

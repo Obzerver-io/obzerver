@@ -17,8 +17,9 @@ const ROLE: Record<string, { label: string; color: string; bg: string }> = {
   note: { label: '', color: '#8f96a8', bg: 'transparent' },
 };
 
+/** Dollars at a precision that fits the amount: fractions of a cent for one call, cents for anything over a dollar. */
 export const usd = (v: number | null | undefined): string =>
-  v == null ? '—' : v === 0 ? '$0' : v < 0.0001 ? '<$0.0001' : v < 0.01 ? `$${v.toFixed(4)}` : v < 100 ? `$${v.toFixed(3).replace(/0$/, '')}` : `$${Math.round(v).toLocaleString()}`;
+  v == null ? '—' : v === 0 ? '$0' : v < 0.0001 ? '<$0.0001' : v < 0.01 ? `$${v.toFixed(4)}` : v < 1 ? `$${v.toFixed(3)}` : v < 1000 ? `$${v.toFixed(2)}` : `$${Math.round(v).toLocaleString('en-US')}`;
 const tok = (v: number | null | undefined) => (v == null ? '—' : v.toLocaleString());
 
 function Message({ m }: { m: LlmMessage }) {

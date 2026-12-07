@@ -72,7 +72,7 @@ export default function LlmCalls() {
       </div>
       {ov.error ? <ErrorBox error={ov.error} /> : !ov.data ? <Spinner /> : !t!.calls ? (
         <Card><Empty title="No LLM calls in this window" icon={<Sparkles size={20} />}>
-          @obzerver/node 0.23 and later records calls made with openai, @anthropic-ai/sdk, @google/genai and the Vercel AI SDK on its own. Other languages: send OpenTelemetry spans with gen_ai attributes.
+          Node.js: <span className="mono">npm i @obzerver/plugin-llm</span> next to <span className="mono">@obzerver/node</span>, and calls made with openai, @anthropic-ai/sdk, @google/genai and the Vercel AI SDK are recorded on their own. Other languages: send OpenTelemetry spans with gen_ai attributes.
         </Empty></Card>
       ) : (
         <div className="grid grid-cols-2 @3xl:grid-cols-5 gap-3">

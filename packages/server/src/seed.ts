@@ -510,6 +510,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
    *  for search. Every LLM call is an llm span, and a usage record (priced by the server). */
   const QUESTIONS = ['Where is my order #A-1042? It was due Monday.', 'Can I change the delivery address on order #A-2210?', 'Why was I charged twice for order #A-3307?', 'Do you ship to Norway?'];
   let assistantN = 0;
+  let assistantCarry = 0.5;
+  let blogCarry = 0.5;
   function assistantCall(ts: number, userId: string | null): void {
     const traceId = hex(16);
     const route = 'POST /assistant/chat';
@@ -519,7 +521,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const b = batchFor('assistant-api', '0.9.0', 'assistant-api-1:1');
     const llm = (b.llm ??= []);
     // Now and then a customer pastes their password into the chat: masked, and reported as a leak to the LLM.
-    const q = ++assistantN % 250 === 137 ? 'I cannot log in. My email is in my profile and my password: Winter2026!Acme' : pick(QUESTIONS);
+    const q = ++assistantN % 120 === 37 ? 'I cannot log in. My email is in my profile and my password: Winter2026!Acme' : pick(QUESTIONS);
     const sys = 'You are the support assistant for Acme Shop. Answer briefly. Use lookupOrder for anything about an order. Never promise refunds.';
     const call = (name: string, attrs: Record<string, unknown>, dur: number, error?: string) => {
       const sp = t.add(h, name, 'llm', dur, attrs, { error });
@@ -925,9 +927,13 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     if (Math.floor(m / 60000) % 173 === 41) reportsDeadlock(m + rnd2() * 50000, rnd2() < 0.7);
     if (Math.floor(m / 60000) % 107 === 0 && m < now - 15 * 60000) reportsBlocking(m + rnd2() * 30000, Math.min(95000, Math.max(4000, logn2(16000, 0.7))), 1 + Math.floor(rnd2() * 4));
     for (let i = 0; i < Math.round(n * 0.07); i++) accountsCall(m + rnd() * 60000, chance(0.8) ? pick(USERS) : null);
-    for (let i = 0; i < Math.round(n * 0.05); i++) blogCall(m + rnd() * 60000, chance(0.3) ? pick(USERS) : null);
+    // Occasional services carry what a minute's share leaves over, so light traffic (the browser demo's 8 a minute)
+    // still has them: rounding 0.24 calls a minute gave none at all.
+    blogCarry += n * 0.05;
+    for (; blogCarry >= 1; blogCarry--) blogCall(m + rnd() * 60000, chance(0.3) ? pick(USERS) : null);
     // A few heavy users (one tenant above all) make the Spend tab worth reading.
-    for (let i = 0; i < Math.round(n * 0.03); i++) assistantCall(m + rnd() * 60000, chance(0.08) ? null : chance(0.35) ? USERS[Math.floor(rnd() * 3) * DOMAINS.length] : pick(USERS));
+    assistantCarry += n * 0.03;
+    for (; assistantCarry >= 1; assistantCarry--) assistantCall(m + rnd() * 60000, chance(0.08) ? null : chance(0.35) ? USERS[Math.floor(rnd() * 3) * DOMAINS.length] : pick(USERS));
     for (let i = 0; i < Math.round(n * 0.12); i++) job(m + rnd() * 60000, 'send-email', 'emails');
     for (let i = 0; i < Math.round(n * 0.05); i++) job(m + rnd() * 60000, 'generate-invoice', 'invoices');
     const minute = new Date(m).getUTCMinutes();
@@ -997,8 +1003,9 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
   reportsBlocking(now - 150000, 0, 3, true);
   flush();
   // 0.23.2: the assistant's LLM usage over the 30 days before (usage records only, no traces), growing a little each
-  // week, so the month's spend, the forecast and "vs before" have something to go on.
-  llmHistory(ingest, start);
+  // week, so the month's spend, the forecast and "vs before" have something to go on. Once: not again on the late
+  // pass or the browser demo's live top-ups (0.24.0 fix: it was added twice).
+  if (!late && withStaging) llmHistory(ingest, start);
   if (!withStaging) return { requests: count, release };
 
   // A small staging copy of shop-api, so the demo has a second environment to switch to.
