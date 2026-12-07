@@ -100,6 +100,10 @@ To explore without an app, load 24 hours of realistic demo data:
 npm run seed           # or: npm start -- --seed
 ```
 
+### Connect an app with your coding agent
+
+On **Connect an app**, pick the language and framework and press **Copy prompt for AI**. Paste it into Claude Code, Cursor, Copilot or any coding agent, in your app's repository: it has the steps for that stack, your server's address, and the rules (configuration where the project keeps it, the key never committed, the app's own code left alone). A key created on that page goes in the prompt; an existing one can't be shown, so the agent is told to ask you for it rather than make one up.
+
 ### Connect an app in one command
 
 In your app's folder:
@@ -236,7 +240,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.25.1`), the minor line (`0.24`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.25.2`), the minor line (`0.24`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -254,7 +258,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.25.1`.
+- **Pinning a version:** `OBZERVER_VERSION=0.25.2`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -626,7 +630,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.25.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.25.2`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

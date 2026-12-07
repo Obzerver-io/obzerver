@@ -2,6 +2,11 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.25.2
+
+### Added
+- **Copy prompt for AI** on Connect an app (and the empty Overview): the steps for the language and framework you picked, as a prompt for a coding agent (Claude Code, Cursor, Copilot…). It carries your server's address, a key created on that page (an existing one can't be shown, so the agent is told to ask for it and never invent one), and the rules: configuration where the project already keeps it, the key never committed, the instrumentation loaded first, the example code applied to the app's real entry file rather than copied in.
+
 ## v0.25.1
 
 Scrubbing in the SDK, tail sampling, and more AI integrations in `@obzerver/plugin-llm`.

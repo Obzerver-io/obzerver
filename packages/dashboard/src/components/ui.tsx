@@ -121,7 +121,7 @@ export function StateTag({ kind, children }: { kind: 'good' | 'warn' | 'serious'
   return <span className="pill" style={{ color: c, borderColor: `color-mix(in srgb, ${c} 40%, transparent)`, background: `color-mix(in srgb, ${c} 10%, transparent)` }}><Icon size={11} />{children}</span>;
 }
 
-export function CopyButton({ text, label = 'Copy', className = 'btn' }: { text: string | (() => Promise<string> | string); label?: string; className?: string }) {
+export function CopyButton({ text, label = 'Copy', className = 'btn', icon }: { text: string | (() => Promise<string> | string); label?: string; className?: string; icon?: ReactNode }) {
   const [done, setDone] = useState(false);
   return (
     <button className={className} onClick={async () => {
@@ -131,7 +131,7 @@ export function CopyButton({ text, label = 'Copy', className = 'btn' }: { text: 
       }
       setDone(true); setTimeout(() => setDone(false), 1400);
     }}>
-      {done ? <Check size={13} /> : <Copy size={13} />}{done ? 'Copied' : label}
+      {done ? <Check size={13} /> : icon ?? <Copy size={13} />}{done ? 'Copied' : label}
     </button>
   );
 }

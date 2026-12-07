@@ -3,7 +3,7 @@
 // language (and Next.js) reports through the official OpenTelemetry SDKs over OTLP/HTTP.
 import { FEATURES } from '../features';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Plug, KeyRound, CircleCheck, Loader2, BookOpen } from 'lucide-react';
+import { Plug, KeyRound, CircleCheck, Loader2, BookOpen, Sparkles } from 'lucide-react';
 import { NewKeyBanner, type KeyInfo } from '../components/Keys';
 import { api, useApi, serverOrigin } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
@@ -131,6 +131,38 @@ http.ListenAndServe(":8080", otelhttp.NewHandler(mux, "server"))` },
   ] };
 }
 
+/**
+ * 0.25.2: the same steps as a prompt for a coding agent (Claude Code, Cursor, Copilot…): paste it in the app's repo and
+ * the agent installs, configures and checks it. A key created here, just now, goes in; an existing one can't be shown
+ * (keys are stored as hashes), so the agent is told to ask for it rather than make one up.
+ */
+export function aiPrompt(o: { lang: string; framework: string; steps: Step[]; endpoint: string; key: string; keyPrefix: string | null; guide?: string }): string {
+  const haveKey = !o.key.startsWith('<');
+  const lines = [
+    `Connect this ${o.framework === o.lang ? o.lang : `${o.lang} (${o.framework})`} app to Obzerver, our observability server, by following the steps below.`,
+    'Do not change the application\'s own logic: only install, configure and wire up what the steps say.',
+    '',
+    `Obzerver server: ${o.endpoint}`,
+    haveKey
+      ? `Ingest key: ${o.key}`
+      : `Ingest key: ask me for it${o.keyPrefix ? ` (it starts with ${o.keyPrefix}…)` : ''}. Never invent one, and use the placeholder <your-ingest-key> until I give it.`,
+    'Service name: use the app\'s own name (package.json, project file or folder name) instead of the "my-api" in the examples.',
+    '',
+    'Steps:',
+    ...o.steps.flatMap((s, i) => [`${i + 1}. ${s.title}`, '```', s.code, '```']),
+    '',
+    'Rules:',
+    '- Put the environment variables where this project already keeps its configuration (.env, appsettings, the Dockerfile or the deployment\'s settings). If you use a .env file, make sure it is git-ignored.',
+    '- Never commit the ingest key.',
+    '- Keep the instrumentation loading before the app\'s own code, as the steps show.',
+    '- The code in the steps is an example: apply it to this app\'s real entry file and startup command. Don\'t add the example routes or handlers.',
+    '',
+    `Check it worked: start the app, send it one request, and tell me to look at ${o.endpoint}/setup, where the app should show under "Data is arriving" within a few seconds.`,
+    ...(o.guide ? ['', `Full guide: ${o.guide}`] : []),
+  ];
+  return lines.join('\n');
+}
+
 /** Pick a language and framework, and copy what it takes. Used by the Setup page and the empty Overview. */
 export function SetupSnippets({ initial = 'node', initialFramework, title = 'Connect an app' }: { initial?: Lang; initialFramework?: string; title?: string } = {}) {
   const { data, reload } = useApi<any>('/api/settings');
@@ -145,7 +177,13 @@ export function SetupSnippets({ initial = 'node', initialFramework, title = 'Con
   const fw = fws[lang] ?? L.frameworks[0].id;
   const r = recipe(lang, fw, key, endpoint);
   return (
-    <Card title={title}>
+    <Card title={title} right={(
+      <span title="Paste it into Claude Code, Cursor, Copilot or any coding agent, in your app's repository">
+        <CopyButton className="btn btn-primary h-7" label="Copy prompt for AI"
+          icon={<Sparkles size={13} />}
+          text={() => aiPrompt({ lang: L.label, framework: L.frameworks.find((f) => f.id === fw)?.label ?? fw, steps: r.steps, endpoint, key, keyPrefix: existing?.prefix ?? null, guide: r.guide?.href })} />
+      </span>
+    )}>
       <div className="flex flex-col gap-3.5">
         <div className="flex flex-wrap items-center gap-2">
           <div className="seg">
