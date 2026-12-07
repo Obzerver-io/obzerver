@@ -1355,16 +1355,17 @@ function breakdownLinks(db: Db, w: Window, operation: string, service?: string):
 export function queries(db: Db, w: Window) {
   const s = scope(w, '', 'spans');
   // Prisma calls ("orm" spans) are queries of their own; the SQL a Prisma call ran is listed on its page, not here again.
-  const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number; error: number; orm: string | null; kind: string }>(
-    `SELECT service, system, name, statement, count, duration, trace_row, error, orm, kind FROM spans WHERE ((kind = 'db' AND via IS NULL) OR kind = 'orm') AND ${s.sql}`, ...s.args);
+  const rows = db.all<{ service: string; system: string; name: string; statement: string | null; count: number; duration: number; trace_row: number; error: number; orm: string | null; kind: string; cache_hit: number | null }>(
+    `SELECT service, system, name, statement, count, duration, trace_row, error, orm, kind, cache_hit FROM spans WHERE ((kind = 'db' AND via IS NULL) OR kind = 'orm') AND ${s.sql}`, ...s.args);
   return [...group(rows, (r) => `${r.kind}\u0000${r.service}\u0000${r.system}\u0000${r.statement || r.name}`).values()].map((g) => {
     const per = new Map<number, number>();
-    let calls = 0, errors = 0;
+    let calls = 0, errors = 0, hits = 0, lookups = 0;
     const d: number[] = [];
     for (const r of g) {
       const c = r.count || 1;
       calls += c;
       if (r.error) errors++;
+      if (r.cache_hit != null) { lookups++; hits += r.cache_hit; }
       d.push(r.duration / c);
       per.set(r.trace_row, (per.get(r.trace_row) || 0) + c);
     }
@@ -1376,6 +1377,8 @@ export function queries(db: Db, w: Window) {
       service: first.service, system: first.system, orm: g.find((r) => r.orm)?.orm ?? null, kind: first.kind, name: first.name, statement: first.statement || first.name, calls, avg: round(avg(d)), p95: round(percentile(d, 95)),
       total: round0(sum(d) * (calls / d.length), 0), traces: perList.length, perRequest: round(avg(perList), 1), maxPerRequest: maxOf(perList),
       nPlusOne: maxOf(perList) >= 10, errors, failureRate: calls ? round((errors / calls) * 100, 2) : 0,
+      // 0.25.3: cache reads that found their key, of those that said (null: not a cache read).
+      hitRatio: lookups ? round((hits / lookups) * 100, 1) : null, lookups,
     };
   }).sort((a, b) => b.total - a.total).slice(0, 200);
 }

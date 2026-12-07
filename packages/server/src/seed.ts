@@ -334,6 +334,10 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const table = sql.includes('[Orders]') ? 'Orders' : sql.includes('[Reports]') ? 'Reports' : 'Exports';
     const verb = sql.split(' ')[0];
     const deadlock = op.startsWith('POST') && chance(0.02);
+    // 0.25.3: report metadata cached in Hazelcast (spans from the wrapper in docs/dotnet.md): hits, and a SET after a miss.
+    const hzHit = op.startsWith('GET') ? chance(0.82) : null;
+    if (hzHit !== null) t.add(h, 'hazelcast GET report-meta', 'db', logn(0.7, 0.35), { system: 'hazelcast', statement: 'GET report-meta', table: 'report-meta', hit: hzHit });
+    if (hzHit === false) t.add(h, 'hazelcast SET report-meta', 'db', logn(0.9, 0.35), { system: 'hazelcast', statement: 'SET report-meta', table: 'report-meta' });
     // Its DbConnectionInterceptor reports the opens that waited (most find a free connection and report nothing).
     if (chance(0.06)) t.add(h, 'connection wait (mssql)', 'pool', logn(6, 0.7), { system: 'mssql', size: 100 });
     // Its EF Core interceptor tags each command with its connection's session ID (SqlConnection.ServerProcessId).
@@ -684,7 +688,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     if (!['GET /health', 'POST /auth/login', 'GET /products', 'GET /search'].includes(op)) {
       const auth = t.add(t.root, 'requireAuth', 'middleware', 0, undefined, { advance: false });
       t.cursor = auth.start + 0.1;
-      t.add(auth, 'redis GET', 'db', logn(0.5, 0.3), { system: 'redis', statement: 'GET' });
+      t.add(auth, 'redis GET', 'db', logn(0.5, 0.3), { system: 'redis', statement: 'GET', hit: chance(0.97) });
       t.close(auth);
     }
     poolWait(t, t.root, ts, op);
@@ -695,7 +699,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const busy = traffic(ts) > 0.85;
 
     switch (op) {
-      case 'GET /products': { const s = svc('CatalogService.list'); t.add(s, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET' }); if (chance(0.3)) q(s, 'products', 6); t.add(s, 'aggregate reviews', 'db', logn(4.5, 0.4), { system: 'mongodb', statement: MONGO.ratings, rows: 8 + Math.floor(rnd() * 16) }); t.close(s); break; }
+      case 'GET /products': { const s = svc('CatalogService.list'); t.add(s, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET', hit: chance(0.91) }); if (chance(0.3)) q(s, 'products', 6); t.add(s, 'aggregate reviews', 'db', logn(4.5, 0.4), { system: 'mongodb', statement: MONGO.ratings, rows: 8 + Math.floor(rnd() * 16) }); t.close(s); break; }
       case 'GET /products/:id': { const s = svc('CatalogService.findById'); q(s, 'product', 1.5); if (chance(0.03)) { status = 404; err = ERR.notFound; handled = true; t.close(s); break; } t.add(s, 'find reviews', 'db', logn(2.2, 0.4), { system: 'mongodb', statement: MONGO.reviews, rows: Math.floor(rnd() * 11) }); grpcOut(t, s, ts, traceId, 'GetStock', userId); t.close(s); break; }
       case 'GET /orders': {
         const s = svc('OrdersService.list');
@@ -815,7 +819,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     let clientErrors = 0;
     let err: SeedError | null = null;
     switch (operation) {
-      case 'Storefront': { const x = resolver(op, 'Query.products'); t.add(x, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET' }); if (chance(0.35)) q(x, 'products', 6); t.close(x, 0.1); break; }
+      case 'Storefront': { const x = resolver(op, 'Query.products'); t.add(x, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET', hit: chance(0.91) }); if (chance(0.35)) q(x, 'products', 6); t.close(x, 0.1); break; }
       case 'ProductDetail': { const x = resolver(op, 'Query.product'); q(x, 'product', 1.5); t.close(x, 0.1); const rv = resolver(op, 'Product.reviews'); t.add(rv, 'SELECT reviews', 'db', logn(2.2, 0.4), { system: 'postgres', statement: 'SELECT rating FROM reviews WHERE product_id = ?' }); t.close(rv, 0.1); break; }
       case 'OrderHistory': {
         if (!userId) { clientErrors++; const me = resolver(op, 'Query.me'); t.close(me, 0.05); break; }
@@ -837,7 +841,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         if (version === '1.5.0' && chance(0.25)) { errors++; err = ERR.coupon; x.error = ERR.coupon.message; }
         t.close(x, 0.1); break;
       }
-      default: { const x = resolver(op, 'Query.categories'); t.add(x, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET' }); t.close(x, 0.05); break; }
+      default: { const x = resolver(op, 'Query.categories'); t.add(x, 'redis GET', 'db', logn(0.4, 0.3), { system: 'redis', statement: 'GET', hit: chance(0.91) }); t.close(x, 0.05); break; }
     }
     t.close(op, 0.2);
     if (errors) op.error = err!.message;

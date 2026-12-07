@@ -336,6 +336,8 @@ const exceptionMessage = (s: OtelSpan): string | null => {
 };
 
 /** Our system names for OpenTelemetry's (microsoft.sql_server is mssql). */
+/** Key-value stores and caches named by operation and map/bucket rather than by a statement (0.25.3). */
+const KV_SYSTEMS = new Set(['hazelcast', 'memcached', 'aerospike', 'couchbase', 'ignite', 'geode', 'infinispan', 'coherence', 'valkey', 'dragonfly']);
 const dbSystem = (system: string) => (system === 'microsoft.sql_server' || system === 'sqlserver' ? 'mssql' : system);
 
 /**
@@ -418,7 +420,16 @@ function spanOf(s: OtelSpan): { kind: SpanKind; name: string; attrs: Attrs } {
     if (system === 'mongodb') {
       return { kind: 'db', name: op ? `${op}${table ? ` ${table}` : ''}` : s.name, attrs: { system, statement: statement ?? (op ? `${table ?? '?'}.${op}()` : undefined), table } };
     }
-    if (system === 'redis') return { kind: 'db', name: statement ? `redis ${statement.split(' ')[0].toUpperCase()}` : s.name, attrs: { system, statement: statement?.split(' ')[0].toUpperCase(), table } };
+    // 0.25.3: a cache read says whether it found its key (cache.hit, or db.response.hit), for the hit ratio on Queries.
+    const hitRaw = first(a, 'cache.hit', 'db.response.hit', 'obzerver.cache.hit');
+    const hit = typeof hitRaw === 'boolean' ? hitRaw : hitRaw === 'true' ? true : hitRaw === 'false' ? false : undefined;
+    if (system === 'redis') return { kind: 'db', name: statement ? `redis ${statement.split(' ')[0].toUpperCase()}` : s.name, attrs: { system, statement: statement?.split(' ')[0].toUpperCase(), table, ...(hit !== undefined ? { hit } : {}) } };
+    // 0.25.3: Hazelcast (and other key-value caches): named by operation and map, like Redis by command; the key is never kept.
+    if (KV_SYSTEMS.has(system)) {
+      const operation = (op ?? s.name.split(' ')[0] ?? 'call').toUpperCase();
+      const map = table ?? null;
+      return { kind: 'db', name: `${system} ${operation}${map ? ` ${map}` : ''}`, attrs: { system, statement: `${operation}${map ? ` ${map}` : ''}`, table: map ?? undefined, ...(hit !== undefined ? { hit } : {}) } };
+    }
     // SQL: values taken out, named like the Node SDK names queries (SELECT orders).
     const shape = statement ? sqlShape(statement, system) : null;
     const sqlSystem = dbSystem(system);

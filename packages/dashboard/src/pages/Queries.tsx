@@ -29,7 +29,7 @@ export default function Queries() {
           {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Spinner /> : (
             <DataTable rows={q.data} initialSort="total" rowKey={(r: any) => r.id}
               onRow={(r: any) => nav(link(`/queries/${r.id}`))}
-              empty={<Empty title="No queries recorded">Prisma, pg, postgres.js, mysql2, SQL Server, SQLite, Turso, Neon, PlanetScale, MongoDB and ioredis are instrumented automatically when installed.</Empty>}
+              empty={<Empty title="No queries recorded">Prisma, pg, postgres.js, mysql2, SQL Server, SQLite, Turso, Neon, PlanetScale, MongoDB and ioredis are instrumented automatically when installed; other languages' queries (and caches such as Hazelcast) arrive over OpenTelemetry.</Empty>}
               cols={[
                 { key: 'st', label: 'Statement', render: (r: any) => (
                   <div className="max-w-[640px]">
@@ -41,6 +41,9 @@ export default function Queries() {
                 { key: 'svc', label: 'Application', sort: (r: any) => r.service, render: (r: any) => <span className="text-ink2">{r.service}</span> },
                 { key: 'calls', label: 'Calls', num: true, sort: (r: any) => r.calls, render: (r: any) => num(r.calls) },
                 { key: 'per', label: 'Per request', num: true, sort: (r: any) => r.perRequest, render: (r: any) => <span title={`max ${r.maxPerRequest} in one request`} style={{ color: r.nPlusOne ? '#ffb38a' : undefined }}>{num(r.perRequest)} <span className="text-mute text-[11px]">max {r.maxPerRequest}</span></span> },
+                // 0.25.3: cache reads (Redis GETs, Hazelcast…) that found their key; only when some query reports it.
+                ...((q.data as any[]).some((r) => r.hitRatio != null) ? [{ key: 'hit', label: 'Hit ratio', num: true, sort: (r: any) => r.hitRatio ?? -1, render: (r: any) => r.hitRatio == null ? <span className="text-mute">—</span>
+                  : <span title={`${num(r.lookups)} reads that said whether they found the key`} style={{ color: r.hitRatio >= 80 ? '#5fd38a' : r.hitRatio >= 50 ? '#ffc35a' : '#ff8a8a' }}>{pct(r.hitRatio)}</span> }] : []),
                 { key: 'err', label: 'Failures', num: true, sort: (r: any) => r.errors ?? 0, render: (r: any) => r.errors ? <span style={{ color: '#ff8a8a' }}>{num(r.errors)} <span className="text-[11px]">({pct(r.failureRate)})</span></span> : <span className="text-mute">0</span> },
                 { key: 'avg', label: 'Avg', num: true, sort: (r: any) => r.avg, render: (r: any) => ms(r.avg) },
                 { key: 'p95', label: 'p95', num: true, sort: (r: any) => r.p95, render: (r: any) => ms(r.p95) },

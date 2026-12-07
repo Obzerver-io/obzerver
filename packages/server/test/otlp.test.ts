@@ -353,3 +353,33 @@ test('a SQL Server query from .NET: shape, name, system, and an error from its n
   assert.equal((db[0].attrs as Json).rows, 3);
   assert.equal(db[1].error, 'SQL Server: deadlock: the transaction was chosen as the deadlock victim');
 });
+
+test('0.25.3: Hazelcast over OpenTelemetry is a cache: named by operation and map, never the key; hits and misses make a hit ratio on Queries', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const spans = makeSpans((tracer) => {
+    const t = Date.now() - 2000;
+    const root = tracer.startSpan('GET /products/{id}', { kind: SpanKind.SERVER, startTime: t, attributes: { 'http.request.method': 'GET', 'http.route': '/products/{id}', 'url.path': '/products/7', 'http.response.status_code': 200 } });
+    const ctx = trace.setSpan(context.active(), root);
+    // As the wrapper in docs/dotnet.md makes them: db.system.name hazelcast, the operation, the map, and whether it found the key.
+    const hz = (op: string, map: string, at: number, hit?: boolean) => tracer.startSpan(`${op} ${map}`, { kind: SpanKind.CLIENT, startTime: t + at, attributes: {
+      'db.system.name': 'hazelcast', 'db.operation.name': op, 'db.collection.name': map, 'server.address': 'hz-cluster', ...(hit === undefined ? {} : { 'cache.hit': hit }) } }, ctx).end(t + at + 1);
+    hz('GET', 'products', 1, true); hz('GET', 'products', 3, true); hz('GET', 'products', 5, false); hz('SET', 'products', 7);
+    hz('GET', 'carts', 9, false);
+    tracer.startSpan('GET', { kind: SpanKind.CLIENT, startTime: t + 11, attributes: { 'db.system': 'redis', 'db.statement': 'GET session:abc', 'cache.hit': 'true' } }, ctx).end(t + 12);
+    root.end(t + 20);
+  });
+  const res = await srv.app.inject({ method: 'POST', url: '/v1/traces', payload: Buffer.from(ProtobufTraceSerializer.serializeRequest(spans)!), headers: { 'content-type': 'application/x-protobuf', 'x-obzerver-key': 'k' } });
+  assert.equal(res.statusCode, 200);
+  await new Promise((r) => setTimeout(r, GRACE_MS + 700));
+  const id = srv.db.get<{ id: number }>("SELECT id FROM traces WHERE name = 'GET /products/{id}'")!.id;
+  const detail = (await srv.app.inject({ url: `/api/executions/${id}` })).json() as Json;
+  const names = (detail.waterfall.spans as Json[]).filter((s) => s.kind === 'db').map((s) => [s.name, s.attrs.system, s.attrs.hit ?? null]);
+  assert.deepEqual(names, [['hazelcast GET products', 'hazelcast', true], ['hazelcast GET products', 'hazelcast', true], ['hazelcast GET products', 'hazelcast', false], ['hazelcast SET products', 'hazelcast', null], ['hazelcast GET carts', 'hazelcast', false], ['redis GET', 'redis', true]]);
+  const q = (await srv.app.inject({ url: '/api/queries?range=3600000' })).json() as Json[];
+  const row = (st: string) => q.find((r) => r.statement === st)!;
+  assert.deepEqual([row('GET products').system, row('GET products').calls, row('GET products').hitRatio, row('GET products').lookups], ['hazelcast', 3, 66.7, 3]);
+  assert.equal(row('SET products').hitRatio, null, 'a write is not a read');
+  assert.equal(row('GET carts').hitRatio, 0);
+  assert.equal(row('GET').hitRatio, 100, 'Redis over OpenTelemetry, with cache.hit as a string');
+  await srv.app.close();
+});

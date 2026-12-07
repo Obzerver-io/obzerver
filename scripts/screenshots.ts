@@ -193,6 +193,11 @@ async function main() {
   });
   // Queries: Prisma calls beside plain SQL (with the ORM that sent it), and a Prisma call in a loop with the SQL it runs.
   await shot('queries', '/queries?range=24h');
+  // 0.25.3: a cache on Queries: the .NET reports API's Hazelcast reads, with their hit ratio, next to its SQL.
+  await shot('queries-cache', '/queries?range=24h&service=reports-api', async () => {
+    await page.locator('table').last().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+    await wait(400);
+  });
   await shot('query-prisma', '/queries?range=24h&service=accounts-api', async () => {
     await page.locator('tbody tr', { hasText: 'Payment.findFirst' }).first().click();
     await page.locator('text=SQL it runs').first().waitFor();

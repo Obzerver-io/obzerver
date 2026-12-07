@@ -177,6 +177,73 @@ spans (`OpenTelemetry.Instrumentation.SqlClient` 1.15 and later):
 Without it, a session still leads to the app when the app's `service.instance.id` is `<host>:<process id>` (what SQL
 Server keeps for each session), but not to the request.
 
+## Hazelcast (0.25.3)
+
+The Hazelcast .NET client doesn't emit traces, so its calls don't show on their own: a slow cache read is just time
+inside the handler. A small wrapper makes each call a span that Obzerver treats as a cache read or write:
+
+- the waterfall shows `hazelcast GET products` inside the request, with its time and whether it found the key;
+- **Queries** lists each map and operation with its calls per request, p95, N+1 suspects and **hit ratio**.
+
+![Hazelcast on Queries: the map's reads with their hit ratio, next to the SQL](screenshots/queries-cache.png)
+
+```csharp
+using System.Diagnostics;
+using Hazelcast.DistributedObjects;
+
+/// Hazelcast calls as spans: the operation and the map, whether a read found its key; never the key or the value.
+public sealed class TracedMap<TKey, TValue>
+{
+    static readonly ActivitySource Source = new("App.Hazelcast");
+    readonly IHMap<TKey, TValue> _map;
+    public TracedMap(IHMap<TKey, TValue> map) => _map = map;
+
+    public async Task<TValue?> GetAsync(TKey key)
+    {
+        using var a = Start("GET");
+        var value = await _map.GetAsync(key);
+        a?.SetTag("cache.hit", value is not null);
+        return value;
+    }
+
+    public async Task SetAsync(TKey key, TValue value, TimeSpan ttl)
+    {
+        using var a = Start("SET");
+        await _map.SetAsync(key, value, ttl);
+    }
+
+    public async Task RemoveAsync(TKey key)
+    {
+        using var a = Start("REMOVE");
+        await _map.RemoveAsync(key);
+    }
+
+    Activity? Start(string op)
+    {
+        var a = Source.StartActivity($"{op} {_map.Name}", ActivityKind.Client);
+        a?.SetTag("db.system.name", "hazelcast");
+        a?.SetTag("db.operation.name", op);
+        a?.SetTag("db.collection.name", _map.Name);
+        return a;
+    }
+}
+```
+
+Use it where the app gets its maps, `new TracedMap<string, Product>(await client.GetMapAsync<string, Product>("products"))`, and
+add its source next to the other instrumentation in `Program.cs`:
+
+```csharp
+.WithTracing(t => t.AddSource("App.Hazelcast") /* , the rest as above */)
+```
+
+If the app already reads the cache through its own interface registered in DI (an `IProductCache`, say), put the spans
+in that class, or register a decorator for it once with Scrutor's `services.Decorate<IProductCache, TracedProductCache>()`,
+and the rest of the code doesn't change.
+
+Any span with `db.system.name` set to `hazelcast` (or `memcached`, `aerospike`, `couchbase`, `ignite`…) and a
+`cache.hit` tag gets the same treatment, so other caches and languages work the same way. Hazelcast doesn't appear on
+the Databases list (that list comes from versions the Node SDK reports).
+
 ## Users and tenants
 
 Set them on the request's span, for example in middleware after authentication:

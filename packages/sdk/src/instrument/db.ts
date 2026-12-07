@@ -173,6 +173,9 @@ export function patchMysql2(mysql: unknown): boolean {
   return patched;
 }
 
+/** Redis commands that read one key: a nil reply means the key wasn't there (0.25.3). */
+const CACHE_READS = new Set(['GET', 'GETEX', 'GETDEL', 'HGET', 'JSON.GET']);
+
 export function patchIoredis(Redis: unknown): boolean {
   const mod = Redis as { default?: unknown } & { prototype?: { sendCommand?: AnyFn } };
   const R = (mod.default || mod) as { prototype?: { sendCommand?: AnyFn } };
@@ -183,7 +186,9 @@ export function patchIoredis(Redis: unknown): boolean {
     const span = command?.name ? dbSpan('redis', String(command.name).toUpperCase(), { host: this.options?.host }) : null;
     const out = orig.call(this, command, ...rest);
     if (span) {
-      if (isThenable(command?.promise)) command!.promise.then(() => span.finish(), (e: unknown) => span.fail(e).finish());
+      // 0.25.3: a single-key read says whether it found the key (nil reply = miss), for the hit ratio on Queries.
+      const read = CACHE_READS.has(String(command!.name).toUpperCase());
+      if (isThenable(command?.promise)) command!.promise.then((reply: unknown) => { if (read) span.attrs.hit = reply != null; span.finish(); }, (e: unknown) => span.fail(e).finish());
       else span.finish();
     }
     return out;

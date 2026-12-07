@@ -341,7 +341,7 @@ export class Db {
     // Telemetry rows carry the environment they came from (0.11.1), so every view can filter by it.
     const ENV: Array<[string, string]> = [['env', 'TEXT']];
     const add: Record<string, Array<[string, string]>> = {
-      traces: [...ENV, ['tenant_id', 'TEXT'], ['rpc_code', 'INTEGER']], spans: [...ENV, ['status', 'INTEGER'], ['rows', 'INTEGER'], ['error_text', 'TEXT'], ['rpc_code', 'INTEGER'], ['orm', 'TEXT'], ['via', 'TEXT'], ['pool_waiting', 'INTEGER'], ['pool_size', 'INTEGER'], ['session_id', 'INTEGER']],
+      traces: [...ENV, ['tenant_id', 'TEXT'], ['rpc_code', 'INTEGER']], spans: [...ENV, ['status', 'INTEGER'], ['rows', 'INTEGER'], ['error_text', 'TEXT'], ['rpc_code', 'INTEGER'], ['orm', 'TEXT'], ['via', 'TEXT'], ['pool_waiting', 'INTEGER'], ['pool_size', 'INTEGER'], ['session_id', 'INTEGER'], ['cache_hit', 'INTEGER']],
       // 0.21.1: anomalies that happened together share a group; links say why.
       // 0.22.2: where reading SQL Server's deadlock reports got to.
       mssql_servers: [['dl_file', 'TEXT'], ['dl_offset', 'INTEGER']],

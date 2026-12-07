@@ -2,6 +2,20 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.25.3
+
+Caches on the Queries page.
+
+### Added
+- **Cache hit ratio** on Queries: the share of reads that found their key, per statement, coloured (green from 80%, amber from 50%). The column shows once any query reports it.
+- **Redis reads say hit or miss**, with no setup: ioredis `GET`, `GETEX`, `GETDEL`, `HGET` and `JSON.GET` mark a nil reply as a miss. Keys and values are still never recorded.
+- **Hazelcast over OpenTelemetry**: spans with `db.system.name` `hazelcast` (and other key-value caches: Memcached, Aerospike, Couchbase, Ignite, Valkey…) are database spans named by operation and map (`hazelcast GET products`), never by key, with `cache.hit` (or `db.response.hit`) as hit or miss. The same tag works on Redis spans from other languages.
+- `docs/dotnet.md`: a Hazelcast section, with the wrapper that makes the client's calls spans (the Hazelcast .NET client emits none of its own).
+- The demo's .NET reports API caches report metadata in Hazelcast, and its shop's Redis reads have hits and misses.
+
+### Changed
+- Queries' empty state mentions queries and caches that arrive over OpenTelemetry.
+
 ## v0.25.2
 
 ### Added
