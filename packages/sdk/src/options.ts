@@ -95,7 +95,7 @@ export interface ObzerverOptions {
   graphql?: GraphqlOptions;
   instrument?: Partial<Record<InstrumentationName, boolean>>;
   /**
-   * LLM calls (OpenAI, Anthropic, Google GenAI, the Vercel AI SDK, and OpenAI-compatible APIs), 0.23.0. Tokens and
+   * LLM calls, recorded by @obzerver/plugin-llm (install it; 0.25.0) from OpenAI, Anthropic, Google GenAI, the Vercel AI SDK and OpenAI-compatible APIs. Tokens and
    * timing are always recorded; the conversation (prompts, responses, tool calls) is sent with sampled traces unless
    * `captureContent` is false, with secrets masked and at most `maxContentChars` (default 32000) per call.
    * `detectSecrets` (default true, 0.23.2) reports secrets found in prompts sent to a provider, and in its responses,

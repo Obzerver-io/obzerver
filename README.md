@@ -235,7 +235,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.24.1`), the minor line (`0.24`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.25.0`), the minor line (`0.24`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -253,7 +253,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.24.1`.
+- **Pinning a version:** `OBZERVER_VERSION=0.25.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -533,7 +533,7 @@ All source is TypeScript (`strict`).
 
 ```
 packages/sdk         @obzerver/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
-packages/plugin-llm  @obzerver/plugin-llm: LLM calls, a plugin for @obzerver/node (src/capture.ts and src/plugin.ts are also built into the SDK until 0.25)
+packages/plugin-llm  @obzerver/plugin-llm: LLM calls, a plugin for @obzerver/node (the only LLM capture since 0.25.0)
 packages/server      @obzerver/server: Fastify collector, query API, projects, alerts, issues, trackers, MCP, demo seeder (ESM, dist/)
 packages/dashboard   React + Vite + Tailwind + Recharts UI, built into packages/server/public
 packages/demo        the live demo: dashboard + server in the browser behind a Mock Service Worker (static site)
@@ -624,7 +624,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.24.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.25.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

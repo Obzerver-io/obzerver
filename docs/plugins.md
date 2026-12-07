@@ -15,7 +15,7 @@ npm i @obzerver/plugin-llm
 
 Nothing else. At start, `@obzerver/node` loads every installed `@obzerver/plugin-*` package it finds, looking from
 the app's folder up, the way `require` does. Plugins are released with the SDK, so keep both on the same version
-(`@obzerver/node@0.24.x` with `@obzerver/plugin-llm@0.24.x`). If they differ, the SDK says so once at start.
+(`@obzerver/node@0.25.x` with `@obzerver/plugin-llm@0.25.x`). If they differ, the SDK says so once at start.
 
 To pass a plugin options, list it yourself. A plugin you list wins over the same one found installed:
 
@@ -50,13 +50,20 @@ Plugins only change what your app sends. The server and the dashboard already kn
 once a project uses it: **LLM calls** joins the sidebar with the first call, and **SQL Server** once a server is
 added. Until then, **Connect an app** says how to start.
 
-## Moving from 0.23
+## Moving from 0.23 or 0.24
 
-In 0.23, LLM calls were recorded by `@obzerver/node` itself. In 0.24 that still works: the copy built into the SDK is
-used when `@obzerver/plugin-llm` isn't installed, and it says once:
+In 0.23, LLM calls were recorded by `@obzerver/node` itself, and 0.24 still had a copy built in. **Since 0.25.0 they are
+recorded only by `@obzerver/plugin-llm`**: without it, no LLM calls are recorded. Install it next to the SDK:
+
+```bash
+npm i @obzerver/node@latest @obzerver/plugin-llm@latest
+```
+
+If your app has `openai`, `@anthropic-ai/sdk`, `@google/genai` or `ai` installed but not the plugin, the SDK says once at start:
 
 ```
-[obzerver] [llm] LLM calls are recorded by the copy built into @obzerver/node, which is removed in 0.25: `npm i @obzerver/plugin-llm` to keep recording them.
+[obzerver] found openai but not @obzerver/plugin-llm, so LLM calls aren't recorded. To record them: npm i @obzerver/plugin-llm
 ```
 
-Install the plugin before 0.25. Your options (`llm: { captureContent, maxContentChars, detectSecrets }`, `instrument.llm`) work unchanged with it.
+Your options (`llm: { captureContent, maxContentChars, detectSecrets }`, `instrument.llm`) work unchanged with the plugin.
+Nothing changes on the server: calls already recorded stay.

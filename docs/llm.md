@@ -10,7 +10,7 @@ Obzerver records every call your app makes to a large language model. For each c
 npm i @obzerver/plugin-llm
 ```
 
-The [plugin](plugins.md) loads on its own next to `@obzerver/node` (0.24 or later). It catches LLM calls made with
+The [plugin](plugins.md) loads on its own next to `@obzerver/node`, on the same version. Since 0.25.0 it is the only way to record LLM calls from Node.js: `@obzerver/node` has no LLM code of its own, and tells you once if it finds an LLM SDK without the plugin. It catches LLM calls made with
 `fetch`, so these work as they are:
 
 | Library | Calls caught |

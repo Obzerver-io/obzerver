@@ -4,7 +4,7 @@
 import { llmTargetOf, recordOf, applyResponse, StreamReader, errorOf, contentFor, secretsIn, type LlmRecord } from './capture';
 import type { ObzerverPlugin, PluginApi } from './api';
 
-export const PLUGIN_VERSION = '0.24.1';
+export const PLUGIN_VERSION = '0.25.0';
 
 export interface LlmPluginOptions {
   /** Keep the conversation (prompts, responses, tool calls) with each call. Default: the SDK's `llm.captureContent` (true). */
@@ -13,8 +13,6 @@ export interface LlmPluginOptions {
   maxContentChars?: number;
   /** Report secrets found in prompts and responses to Secret leaks. Default: the SDK's `llm.detectSecrets` (true). */
   detectSecrets?: boolean;
-  /** @internal The copy built into @obzerver/node says once that it is moving to @obzerver/plugin-llm. */
-  builtIn?: boolean;
 }
 
 export function llm(opts: LlmPluginOptions = {}): ObzerverPlugin {
@@ -28,15 +26,9 @@ function setup(api: PluginApi, opts: LlmPluginOptions): void {
     maxContentChars: Math.max(1000, opts.maxContentChars ?? api.options.llm.maxContentChars),
     detectSecrets: opts.detectSecrets ?? api.options.llm.detectSecrets,
   };
-  let told = !opts.builtIn;
   api.onFetch((call) => {
     const t = llmTargetOf(call.url, call.method);
-    if (!t) return undefined;
-    if (!told) {
-      told = true;
-      api.log('LLM calls are recorded by the copy built into @obzerver/node, which is removed in 0.25: `npm i @obzerver/plugin-llm` to keep recording them.');
-    }
-    return record(api, o, call, t);
+    return t ? record(api, o, call, t) : undefined;
   });
 }
 

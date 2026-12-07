@@ -2,6 +2,27 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.25.0
+
+LLM capture now lives only in `@obzerver/plugin-llm`.
+
+### Breaking
+- **`@obzerver/node` no longer records LLM calls by itself.** The copy built in since 0.23 (and kept in 0.24 as a fallback) is gone. Install the plugin next to the SDK: `npm i @obzerver/plugin-llm`. It loads on its own, and the `llm` and `instrument.llm` options work unchanged. Without it, no LLM calls are recorded.
+
+### Added
+- **Install hint:** if the app has `openai`, `@anthropic-ai/sdk`, `@google/genai` or `ai` installed but not the plugin, the SDK says once at start which it found and the command to run. With `plugins: false` it stays quiet.
+
+### Changed
+- `@obzerver/node` is smaller: no LLM code. The LLM test suite (real openai, @anthropic-ai/sdk, @google/genai and Vercel AI SDK calls against a stand-in provider) moved to the plugin, with those libraries as the plugin's dev dependencies only.
+- The 0.24 notice ("recorded by the copy built into @obzerver/node…") is gone.
+- `@obzerver/node` goes from 114 files (144 KB) to 105 (130 KB).
+
+### Fixed
+- The `@obzerver/node`, `@obzerver/plugin-llm` and `@obzerver/server` builds clear `dist` first. Before, files from an earlier build stayed and were published with the package.
+
+### Upgrading
+- `npm i @obzerver/node@0.25 @obzerver/plugin-llm@0.25`, same version for both. Nothing changes on the server, and calls already recorded stay.
+
 ## v0.24.1
 
 Real LLM costs: what the providers billed, not only what tokens times list price comes to.

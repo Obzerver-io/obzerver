@@ -1,4 +1,4 @@
-// 0.23.0. LLM calls through the real SDKs: OpenAI (chat completions and responses), Anthropic, Google GenAI and the
+// @obzerver/plugin-llm (0.23.0; its own package since 0.24.0, the only copy since 0.25.0). LLM calls through the real SDKs: OpenAI (chat completions and responses), Anthropic, Google GenAI and the
 // Vercel AI SDK, streaming and not, against a local stand-in for the providers' APIs that answers the way they do
 // (JSON, or server-sent events). Each call becomes an llm span with the conversation, tokens and timing, and a usage
 // record, inside a trace or not.
@@ -8,8 +8,8 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import type { IngestPayload, WireTrace, WireSpan, WireLlmCall, WireSecret } from '../dist/protocol.js';
-import type { Obzerver } from '../dist/index.js';
+import type { IngestPayload, WireTrace, WireSpan, WireLlmCall, WireSecret } from '../../sdk/dist/protocol.js';
+import type { Obzerver } from '../../sdk/dist/index.js';
 
 const require = createRequire(import.meta.url);
 const traces: WireTrace[] = [];
@@ -113,14 +113,11 @@ before(async () => {
   await new Promise<void>((r) => collector.listen(0, () => r()));
   await new Promise<void>((r) => provider.listen(0, () => r()));
   base = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
-  obzerver = (require('../dist/index.js') as { default: Obzerver }).default;
-  // 0.24.0: the same tests run twice: here on the copy built into @obzerver/node (no plugins), and from
-  // @obzerver/plugin-llm's tests with the plugin found on its own (OBZERVER_TEST_LLM=plugin).
-  const viaPlugin = process.env.OBZERVER_TEST_LLM === 'plugin';
+  obzerver = (require('@obzerver/node') as { default: Obzerver }).default;
+  // The plugin isn't passed in: @obzerver/node finds @obzerver/plugin-llm in node_modules on its own, as in an app.
   const err = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => { stderr += String(chunk); return (err as (...a: unknown[]) => boolean)(chunk, ...rest); }) as typeof process.stderr.write;
-  obzerver.init({ appKey: 'k', endpoint: `http://127.0.0.1:${(collector.address() as AddressInfo).port}`, serviceId: 'llm-svc', flushInterval: 60000, runtimeMetricsInterval: 60000, tracesSampleRate: 1,
-    ...(viaPlugin ? {} : { plugins: false as const }) });
+  obzerver.init({ appKey: 'k', endpoint: `http://127.0.0.1:${(collector.address() as AddressInfo).port}`, serviceId: 'llm-svc', flushInterval: 60000, runtimeMetricsInterval: 60000, tracesSampleRate: 1 });
 });
 after(async () => { await obzerver.agent?.shutdown(); collector.close(); provider.close(); });
 
@@ -285,14 +282,8 @@ test('0.23.2: each call says whose it was (user, tenant); a secret in a prompt o
   assert.ok(secrets.some((x) => x.source === 'llm-prompt' && x.operation === 'support-agent' && x.rule === 'card'), 'the first test\'s card number was reported too');
 });
 
-test('0.24.0: which copy recorded the calls, and the notice about moving', () => {
+test('0.25.0: recorded by @obzerver/plugin-llm, found on its own; no install hint', () => {
   const plugins = (obzerver.agent as unknown as { plugins: string[] }).plugins;
-  const notice = /removed in 0\.25: `npm i @obzerver\/plugin-llm`/g;
-  if (process.env.OBZERVER_TEST_LLM === 'plugin') {
-    assert.ok(plugins.some((p) => p.startsWith('llm@')), `the plugin was found and loaded: ${plugins}`);
-    assert.equal((stderr.match(notice) ?? []).length, 0, 'no notice with the plugin installed');
-  } else {
-    assert.deepEqual(plugins, [], 'plugins: false: nothing found or loaded');
-    assert.equal((stderr.match(notice) ?? []).length, 1, 'the built-in copy says once that it is moving');
-  }
+  assert.ok(plugins.some((p) => p.startsWith('llm@')), `the plugin was found and loaded: ${plugins}`);
+  assert.doesNotMatch(stderr, /npm i @obzerver\/plugin-llm/, 'no hint with the plugin installed');
 });

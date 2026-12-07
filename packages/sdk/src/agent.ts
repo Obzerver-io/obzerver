@@ -11,8 +11,7 @@ import { als, Trace, nowMs, parseTraceparent, currentTrace, currentSpan, isThena
 import { createRedactor, type Redactor } from './redact';
 import { buildError, statusOf } from './errors';
 import { patchServers, patchClients, patchFetch } from './instrument/http';
-import { loadPlugins, fetchHooks } from './plugins';
-import { llm as llmPlugin } from './llm/plugin';
+import { loadPlugins, fetchHooks, llmHint } from './plugins';
 import { instrumentExpress } from './instrument/express';
 import { instrumentFastify } from './instrument/fastify';
 import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
@@ -268,10 +267,13 @@ export class Agent implements AgentHooks {
     };
     this.loadSpool();
     if (o.instrument.http) { patchServers(this); patchClients(this); }
-    // 0.24.0: plugins, given in options or installed (@obzerver/plugin-*), before the patches they hook into. Until 0.25
-    // LLM capture is also built in: used when @obzerver/plugin-llm isn't there, and says once that it is moving.
+    // Plugins, given in options or installed (@obzerver/plugin-*), before the patches they hook into. 0.25.0: LLM capture
+    // lives only in @obzerver/plugin-llm; an app with an LLM SDK but without the plugin is told once.
     const plugins = loadPlugins(this, SDK_VERSION, o.plugins, this.cwd);
-    if (o.instrument.llm && !plugins.some((p) => p.name === 'llm')) loadPlugins(this, SDK_VERSION, [llmPlugin({ builtIn: true })], this.cwd, false);
+    if (o.plugins !== false && o.instrument.llm && !plugins.some((p) => p.name === 'llm')) {
+      const hint = llmHint(this.cwd);
+      if (hint) this.log(hint);
+    }
     this.plugins = plugins.map((p) => `${p.name}@${p.version}`);
     if (o.instrument.fetch || fetchHooks.length) patchFetch(this);
     if (o.forwardLogs && o.instrument.console) patchConsole(this);

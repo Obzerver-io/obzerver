@@ -1,5 +1,4 @@
-// @obzerver/plugin-llm: the whole LLM suite (real openai, @anthropic-ai/sdk, @google/genai and Vercel AI SDK calls
-// against a fake provider) with the plugin found in node_modules on its own; then the plugin model itself.
+// @obzerver/plugin-llm: the plugin model itself (the LLM calls through the real SDKs are in llm.test.mts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,13 +10,16 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 
-process.env.OBZERVER_TEST_LLM = 'plugin';
-await import('../../sdk/test/llm.test.mts');
-
-test('the two copies of the plugin are the same code (until the built-in one goes, in 0.25)', () => {
-  for (const f of ['capture.ts', 'plugin.ts']) {
-    assert.equal(fs.readFileSync(path.join(here, '../src', f), 'utf8'), fs.readFileSync(path.join(here, '../../sdk/src/llm', f), 'utf8'), `${f} differs: change both`);
-  }
+test('0.25.0: @obzerver/node has no LLM code of its own; without the plugin, an app with an LLM SDK is told once how to get it', () => {
+  assert.equal(fs.existsSync(path.join(here, '../../sdk/src/llm')), false, 'the built-in copy is gone');
+  assert.equal(fs.existsSync(path.join(here, '../../sdk/dist/llm')), false, 'and no stale build of it ships: the build clears dist first');
+  const sdkPkg = JSON.parse(fs.readFileSync(path.join(here, '../../sdk/package.json'), 'utf8')) as { dependencies?: Record<string, string> };
+  assert.ok(!Object.keys(sdkPkg.dependencies ?? {}).includes('@obzerver/plugin-llm'), 'not pulled in by the SDK');
+  const { llmHint } = require('../../sdk/dist/plugins.js') as typeof import('../../sdk/dist/plugins.js');
+  // This repo has openai, @anthropic-ai/sdk, @google/genai and ai installed (dev dependencies of these tests).
+  assert.match(llmHint(here) ?? '', /^found openai, @anthropic-ai\/sdk, @google\/genai, ai but not @obzerver\/plugin-llm.*npm i @obzerver\/plugin-llm$/);
+  // An app without any of them: nothing to say.
+  assert.equal(llmHint(fs.mkdtempSync(path.join(os.tmpdir(), 'obz-'))), null);
 });
 
 test('its version is the package version, and the package exports the plugin as default', () => {

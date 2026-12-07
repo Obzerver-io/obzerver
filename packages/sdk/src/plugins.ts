@@ -136,6 +136,20 @@ export function discover(cwd: string): Array<{ pkg: string; plugin: ObzerverPlug
   return [...found.entries()].map(([pkg, plugin]) => ({ pkg, plugin }));
 }
 
+/** The LLM SDKs @obzerver/plugin-llm records. */
+const LLM_SDKS = ['openai', '@anthropic-ai/sdk', '@google/genai', 'ai'];
+
+/**
+ * 0.25.0: LLM capture moved out of @obzerver/node. If the app can load an LLM SDK but the plugin isn't installed, the
+ * line to log once (null when there is nothing to say).
+ */
+export function llmHint(cwd: string): string | null {
+  const req = createRequire(path.join(cwd, 'noop.js'));
+  const has = LLM_SDKS.filter((m) => { try { req.resolve(`${m}/package.json`); return true; } catch { try { req.resolve(m); return true; } catch { return false; } } });
+  if (!has.length) return null;
+  return `found ${has.join(', ')} but not @obzerver/plugin-llm, so LLM calls aren't recorded. To record them: npm i @obzerver/plugin-llm`;
+}
+
 /** The minor line a version belongs to ("0.24.1" -> "0.24"): plugins are released with the SDK, in lockstep. */
 const line = (v: string) => v.split('.').slice(0, 2).join('.');
 
