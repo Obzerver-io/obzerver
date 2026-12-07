@@ -87,7 +87,7 @@ test('Simple mode: health, what broke, what changed, what to do', async (t) => {
   await t.test('alert switches and where to send them', async () => {
     const a = await get('/api/simple/alerts');
     const on = Object.fromEntries(a.presets.map((p: Json) => [p.id, p.enabled]));
-    assert.deepEqual(on, { down: true, errors: true, slow: true, new_error: true, secret: true, jobs: false });
+    assert.deepEqual(on, { down: true, errors: true, slow: true, new_error: true, secret: true, llm_cost: false, jobs: false }, 'the demo makes LLM calls: its switch is offered');
     assert.equal(a.emailReady, false);
     assert.equal((await send('POST', '/api/simple/alerts/test')).statusCode, 400, 'nothing to test without a channel');
 

@@ -5,7 +5,7 @@ import { bytes, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, Ago } from '../components/ui';
 import { IntegrationsSummary } from './Integrations';
 import { LlmPricesCard, LlmContentCard } from '../components/LlmPrices';
-import { useLinkQS } from '../lib/ctx';
+import { useLinkQS, useWin } from '../lib/ctx';
 import { Link } from 'react-router-dom';
 
 /** Kept for older imports: connecting an app lives on the Setup page now. */
@@ -13,6 +13,7 @@ export { SetupSnippets } from './Setup';
 
 export default function SettingsPage() {
   const link = useLinkQS();
+  const usesLlm = useWin().meta?.uses?.llm !== false;
   const projects = useApi<Array<{ slug: string; name: string }>>('/api/projects');
   const project = projects.data?.find((p) => p.slug === currentProject());
   const { data, error, reload } = useApi<any>('/api/settings');
@@ -35,8 +36,8 @@ export default function SettingsPage() {
         </Card>
       )}
       <IntegrationsSummary />
-      <LlmPricesCard />
-      <LlmContentCard />
+      {/* LLM settings once the project makes LLM calls (0.23.3). */}
+      {usesLlm && <><LlmPricesCard /><LlmContentCard /></>}
     </div>
   );
 }

@@ -7,15 +7,18 @@ export interface Slo {
   id: number;
   name: string;
   description: string | null;
-  /** 'http' requests or 'job' runs */
-  kind: 'http' | 'job';
+  /** 'http' requests, 'job' runs, or (0.23.3) 'llm' calls */
+  kind: 'http' | 'job' | 'llm';
   service: string | null;
   /** route or job name; null = every operation of the service */
   operation: string | null;
   /** target percentage of good events, e.g. 99.5 */
   target: number;
-  /** if set, an event is only good when it is also faster than this */
+  /** if set, an event is only good when it is also faster than this. For LLM calls: the time to the first token when
+   *  streamed (what a user waits for), the whole call otherwise. */
   latencyMs: number | null;
+  /** LLM SLOs: only calls to this model; null = every model */
+  model: string | null;
   windowDays: number;
   channels: Channel[];
   created: number;
@@ -24,7 +27,7 @@ export interface Slo {
 
 export interface SloInput {
   name?: string; description?: string | null; kind?: string; service?: string | null; operation?: string | null;
-  target?: number; latencyMs?: number | null; windowDays?: number; channels?: Channel[];
+  target?: number; latencyMs?: number | null; windowDays?: number; channels?: Channel[]; model?: string | null;
 }
 
 export type SloState = 'healthy' | 'at_risk' | 'burning' | 'exhausted' | 'no_data';
@@ -60,7 +63,7 @@ const round = (v: number | null, d = 3): number | null => (v == null || !Number.
 
 export function toSlo(r: Row): Slo {
   return {
-    id: r.id, name: r.name, description: r.description, kind: r.kind === 'job' ? 'job' : 'http', service: r.service, operation: r.operation,
+    id: r.id, name: r.name, description: r.description, kind: r.kind === 'job' || r.kind === 'llm' ? r.kind : 'http', service: r.service, operation: r.operation, model: r.model ?? null,
     target: r.target, latencyMs: r.latency_ms, windowDays: r.window_days, channels: parse<Channel[]>(r.channels, [{ type: 'inapp' }]), created: r.created, updated: r.updated,
   };
 }
@@ -75,7 +78,18 @@ export function validateSlo(b: SloInput): string | null {
   return null;
 }
 
+/** Where an SLO's events are: requests and jobs in traces, LLM calls in llm_calls (every call, sampled or not). */
+const tableOf = (slo: Slo) => (slo.kind === 'llm' ? 'llm_calls' : 'traces');
+
 function scope(slo: Slo): { sql: string; args: Array<string | number> } {
+  if (slo.kind === 'llm') {
+    let sql = '1 = 1';
+    const args: Array<string | number> = [];
+    if (slo.service) { sql += ' AND service = ?'; args.push(slo.service); }
+    if (slo.operation) { sql += ' AND operation = ?'; args.push(slo.operation); }
+    if (slo.model) { sql += ' AND model = ?'; args.push(slo.model); }
+    return { sql, args };
+  }
   let sql = 'kind = ?';
   const args: Array<string | number> = [slo.kind];
   if (slo.service) { sql += ' AND service = ?'; args.push(slo.service); }
@@ -85,6 +99,11 @@ function scope(slo: Slo): { sql: string; args: Array<string | number> } {
 
 /** SQL expression that is 1 for a bad event. */
 function badExpr(slo: Slo): { sql: string; args: number[] } {
+  // An LLM call is bad when it failed (429s included: the user got no answer) or kept the user waiting too long.
+  if (slo.kind === 'llm') {
+    if (slo.latencyMs) return { sql: '(CASE WHEN error IS NOT NULL OR COALESCE(ttft_ms, duration) > ? THEN 1 ELSE 0 END)', args: [slo.latencyMs] };
+    return { sql: '(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END)', args: [] };
+  }
   if (slo.latencyMs) return { sql: '(CASE WHEN failed = 1 OR status >= 500 OR duration > ? THEN 1 ELSE 0 END)', args: [slo.latencyMs] };
   return { sql: '(CASE WHEN failed = 1 OR status >= 500 THEN 1 ELSE 0 END)', args: [] };
 }
@@ -92,7 +111,7 @@ function badExpr(slo: Slo): { sql: string; args: number[] } {
 export function counts(db: Db, slo: Slo, from: number, to: number): { total: number; bad: number } {
   const s = scope(slo);
   const b = badExpr(slo);
-  const r = db.get<{ total: number; bad: number | null }>(`SELECT COUNT(*) total, SUM(${b.sql}) bad FROM traces WHERE ${s.sql} AND ts > ? AND ts <= ?`, ...b.args, ...s.args, from, to)!;
+  const r = db.get<{ total: number; bad: number | null }>(`SELECT COUNT(*) total, SUM(${b.sql}) bad FROM ${tableOf(slo)} WHERE ${s.sql} AND ts > ? AND ts <= ?`, ...b.args, ...s.args, from, to)!;
   return { total: r.total, bad: r.bad || 0 };
 }
 
@@ -108,7 +127,7 @@ export function sloStatus(db: Db, slo: Slo, now = Date.now(), firing = false): S
   const { total, bad } = counts(db, slo, now - windowMs, now);
   const allowedBad = total * (1 - slo.target / 100);
   const s = scope(slo);
-  const since = db.get<{ first: number | null }>(`SELECT MIN(ts) first FROM traces WHERE ${s.sql}`, ...s.args)!.first;
+  const since = db.get<{ first: number | null }>(`SELECT MIN(ts) first FROM ${tableOf(slo)} WHERE ${s.sql}`, ...s.args)!.first;
   const burn: BurnRates = {
     m5: round(burnRate(db, slo, 5 * 60e3, now).rate, 2),
     m30: round(burnRate(db, slo, 30 * 60e3, now).rate, 2),
@@ -141,7 +160,7 @@ export function sloHistory(db: Db, slo: Slo, now = Date.now()) {
   const s = scope(slo);
   const b = badExpr(slo);
   const rows = db.all<{ k: number; total: number; bad: number | null }>(
-    `SELECT CAST((ts - ?) / ? AS INTEGER) k, COUNT(*) total, SUM(${b.sql}) bad FROM traces WHERE ${s.sql} AND ts > ? AND ts <= ? GROUP BY k ORDER BY k`,
+    `SELECT CAST((ts - ?) / ? AS INTEGER) k, COUNT(*) total, SUM(${b.sql}) bad FROM ${tableOf(slo)} WHERE ${s.sql} AND ts > ? AND ts <= ? GROUP BY k ORDER BY k`,
     from, bucket, ...b.args, ...s.args, from, now);
   const byK = new Map(rows.map((r) => [r.k, r]));
   const n = Math.ceil(windowMs / bucket);
@@ -189,12 +208,13 @@ export function burnRulesFor(db: Db, sloId: number): Row[] {
 export function saveSlo(db: Db, b: SloInput, id?: number): number {
   const now = Date.now();
   const vals = [
-    String(b.name).trim(), b.description ?? null, b.kind === 'job' ? 'job' : 'http', b.service || null, b.operation || null,
+    String(b.name).trim(), b.description ?? null, b.kind === 'job' || b.kind === 'llm' ? b.kind : 'http', b.service || null, b.operation || null,
     Number(b.target), b.latencyMs ? Number(b.latencyMs) : null, Number(b.windowDays ?? 7), JSON.stringify(b.channels?.length ? b.channels : [{ type: 'inapp' }]),
+    b.kind === 'llm' ? (b.model || null) : null,
   ];
   let sloId = id;
-  if (id) db.run('UPDATE slos SET name = ?, description = ?, kind = ?, service = ?, operation = ?, target = ?, latency_ms = ?, window_days = ?, channels = ?, updated = ? WHERE id = ?', ...vals, now, id);
-  else sloId = db.run('INSERT INTO slos(name, description, kind, service, operation, target, latency_ms, window_days, channels, created, updated) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', ...vals, now, now).lastId;
+  if (id) db.run('UPDATE slos SET name = ?, description = ?, kind = ?, service = ?, operation = ?, target = ?, latency_ms = ?, window_days = ?, channels = ?, model = ?, updated = ? WHERE id = ?', ...vals, now, id);
+  else sloId = db.run('INSERT INTO slos(name, description, kind, service, operation, target, latency_ms, window_days, channels, model, created, updated) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', ...vals, now, now).lastId;
   syncBurnRules(db, toSlo(db.get('SELECT * FROM slos WHERE id = ?', sloId)!));
   return sloId!;
 }

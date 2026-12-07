@@ -388,7 +388,7 @@ function serverLoad(db: Db, w: Q.Window, services: string[]): { cpu: number | nu
 
 // ---------------------------------------------------------------- alerts, in plain words
 
-export interface Preset { id: string; type: RuleType; label: string; description: string; params: RuleParams }
+export interface Preset { id: string; type: RuleType; label: string; description: string; params: RuleParams; /** Offered only once the project uses this (0.23.3). */ uses?: 'llm' }
 
 /** What a newcomer wants to hear about. Each maps to one alert type; Advanced mode shows the rules themselves. */
 export const PRESETS: Preset[] = [
@@ -396,7 +396,8 @@ export const PRESETS: Preset[] = [
   { id: 'errors', type: 'error_rate', label: 'Errors suddenly jump', description: 'Far more failed requests than normal for this time', params: { mode: 'anomaly', windowMin: 15, minRequests: 20, threshold: 2 } },
   { id: 'slow', type: 'p95_latency', label: 'My app gets slow', description: 'The slowest requests take more than 1.5 seconds', params: { mode: 'threshold', windowMin: 10, threshold: 1500, op: '>', minRequests: 20 } },
   { id: 'new_error', type: 'new_error_group', label: 'A new kind of error shows up', description: 'The first time an error we have never seen happens', params: {} },
-  { id: 'secret', type: 'secret_leak', label: 'A password or key leaks into logs', description: 'Passwords, tokens, API keys or card numbers in a log line', params: {} },
+  { id: 'secret', type: 'secret_leak', label: 'A password or key leaks', description: 'Passwords, tokens, API keys or card numbers in a log line, or sent to an LLM', params: {} },
+  { id: 'llm_cost', type: 'llm_cost', label: 'LLM costs spike', description: 'An hour of LLM calls costs far more than the hours before it', params: { mode: 'anomaly', windowMin: 60, threshold: 1 }, uses: 'llm' },
   { id: 'jobs', type: 'job_failure_rate', label: 'Background jobs start failing', description: 'More than 10% of job runs fail', params: { mode: 'threshold', windowMin: 15, threshold: 10, op: '>', minRequests: 5 } },
 ];
 
@@ -406,8 +407,14 @@ const presetRules = (db: Db, p: Preset) => db.all<Row>('SELECT * FROM alert_rule
 
 export interface SimpleChannels { email: string; slack: string }
 
+/** The presets this project is offered: the LLM one once it makes LLM calls (or has the rule already). */
+const presetsFor = (db: Db) => {
+  const llm = !!db.get<{ x: number }>("SELECT EXISTS(SELECT 1 FROM llm_calls) OR EXISTS(SELECT 1 FROM alert_rules WHERE type = 'llm_cost') x")!.x;
+  return PRESETS.filter((p) => p.uses !== 'llm' || llm);
+};
+
 export function simpleAlerts(db: Db, { emailReady }: { emailReady: boolean }) {
-  const presets = PRESETS.map((p) => {
+  const presets = presetsFor(db).map((p) => {
     const rules = presetRules(db, p);
     const on = rules.filter((r) => r.enabled);
     const last = on.length ? db.get<{ ts: number }>(`SELECT MAX(ts) ts FROM alert_events WHERE state = 'firing' AND rule_id IN (${on.map(() => '?').join(',')})`, ...on.map((r) => r.id))?.ts ?? null : null;

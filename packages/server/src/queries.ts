@@ -464,7 +464,12 @@ export function meta(db: Db) {
     id: env, services: envRows.filter((r) => r.env === env).map((r) => r.service), lastSeen: maxOf(envRows.filter((r) => r.env === env).map((r) => r.last_seen)),
   }));
   const openAnomalies = db.get<{ n: number }>("SELECT COUNT(*) n FROM anomalies WHERE state = 'open'")!.n;
-  return { version: VERSION, services, environments, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), openAnomalies, now: Date.now() };
+  // 0.23.3: optional features show in the sidebar once the project uses them: LLM calls once one arrived (or an LLM
+  // alert or SLO exists), SQL Server once a server is added.
+  const uses = db.get<{ llm: number; sqlserver: number }>(`SELECT
+      (EXISTS(SELECT 1 FROM llm_calls) OR EXISTS(SELECT 1 FROM slos WHERE kind = 'llm') OR EXISTS(SELECT 1 FROM alert_rules WHERE type LIKE 'llm_%')) llm,
+      EXISTS(SELECT 1 FROM mssql_servers) sqlserver`)!;
+  return { version: VERSION, services, environments, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), openAnomalies, uses: { llm: !!uses.llm, sqlserver: !!uses.sqlserver }, now: Date.now() };
 }
 
 /**

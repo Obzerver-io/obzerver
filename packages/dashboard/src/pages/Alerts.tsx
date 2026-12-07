@@ -29,10 +29,16 @@ const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'te
   event_loop_delay: [{ key: 'threshold', label: 'p99 delay (ms)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   memory: [{ key: 'threshold', label: 'RSS (MB)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   cpu: [{ key: 'threshold', label: 'CPU (%)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
+  // 0.23.3: LLM calls.
+  llm_cost: [{ key: 'mode', label: 'Mode', type: 'select', options: ['anomaly', 'threshold'], hint: 'Anomaly: a spike against the 12 windows before. Threshold: a fixed amount.' }, { key: 'threshold', label: 'Amount in USD (threshold) / smallest spike worth a page (anomaly)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number', hint: 'The cost is summed over this window.' }],
+  llm_error_rate: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (% of calls) / anomaly floor', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum calls', type: 'number' }],
+  llm_rate_limited: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (% of calls) / anomaly floor', type: 'number', hint: 'The provider turning calls away: your rate or token limit is too low for your traffic.' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum calls', type: 'number' }],
+  llm_ttft: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'p95 time to first token (ms)', type: 'number', hint: 'Streamed calls only: how long a user stares at an empty answer.' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum calls', type: 'number' }],
   custom_metric: [{ key: 'metric', label: 'Metric name', type: 'text' }, { key: 'agg', label: 'Aggregation', type: 'select', options: ['sum', 'avg', 'max', 'min'] }, { key: 'op', label: 'Fire when', type: 'select', options: ['>', '<'] }, { key: 'threshold', label: 'Threshold', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
 };
 const ANOMALY_SIGNALS: [string, string][] = [['latency', 'Slower'], ['errors', 'More failures'], ['traffic', 'Traffic'], ['rate_limited', '429s'], ['query_latency', 'Query regressions'], ['pool_wait', 'Connection waits'], ['cpu', 'CPU'], ['event_loop', 'Event loop'], ['memory', 'Memory']];
-const SCOPED = new Set(['rate_limited', 'rate_limited_users', 'anomaly', 'error_rate', 'p95_latency', 'avg_latency', 'throughput', 'job_failure_rate', 'job_queue_wait', 'silence', 'job_silence']);
+const LLM_TYPES = new Set(['llm_cost', 'llm_error_rate', 'llm_rate_limited', 'llm_ttft']);
+const SCOPED = new Set(['llm_cost', 'llm_error_rate', 'llm_rate_limited', 'llm_ttft', 'rate_limited', 'rate_limited_users', 'anomaly', 'error_rate', 'p95_latency', 'avg_latency', 'throughput', 'job_failure_rate', 'job_queue_wait', 'silence', 'job_silence']);
 
 export default function Alerts() {
   const win = useWin();
@@ -197,17 +203,18 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
   const unit = t.unit || '';
   const params = PARAMS[r.type] || [];
   // Summaries for the step headers.
-  const defSummary = [t.label, r.params.service, r.params.route].filter(Boolean).join(' · ');
+  const defSummary = [t.label, r.params.service, r.params.route, r.params.model].filter(Boolean).join(' · ');
   const condSummary = r.type === 'anomaly' ? (r.params.signals?.length ? `When an anomaly opens: ${r.params.signals.map((x: string) => ANOMALY_SIGNALS.find((a) => a[0] === x)?.[1] ?? x).join(', ')}` : 'When any anomaly opens, and again when it is over')
     : !params.length ? 'Fires on every occurrence'
     : r.params.mode === 'anomaly' ? `Unusual vs. its baseline${r.params.windowMin ? ` over ${r.params.windowMin}m` : ''}`
     : [r.params.threshold != null && r.type !== 'silence' && r.type !== 'job_silence' ? `${r.params.op || '>'} ${r.params.threshold}${unit}` : null,
        r.type === 'silence' || r.type === 'job_silence' ? `No data for ${r.params.windowMin ?? '—'}m` : r.params.windowMin ? `over ${r.params.windowMin}m` : null,
-       r.params.minRequests ? `at least ${r.params.minRequests} ${r.type.startsWith('job') ? 'runs' : 'requests'}` : null,
+       r.params.minRequests ? `at least ${r.params.minRequests} ${r.type.startsWith('job') ? 'runs' : r.type.startsWith('llm') ? 'calls' : 'requests'}` : null,
        r.params.pattern ? `"${r.params.pattern}"` : null, r.params.metric || null].filter(Boolean).join(' · ');
   const notifySummary = ['In-app', slack && 'Slack', webhook && 'Webhook', emails.length && `${emails.length} email${emails.length === 1 ? '' : 's'}`, r.create_issue && 'opens an issue'].filter(Boolean).join(' · ');
   const silenceSummary = mute.from != null && mute.to != null ? `Muted daily ${hourLabel(mute.from)}–${hourLabel(mute.to)} UTC` : 'Always notifies';
-  const families = Object.entries(types).filter(([k]) => k !== 'slo_burn').reduce((m, [k, v]: any) => { (m[v.family] ||= []).push([k, v]); return m; }, {} as Record<string, [string, any][]>);
+  // LLM rules are offered once the project makes LLM calls (or already has such a rule).
+  const families = Object.entries(types).filter(([k]) => k !== 'slo_burn' && (!LLM_TYPES.has(k) || win.meta?.uses?.llm || LLM_TYPES.has(r.type))).reduce((m, [k, v]: any) => { (m[v.family] ||= []).push([k, v]); return m; }, {} as Record<string, [string, any][]>);
   const save = async () => {
     if (badEmails.length) { setStep('notify'); setErr(`Fix or remove ${badEmails.length === 1 ? 'this address' : 'these addresses'}: ${badEmails.join(', ')}`); return; }
     try {
@@ -222,7 +229,7 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
         <StepItem n={1} title="Definition" summary={defSummary} open={step === 'definition'} onOpen={() => setStep('definition')}>
           <Field label="Name"><Input className="input" value={r.name} placeholder={t.label} onChange={(e) => setR({ ...r, name: e.target.value })} /></Field>
           <Field label="What to watch">
-            <Select className="select" value={r.type} onChange={(e) => setR({ ...r, type: e.target.value, params: { windowMin: 10 } })}>
+            <Select className="select" value={r.type} onChange={(e) => setR({ ...r, type: e.target.value, params: e.target.value === 'llm_cost' ? { mode: 'anomaly', threshold: 1, windowMin: 60 } : LLM_TYPES.has(e.target.value) ? { mode: 'threshold', windowMin: 10, minRequests: 20 } : { windowMin: 10 } })}>
               {Object.entries(families).map(([fam, list]) => <optgroup key={fam} label={fam}>{list.map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</optgroup>)}
             </Select>
           </Field>
@@ -232,7 +239,8 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
                 <option value="">All applications</option>{win.meta?.services.map((s) => <option key={s.id}>{s.id}</option>)}
               </Select>
             </Field>
-            {r.type !== 'anomaly' && <Field label="Route or job" hint='Optional, e.g. "POST /checkout"'><Input className="input" value={r.params.route || ''} placeholder="All routes" onChange={(e) => setP('route', e.target.value || undefined)} /></Field>}
+            {r.type !== 'anomaly' && <Field label={LLM_TYPES.has(r.type) ? 'Route or job that makes the calls' : 'Route or job'} hint='Optional, e.g. "POST /checkout"'><Input className="input" value={r.params.route || ''} placeholder="All routes" onChange={(e) => setP('route', e.target.value || undefined)} /></Field>}
+            {LLM_TYPES.has(r.type) && <Field label="Model" hint='Optional, e.g. "claude-sonnet-5-5"'><Input className="input mono" value={r.params.model || ''} placeholder="All models" onChange={(e) => setP('model', e.target.value || undefined)} /></Field>}
           </>)}
         </StepItem>
         <StepItem n={2} title="Condition" summary={condSummary} open={step === 'condition'} onOpen={() => setStep('condition')}>

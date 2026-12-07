@@ -2,6 +2,26 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.23.3
+
+LLM calls, part 4: alerts and SLOs. Also, optional features stay out of the way until a project uses them.
+
+### Added
+- **LLM alert rules,** each narrowed to an application, a route or job, and a model:
+  - **LLM cost:** dollars per window. Anomaly mode (an hour far above the twelve before it) or a fixed amount. The message names the window: "LLM cost is $16 in the last 60 minutes".
+  - **LLM call failure rate.**
+  - **LLM calls rate-limited by the provider (429 %).**
+  - **LLM time to first token, p95.**
+
+  They are checked every 30 seconds against every call, sampled or not, and notify like any rule.
+- **LLM SLOs.** An SLO can measure LLM calls, optionally for one model: calls that succeed (429s count as bad) and, if you set a wait threshold, start answering within it (the first token when streamed, the whole answer otherwise). You get the error budget, burn-down and burn-rate alerts as for requests.
+- **Simple mode:** a *LLM costs spike* switch, offered once the project makes LLM calls. The secret-leak switch now mentions LLM prompts.
+- **Connect an app** has an *LLM calls* card that says what is tracked and how (Node.js automatically, other languages through `gen_ai` spans).
+- The demo has an *Assistant answers* SLO and three LLM rules.
+
+### Changed
+- **Shown once used:** **LLM calls** and **SQL Server** join the sidebar once the project uses them (its first LLM call, or a SQL Server added, or an LLM rule or SLO). Until then the LLM cards on Usage and in Settings, the LLM rule types and the LLM SLO kind stay hidden too. `/api/meta` reports this as `uses`.
+
 ## v0.23.2
 
 LLM calls, part 3: who spends, and what leaks.

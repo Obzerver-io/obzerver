@@ -13,6 +13,8 @@ export const RANGES = [
 
 export interface Meta {
   version: string;
+  /** 0.23.3: optional features this project uses (shown in the sidebar once used). */
+  uses?: { llm: boolean; sqlserver: boolean };
   services: { id: string; lastSeen: number; frameworks: string[]; instances: string[]; environment: string; sdk: string; node: string }[];
   /** Environments apps report from (OBZERVER_ENV / NODE_ENV), most recent first. */
   environments?: { id: string; services: string[]; lastSeen: number }[];

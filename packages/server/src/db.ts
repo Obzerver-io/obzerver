@@ -340,6 +340,8 @@ export class Db {
       mssql_servers: [['dl_file', 'TEXT'], ['dl_offset', 'INTEGER']],
       // 0.23.2: whose LLM call it was.
       llm_calls: [['user_id', 'TEXT'], ['tenant_id', 'TEXT']],
+      // 0.23.3: LLM SLOs can be narrowed to one model.
+      slos: [['model', 'TEXT']],
       anomalies: [['group_id', 'INTEGER'], ['links', 'TEXT']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'], ['tp_queue', 'REAL'], ['tp_threads', 'REAL'], ['platform', 'TEXT'],

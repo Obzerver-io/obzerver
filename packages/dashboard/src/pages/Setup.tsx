@@ -3,7 +3,7 @@
 // language (and Next.js) reports through the official OpenTelemetry SDKs over OTLP/HTTP.
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { Plug, KeyRound, CircleCheck, Loader2, Database, ArrowRight, BookOpen } from 'lucide-react';
+import { Plug, KeyRound, CircleCheck, Loader2, Database, ArrowRight, BookOpen, Sparkles } from 'lucide-react';
 import { NewKeyBanner, type KeyInfo } from '../components/Keys';
 import { api, useApi, serverOrigin } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
@@ -227,6 +227,17 @@ export default function SetupPage() {
             <ArrowRight size={14} className="text-mute group-hover:translate-x-0.5 transition-transform" />
           </Link>
           <div className="text-mute">PostgreSQL and MySQL are next. Their queries are already traced from the apps.</div>
+        </div>
+      </Card>
+      {/* 0.23.3: LLM calls stay out of the sidebar until the first one arrives; this is where to learn they exist. */}
+      <Card title={<span className="inline-flex items-center gap-2"><Sparkles size={14} className="text-mute" />LLM calls</span>} sub="also tracked, once your app makes them">
+        <div className="flex flex-col gap-2 text-[12.5px] text-ink2">
+          <div>Calls to <b className="text-ink">OpenAI, Anthropic, Google</b> and OpenAI-compatible APIs, with each call's conversation, tokens, cost and time to first token, in the trace of the request that made it, plus who spends what, budgets and leaks of secrets into prompts.</div>
+          <ul className="list-disc pl-5 flex flex-col gap-1">
+            <li><b className="text-ink">Node.js:</b> nothing to set up with <span className="mono">@obzerver/node</span> 0.23 or later (openai, @anthropic-ai/sdk, @google/genai, the Vercel AI SDK).</li>
+            <li><b className="text-ink">Other languages:</b> OpenTelemetry spans with <span className="mono">gen_ai.*</span> attributes (Python, .NET and Java instrumentations).</li>
+          </ul>
+          <div className="text-mute">LLM calls appears in the sidebar with the first call.</div>
         </div>
       </Card>
     </div>

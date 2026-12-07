@@ -1046,6 +1046,15 @@ export function seedConfig(db: Db): void {
     saveSlo(db, { name: 'Product pages fast', service: 'shop-api', operation: 'GET /products', target: 99, latencyMs: 50, windowDays: 7 });
     saveSlo(db, { name: 'Billing API', service: 'billing', target: 99.9, windowDays: 7 });
     saveSlo(db, { name: 'Emails delivered', kind: 'job', service: 'shop-worker', operation: 'send-email', target: 95, windowDays: 7 });
+    // 0.23.3: the assistant's answers: Claude calls that succeed and start answering within 1.5 s.
+    saveSlo(db, { name: 'Assistant answers', description: 'Customers get a reply that starts quickly.', kind: 'llm', service: 'assistant-api', model: 'claude-sonnet-5-5', target: 99, latencyMs: 1500, windowDays: 7 });
+  }
+  // 0.23.3: LLM alerts: a cost spike, and the provider turning calls away.
+  if (!db.get("SELECT 1 FROM alert_rules WHERE type LIKE 'llm_%'")) {
+    const add = (name: string, type: string, params: object) => db.run('INSERT INTO alert_rules(name, type, params, channels, enabled, created) VALUES(?, ?, ?, ?, 1, ?)', name, type, JSON.stringify(params), JSON.stringify([{ type: 'inapp' }]), Date.now());
+    add('LLM costs spike', 'llm_cost', { mode: 'anomaly', windowMin: 60, threshold: 1 });
+    add('Claude rate-limits the assistant', 'llm_rate_limited', { mode: 'threshold', threshold: 2, windowMin: 15, minRequests: 20, service: 'assistant-api' });
+    add('Assistant slow to start answering', 'llm_ttft', { mode: 'threshold', threshold: 1500, windowMin: 15, minRequests: 20, service: 'assistant-api' });
   }
   if (!db.get('SELECT 1 FROM status_pages LIMIT 1')) {
     const id = savePage(db, {

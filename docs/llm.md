@@ -180,6 +180,36 @@ curl -X PUT http://localhost:4319/api/llm/prices -H 'content-type: application/j
 Each takes the dashboard's window (`range` or `from`/`to`) and the `service` and `env` filters.
   - `GET /api/llm/prices` and `PUT /api/llm/prices`
 
-## Coming next
+## Alerts
 
-- **0.23.3:** alerts on cost spikes, error rates, 429s and slow first tokens, and LLM SLOs.
+Under **Alerts → New rule → LLM**. Each rule can be narrowed to an application, the route or job that makes the calls, and a model:
+
+| Rule | Measures | Usual setup |
+| --- | --- | --- |
+| **LLM cost** | Dollars spent in the window | **Anomaly:** an hour that costs far more than the twelve before it. The threshold is the smallest spike worth a page. Or a fixed amount per window. |
+| **LLM call failure rate** | % of calls that failed (429s included) | Threshold, or anomaly against the recent baseline |
+| **LLM calls rate-limited** | % of calls the provider turned away with 429 | A few % means your rate or token limit is too low for your traffic |
+| **LLM time to first token, p95** | Streamed calls only | How long users stare at an empty answer |
+
+Rules are checked every 30 seconds against every call (sampled or not). Like any rule, they notify in-app, by Slack, webhook or email, can open an issue, and can be muted on a schedule.
+
+In Simple mode, **Tell me when… → LLM costs spike** sets up the cost rule. It shows once the project makes LLM calls.
+
+![An LLM cost-spike rule](screenshots/alerts-llm.png)
+
+## SLOs
+
+**SLOs → New SLO → Measures: LLM calls.** Narrow it to an application, a route or job, and a model. A call is good when it:
+
+- succeeds (a 429 counts as bad: the user got no answer), and
+- if you set a wait threshold, starts answering within it: the first token when streamed, the whole answer otherwise.
+
+You get the same SLI, error budget, burn-down and fast/slow burn-rate alerts as request SLOs.
+
+![An SLO on LLM calls](screenshots/slo-llm.png)
+
+## Only when used
+
+A project that makes no LLM calls doesn't see them. **LLM calls** joins the sidebar with the first call, and so do the LLM cards on Usage and in Settings, the LLM rules in Alerts, LLM SLOs and the Simple mode switch. SQL Server works the same way: it shows once a server is added. Both stay listed on **Connect an app**, so you can find them before you use them.
+
+![A new project's sidebar](screenshots/sidebar-new-project.png)

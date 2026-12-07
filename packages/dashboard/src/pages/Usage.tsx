@@ -121,7 +121,7 @@ export default function UsagePage() {
 
       <ByProject report={u} />
 
-      <LlmBudgetCard />
+      {win.meta?.uses?.llm !== false && <LlmBudgetCard />}
       <AskObzeriUsage />
 
       <Card title="What counts" right={<Info size={14} className="text-mute" />}>

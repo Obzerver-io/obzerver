@@ -204,3 +204,48 @@ test('0.23.2: who spends (tenant, user, route), the tenant picker, budgets and t
   assert.doesNotMatch(kept.attrs.messages[0].content, /AKIA/);
   await srv.app.close();
 });
+
+test('0.23.3: LLM alerts (cost spike, failures, 429s, first token), LLM SLOs, and features shown once used', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const now = Date.now();
+  const meta = async () => (await srv.app.inject({ url: '/api/meta' })).json();
+  assert.deepEqual((await meta()).uses, { llm: false, sqlserver: false }, 'nothing used yet: hidden');
+  assert.ok(!(await srv.app.inject({ url: '/api/simple/alerts' })).json().presets.some((p: Json) => p.id === 'llm_cost'), 'no LLM preset before LLM calls');
+
+  // Twelve quiet hours, then an expensive one; 429s, failures and slow first tokens in the last 10 minutes.
+  const llm: Json[] = [];
+  const call = (ts: number, extra: Json = {}) => llm.push({ ts, durationMs: 900, traceId: null, spanId: null, operation: 'POST /chat', provider: 'anthropic', api: 'chat', model: 'claude-sonnet-5-5',
+    stream: true, inputTokens: 1000, outputTokens: 100, toolCalls: 0, ttftMs: 400, status: 200, error: null, ...extra });
+  for (let h = 1; h <= 12; h++) for (let i = 0; i < 20; i++) call(now - h * 3600e3 - i * 60e3);
+  for (let i = 0; i < 40; i++) call(now - 5 * 60e3 - i * 1000, { inputTokens: 200_000, ttftMs: 3000 });
+  for (let i = 0; i < 10; i++) call(now - 4 * 60e3 - i * 1000, { status: 429, error: '429 rate_limit_error', inputTokens: null, outputTokens: null, ttftMs: null });
+  await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
+    sdk: { name: '@obzerver/node', version: '0.23.3' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1' }, traces: [], errors: [], logs: [], runtime: [], metrics: [], llm } });
+  assert.deepEqual((await meta()).uses, { llm: true, sqlserver: false }, 'shown once used');
+  assert.ok((await srv.app.inject({ url: '/api/simple/alerts' })).json().presets.some((p: Json) => p.id === 'llm_cost'));
+
+  const rule = async (name: string, type: string, params: Json) => (await srv.app.inject({ method: 'POST', url: '/api/alerts', payload: { name, type, params, channels: [{ type: 'inapp' }] } })).json() as Json;
+  await rule('cost spike', 'llm_cost', { mode: 'anomaly', windowMin: 60, threshold: 1 });
+  await rule('cost over $100', 'llm_cost', { mode: 'threshold', threshold: 100, windowMin: 60 });
+  await rule('failures', 'llm_error_rate', { threshold: 10, windowMin: 10, minRequests: 20 });
+  await rule('429s', 'llm_rate_limited', { threshold: 10, windowMin: 10, minRequests: 20 });
+  await rule('first token', 'llm_ttft', { threshold: 2000, windowMin: 10, minRequests: 10 });
+  await rule('other model', 'llm_error_rate', { threshold: 10, windowMin: 10, minRequests: 1, model: 'gpt-5.5' });
+  await srv.alerts.evaluate(now);
+  const rules = (await srv.app.inject({ url: '/api/alerts' })).json().rules as Json[];
+  assert.deepEqual(rules.filter((r) => r.state === 'firing').map((r) => r.name).sort(), ['429s', 'cost spike', 'failures', 'first token']);
+  const ev = (await srv.app.inject({ url: '/api/alerts/events' })).json() as Json[];
+  assert.match(ev.find((e) => e.message.startsWith('LLM cost'))!.message, /^LLM cost is \$[\d,.]+ in the last 60 minutes/);
+
+  // An SLO on LLM calls: 99% succeed and start answering within 2 s.
+  const slo = (await srv.app.inject({ method: 'POST', url: '/api/slos', payload: { name: 'Assistant answers', kind: 'llm', model: 'claude-sonnet-5-5', target: 99, latencyMs: 2000, windowDays: 1 } })).json();
+  const st = (await srv.app.inject({ url: `/api/slos/${slo.id}` })).json();
+  const s = st.status ?? st;
+  assert.equal(s.slo.kind, 'llm');
+  assert.equal(s.slo.model, 'claude-sonnet-5-5');
+  assert.deepEqual([s.total, s.bad], [290, 50], '40 slow first tokens and 10 rate-limited calls');
+  assert.equal(s.state, 'exhausted');
+  const other = (await srv.app.inject({ method: 'POST', url: '/api/slos', payload: { name: 'gpt', kind: 'llm', model: 'gpt-5.5', target: 99, windowDays: 1 } })).json();
+  assert.equal(((await srv.app.inject({ url: `/api/slos/${other.id}` })).json().status ?? {}).state ?? (await srv.app.inject({ url: `/api/slos/${other.id}` })).json().state, 'no_data');
+  await srv.app.close();
+});

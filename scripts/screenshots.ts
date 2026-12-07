@@ -235,6 +235,22 @@ async function main() {
   await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* ignore */ } });
   await shot('service-map', '/map?range=24h');
   await shot('slo', '/slos?range=24h');
+  // 0.23.3: an SLO on LLM calls, LLM alert rules, and a new project's sidebar without LLM calls or SQL Server.
+  const slos = await (await fetch(`${BASE}/api/slos`)).json() as Array<{ slo: { id: number; kind: string } }>;
+  const llmSlo = slos.find((x) => x.slo.kind === 'llm');
+  if (llmSlo) await shot('slo-llm', `/slos?range=24h&id=${llmSlo.slo.id}`);
+  await shot('alerts-llm', '/alerts?range=24h&mode=advanced', async () => {
+    // The demo's cost-spike rule, opened at its condition.
+    await page.locator('text=LLM costs spike').first().click();
+    await wait(400);
+    await page.locator('text=Condition').first().click().catch(() => {});
+    await wait(400);
+  });
+  await fetch(`${BASE}/api/projects`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Marketing site', slug: 'marketing' }) });
+  await shot('sidebar-new-project', '/setup?mode=advanced&project=marketing', async () => {
+    await page.locator('text=LLM calls').last().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'center' }));
+    await wait(400);
+  });
   await shot('integrations', '/integrations');
   // 0.22.2: a deadlock, opened.
   const dls = await (await fetch(`${BASE}/api/sqlserver/deadlocks?range=86400000`)).json() as { groups: Array<{ lastId: number }> };

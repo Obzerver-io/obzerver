@@ -12,7 +12,7 @@ import { confirm } from '../components/feedback';
 
 type State = 'healthy' | 'at_risk' | 'burning' | 'exhausted' | 'no_data';
 interface Channel { type: string; url?: string; to?: string }
-interface Slo { id: number; name: string; description: string | null; kind: 'http' | 'job'; service: string | null; operation: string | null; target: number; latencyMs: number | null; windowDays: number; channels: Channel[] }
+interface Slo { id: number; name: string; description: string | null; kind: 'http' | 'job' | 'llm'; service: string | null; operation: string | null; model?: string | null; target: number; latencyMs: number | null; windowDays: number; channels: Channel[] }
 interface Burn { m5: number | null; m30: number | null; h1: number | null; h6: number | null; d1: number | null }
 interface SloStatus { slo: Slo; state: State; total: number; bad: number; sli: number | null; budgetRemaining: number | null; budgetEventsLeft: number | null; burn: Burn; partialWindow: boolean; dataSince: number | null }
 interface SloDetail extends SloStatus {
@@ -32,8 +32,10 @@ const STATE: Record<State, { kind: 'good' | 'warn' | 'serious' | 'crit' | 'neutr
 
 const budgetColor = (b: number | null) => (b == null ? '#55556a' : b <= 0 ? STATUS.crit : b < 0.25 ? STATUS.serious : b < 0.5 ? STATUS.warn : STATUS.good);
 const burnColor = (v: number | null, factor: number) => (v == null ? undefined : v > factor ? '#ff8a8a' : v > 1 ? '#ffc85a' : undefined);
-const scopeLabel = (s: Slo) => `${s.service || 'all applications'}${s.operation ? ` · ${s.operation}` : ''}${s.kind === 'job' ? ' (jobs)' : ''}`;
-const goodLabel = (s: Slo) => `${s.kind === 'job' ? 'runs succeed' : 'requests succeed (non-5xx)'}${s.latencyMs ? ` and finish within ${s.latencyMs}ms` : ''}`;
+const scopeLabel = (s: Slo) => `${s.service || 'all applications'}${s.operation ? ` · ${s.operation}` : ''}${s.kind === 'job' ? ' (jobs)' : s.kind === 'llm' ? ` (LLM calls${s.model ? ` to ${s.model}` : ''})` : ''}`;
+const goodLabel = (s: Slo) => s.kind === 'llm'
+  ? `succeed (no error, no 429)${s.latencyMs ? ` and start answering within ${s.latencyMs}ms (the first token when streamed, the whole answer otherwise)` : ''}`
+  : `${s.kind === 'job' ? 'runs succeed' : 'requests succeed (non-5xx)'}${s.latencyMs ? ` and finish within ${s.latencyMs}ms` : ''}`;
 
 function BudgetBar({ value }: { value: number | null }) {
   const w = value == null ? 0 : Math.max(0, Math.min(1, value)) * 100;
@@ -101,7 +103,7 @@ function SloView({ id, onEdit, onDeleted }: { id: number; onEdit: (s: Slo) => vo
         </div>}>
         <div className="flex flex-col gap-3">
           {s.description && <div className="text-ink2">{s.description}</div>}
-          <div className="text-[13px]"><b>{s.target}%</b> of {s.operation ? <OpName name={s.operation} /> : <span>{s.kind === 'job' ? 'job runs' : 'requests'}</span>} in <b>{s.service || 'all applications'}</b> {goodLabel(s)}, over a rolling <b>{s.windowDays}-day</b> window.</div>
+          <div className="text-[13px]"><b>{s.target}%</b> of {s.operation ? <OpName name={s.operation} /> : <span>{s.kind === 'job' ? 'job runs' : s.kind === 'llm' ? `LLM calls${s.model ? ` to ${s.model}` : ''}` : 'requests'}</span>} in <b>{s.service || 'all applications'}</b> {goodLabel(s)}, over a rolling <b>{s.windowDays}-day</b> window.</div>
           <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-3">
             <Metric label="Achieved" value={data.sli == null ? '—' : `${data.sli}%`} sub={`target ${s.target}%`} color={data.sli != null && data.sli < s.target ? '#ff8a8a' : undefined} />
             <Metric label="Error budget left" value={data.budgetRemaining == null ? '—' : `${(data.budgetRemaining * 100).toFixed(1)}%`} color={budgetColor(data.budgetRemaining)} sub={<BudgetBar value={data.budgetRemaining} />} />
@@ -170,7 +172,11 @@ function SloEditor({ slo, onClose, onSaved }: { slo: Partial<Slo>; onClose: () =
   const win = useWin();
   const [s, setS] = useState<Partial<Slo>>({ ...slo, channels: slo.channels ?? [{ type: 'inapp' }] });
   const [err, setErr] = useState('');
-  const ops = useApi<{ name: string; service: string }[]>(`/api/operations?range=${7 * 86400e3}&kind=${s.kind || 'http'}${s.service ? `&service=${encodeURIComponent(s.service)}` : ''}`, [s.kind, s.service]);
+  const ops = useApi<{ name: string; service: string }[]>(s.kind === 'llm' ? null : `/api/operations?range=${7 * 86400e3}&kind=${s.kind || 'http'}${s.service ? `&service=${encodeURIComponent(s.service)}` : ''}`, [s.kind, s.service]);
+  // LLM SLOs: the routes and jobs that made LLM calls, and the models, from the last 7 days.
+  const llmOps = useApi<{ rows: Array<{ key: string }> }>(s.kind === 'llm' ? `/api/llm/usage?range=${7 * 86400e3}&by=operation${s.service ? `&service=${encodeURIComponent(s.service)}` : ''}` : null, [s.kind, s.service]);
+  const llmModels = useApi<{ rows: Array<{ key: string }> }>(s.kind === 'llm' ? `/api/llm/usage?range=${7 * 86400e3}&by=model` : null, [s.kind]);
+  const showLlm = !!win.meta?.uses?.llm || s.kind === 'llm';
   const channel = (type: string) => s.channels?.find((c) => c.type === type);
   const setChannel = (type: string, patch: Partial<Channel> | null) => {
     const rest = (s.channels || []).filter((c) => c.type !== type);
@@ -190,17 +196,23 @@ function SloEditor({ slo, onClose, onSaved }: { slo: Partial<Slo>; onClose: () =
       <div className="grid grid-cols-2 gap-3">
         <Field label="Name"><Input className="input" autoFocus placeholder="Checkout availability" value={s.name || ''} onChange={(e) => setS({ ...s, name: e.target.value })} /></Field>
         <Field label="Measures">
-          <Seg value={s.kind || 'http'} onChange={(v) => setS({ ...s, kind: v, operation: null })} options={[{ id: 'http', label: 'HTTP requests' }, { id: 'job', label: 'Job runs' }]} />
+          <Seg value={s.kind || 'http'} onChange={(v) => setS({ ...s, kind: v as Slo['kind'], operation: null, model: null })} options={[{ id: 'http', label: 'HTTP requests' }, { id: 'job', label: 'Job runs' }, ...(showLlm ? [{ id: 'llm', label: 'LLM calls' }] : [])]} />
         </Field>
         <Field label="Application">
           <Select className="select" value={s.service || ''} onChange={(e) => setS({ ...s, service: e.target.value || null, operation: null })}>
             <option value="">All applications</option>{win.meta?.services.map((x) => <option key={x.id}>{x.id}</option>)}
           </Select>
         </Field>
-        <Field label={s.kind === 'job' ? 'Job (optional)' : 'Route (optional)'} hint="leave empty to cover everything in the application">
-          <Input className="input mono" list="slo-ops" placeholder={s.kind === 'job' ? 'send-email' : 'POST /checkout'} value={s.operation || ''} onChange={(e) => setS({ ...s, operation: e.target.value || null })} />
-          <datalist id="slo-ops">{[...new Set((ops.data || []).map((o) => o.name))].map((n) => <option key={n} value={n} />)}</datalist>
+        <Field label={s.kind === 'job' ? 'Job (optional)' : s.kind === 'llm' ? 'Route or job that makes the calls (optional)' : 'Route (optional)'} hint="leave empty to cover everything in the application">
+          <Input className="input mono" list="slo-ops" placeholder={s.kind === 'job' ? 'send-email' : s.kind === 'llm' ? 'POST /assistant/chat' : 'POST /checkout'} value={s.operation || ''} onChange={(e) => setS({ ...s, operation: e.target.value || null })} />
+          <datalist id="slo-ops">{(s.kind === 'llm' ? (llmOps.data?.rows ?? []).map((r) => r.key).filter((k) => !k.startsWith('(')) : [...new Set((ops.data || []).map((o) => o.name))]).map((n) => <option key={n} value={n} />)}</datalist>
         </Field>
+        {s.kind === 'llm' && (
+          <Field label="Model (optional)" hint="leave empty for every model">
+            <Input className="input mono" list="slo-models" placeholder="claude-sonnet-5-5" value={s.model || ''} onChange={(e) => setS({ ...s, model: e.target.value || null })} />
+            <datalist id="slo-models">{(llmModels.data?.rows ?? []).map((r) => <option key={r.key} value={r.key} />)}</datalist>
+          </Field>
+        )}
         <Field label="Target (% good)" hint={allowedBadPct != null ? `allows ${allowedBadPct.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')}% bad events` : undefined}>
           <div className="flex gap-2 items-center">
             <Input className="input w-28" type="number" step="0.01" min="1" max="99.999" value={s.target ?? ''} onChange={(e) => setS({ ...s, target: e.target.value === '' ? undefined : Number(e.target.value) })} />
@@ -210,7 +222,7 @@ function SloEditor({ slo, onClose, onSaved }: { slo: Partial<Slo>; onClose: () =
         <Field label="Window">
           <Seg value={String(s.windowDays ?? 7)} onChange={(v) => setS({ ...s, windowDays: Number(v) })} options={['1', '7', '14', '28', '30'].map((d) => ({ id: d, label: `${d}d` }))} />
         </Field>
-        <Field label="Latency threshold (optional)" hint="if set, a successful event slower than this also counts as bad">
+        <Field label={s.kind === 'llm' ? 'Wait threshold (optional)' : 'Latency threshold (optional)'} hint={s.kind === 'llm' ? 'if set, a call is also bad when the first token (streamed) or the whole answer takes longer' : 'if set, a successful event slower than this also counts as bad'}>
           <div className="flex items-center gap-2"><Input className="input w-32" type="number" min="1" placeholder="e.g. 800" value={s.latencyMs ?? ''} onChange={(e) => setS({ ...s, latencyMs: e.target.value === '' ? null : Number(e.target.value) })} /><span className="text-mute">ms</span></div>
         </Field>
         <Field label="Description (optional)"><Input className="input" value={s.description || ''} onChange={(e) => setS({ ...s, description: e.target.value || null })} /></Field>

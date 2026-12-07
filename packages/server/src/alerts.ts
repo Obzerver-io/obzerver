@@ -12,7 +12,9 @@ import { BURN_ALERTS, burnRate, toSlo, type BurnSpeed } from './slos.js';
 export type RuleType =
   | 'error_rate' | 'p95_latency' | 'avg_latency' | 'throughput' | 'job_failure_rate' | 'job_queue_wait'
   | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric' | 'slo_burn'
-  | 'secret_leak' | 'anomaly' | 'rate_limited' | 'rate_limited_users';
+  | 'secret_leak' | 'anomaly' | 'rate_limited' | 'rate_limited_users'
+  // 0.23.3: LLM calls.
+  | 'llm_cost' | 'llm_error_rate' | 'llm_rate_limited' | 'llm_ttft';
 
 export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family: string }> = {
   error_rate: { label: 'Request error rate (5xx %)', unit: '%', family: 'Request' },
@@ -34,6 +36,10 @@ export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family:
   anomaly: { label: 'Anomaly detected', unit: '', family: 'Anomalies' },
   rate_limited: { label: 'Rate-limited requests (429 %)', unit: '%', family: 'Request' },
   rate_limited_users: { label: 'Users rate-limited (429)', unit: 'users', family: 'Request' },
+  llm_cost: { label: 'LLM cost', unit: 'USD', family: 'LLM' },
+  llm_error_rate: { label: 'LLM call failure rate', unit: '%', family: 'LLM' },
+  llm_rate_limited: { label: 'LLM calls rate-limited by the provider (429 %)', unit: '%', family: 'LLM' },
+  llm_ttft: { label: 'LLM time to first token, p95', unit: 'ms', family: 'LLM' },
 };
 
 export const isRuleType = (t: unknown): t is RuleType => typeof t === 'string' && t in RULE_TYPES;
@@ -62,6 +68,8 @@ export interface RuleParams {
   signals?: string[];
   /** anomaly rules: one notification per group of anomalies that happen together (default true). */
   grouped?: boolean;
+  /** LLM rules: only calls to this model (as asked for). */
+  model?: string;
   /** Rules created from Simple mode's "Tell me when…" switches. */
   preset?: string;
 }
@@ -136,6 +144,27 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
     case 'rate_limited_users': {
       const r = db.get<{ u: number; n: number }>(`SELECT COUNT(DISTINCT user_id) u, COUNT(*) n FROM traces WHERE kind = 'http' AND status = 429 AND user_id IS NOT NULL AND ts > ? AND ts <= ?${sc.sql}`, from, to, ...sc.args)!;
       return { value: r.u, n: r.n };
+    }
+    // 0.23.3: LLM calls, from llm_calls (every call, sampled or not). The route is the operation that made the call.
+    case 'llm_cost':
+    case 'llm_error_rate':
+    case 'llm_rate_limited':
+    case 'llm_ttft': {
+      const cond: string[] = ['ts > ?', 'ts <= ?'];
+      const args: Array<string | number> = [from, to];
+      if (p.service) { cond.push('service = ?'); args.push(p.service); }
+      if (p.route) { cond.push('operation = ?'); args.push(p.route); }
+      if (p.model) { cond.push('model = ?'); args.push(p.model); }
+      const where = cond.join(' AND ');
+      if (type === 'llm_ttft') {
+        const v = db.all<{ v: number }>(`SELECT ttft_ms v FROM llm_calls WHERE ${where} AND ttft_ms IS NOT NULL ORDER BY ttft_ms`, ...args).map((r) => r.v);
+        return { value: v.length ? percentile(v, 95) ?? 0 : 0, n: v.length };
+      }
+      const r = db.get<{ n: number; f: number | null; rl: number | null; c: number | null }>(
+        `SELECT COUNT(*) n, SUM(error IS NOT NULL) f, SUM(status = 429) rl, SUM(cost) c FROM llm_calls WHERE ${where}`, ...args)!;
+      if (type === 'llm_cost') return { value: r.c ?? 0, n: r.n };
+      const bad = (type === 'llm_rate_limited' ? r.rl : r.f) || 0;
+      return { value: r.n ? (bad / r.n) * 100 : 0, n: r.n, extra: bad };
     }
     case 'p95_latency':
     case 'avg_latency': {
@@ -213,9 +242,11 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
 function describe(rule: Rule, value: number | null): string {
   const t = RULE_TYPES[rule.type];
   if (rule.type === 'slo_burn') return `${rule.name}: error budget burning at ${value == null ? 'n/a' : `${Math.round(value * 10) / 10}×`} the sustainable rate`;
-  const v = value == null ? 'n/a' : `${Math.round(value * 100) / 100}${t.unit ? ` ${t.unit}` : ''}`;
-  const scope = [rule.params.service, rule.params.route].filter(Boolean).join(' ');
-  return `${t.label}${scope ? ` (${scope})` : ''} is ${v}`;
+  const v = value == null ? 'n/a' : t.unit === 'USD' ? `$${value < 10 ? value.toFixed(2) : Math.round(value).toLocaleString('en-US')}` : `${Math.round(value * 100) / 100}${t.unit ? ` ${t.unit}` : ''}`;
+  const scope = [rule.params.service, rule.params.route, rule.params.model].filter(Boolean).join(' ');
+  // Cost is a sum: it means nothing without its window.
+  const over = rule.type === 'llm_cost' ? ` in the last ${Number(rule.params.windowMin) || 10} minutes` : '';
+  return `${t.label}${scope ? ` (${scope})` : ''} is ${v}${over}`;
 }
 
 function inMute(rule: Rule, now = new Date()): boolean {
@@ -311,7 +342,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
           const mean = hist.length ? hist.reduce((a, b) => a + b, 0) / hist.length : 0;
           const sd = hist.length > 1 ? Math.sqrt(hist.reduce((a, b) => a + (b - mean) ** 2, 0) / (hist.length - 1)) : 0;
           const floor = Number(p.threshold) || 0; // minimum absolute value worth alerting on
-          fire = m.n >= minN && value > floor && value > mean + 3 * Math.max(sd, mean * 0.1, 0.5) && ((rule.type !== 'error_rate' && rule.type !== 'rate_limited') || (m.extra || 0) >= 5);
+          fire = m.n >= minN && value > floor && value > mean + 3 * Math.max(sd, mean * 0.1, 0.5) && (!['error_rate', 'rate_limited', 'llm_error_rate', 'llm_rate_limited'].includes(rule.type) || (m.extra || 0) >= 5);
           // A jump that happens at this hour every week (the 09:00 rush) is not an anomaly.
           const season = fire ? seasonalRange(db, rule.type, p, now) : null;
           if (season && value <= season.high) fire = false;

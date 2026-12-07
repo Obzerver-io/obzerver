@@ -1,7 +1,7 @@
 import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, Server } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
@@ -20,7 +20,7 @@ const NAV = [
     { to: '/requests', label: 'Requests', Icon: Activity },
     { to: '/jobs', label: 'Jobs', Icon: Workflow },
     { to: '/traces', label: 'Traces', Icon: GitBranch },
-    { to: '/llm', label: 'LLM calls', Icon: Sparkles },
+    { to: '/llm', label: 'LLM calls', Icon: Sparkles, uses: 'llm' },
     { to: '/map', label: 'Service map', Icon: Network },
   ] },
   { title: 'Diagnose', items: [
@@ -30,7 +30,7 @@ const NAV = [
     { to: '/logs', label: 'Logs', Icon: ScrollText },
     { to: '/services', label: 'Services', Icon: Boxes },
     { to: '/queries', label: 'Queries', Icon: Database },
-    { to: '/sqlserver', label: 'SQL Server', Icon: Server },
+    { to: '/sqlserver', label: 'SQL Server', Icon: Server, uses: 'sqlserver' },
     { to: '/users', label: 'Users', Icon: Users },
   ] },
   { title: 'Runtime', items: [
@@ -245,6 +245,9 @@ function AdvancedLayout() {
   const [traceQ, setTraceQ] = useState('');
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
   const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, secrets: win.meta?.openSecrets || 0, anomalies: win.meta?.openAnomalies || 0 };
+  // Optional features (LLM calls, SQL Server) appear once the project uses them, and while you are on their page.
+  const here = useLocation().pathname;
+  const shown = (it: { to: string; uses?: 'llm' | 'sqlserver' }) => !it.uses || !win.meta?.uses || win.meta.uses[it.uses] || here.startsWith(it.to);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); document.getElementById('global-search')?.focus(); }
@@ -270,7 +273,7 @@ function AdvancedLayout() {
           {NAV.map((g, i) => (
             <div key={i}>
               {g.title && <div className="px-2 pb-1 text-[10.5px] uppercase tracking-wider text-mute font-medium">{g.title}</div>}
-              {g.items.map((it: any) => (
+              {g.items.filter((it: any) => shown(it)).map((it: any) => (
                 <NavLink key={it.to} to={link(it.to)} end={it.end}
                   className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e] hover:text-ink'}`}>
                   {({ isActive }) => (<>
