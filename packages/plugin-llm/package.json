@@ -1,0 +1,60 @@
+{
+  "name": "@obzerver/plugin-llm",
+  "version": "0.24.0",
+  "description": "LLM calls for @obzerver/node: OpenAI, Anthropic, Google Gemini, the Vercel AI SDK and OpenAI-compatible APIs, with conversations, tokens, cost and time to first token in your traces.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kfiross/obzerver.git",
+    "directory": "packages/plugin-llm"
+  },
+  "homepage": "https://github.com/kfiross/obzerver/blob/main/docs/llm.md",
+  "bugs": {
+    "url": "https://github.com/kfiross/obzerver/issues"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/.tsbuildinfo",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "node --test --test-force-exit test/plugin.test.mts",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "keywords": [
+    "obzerver",
+    "observability",
+    "llm",
+    "openai",
+    "anthropic",
+    "gemini",
+    "ai-sdk",
+    "tracing",
+    "cost"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.19"
+  },
+  "peerDependencies": {
+    "@obzerver/node": "^0.24.0"
+  },
+  "devDependencies": {
+    "@ai-sdk/openai": "^4.0.130",
+    "@anthropic-ai/sdk": "^1.17.0",
+    "@google/genai": "^3.7.0",
+    "@obzerver/node": "^0.24.0",
+    "ai": "^7.1.1",
+    "openai": "^7.71.0"
+  }
+}

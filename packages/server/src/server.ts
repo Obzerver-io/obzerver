@@ -23,8 +23,8 @@ import * as DS from './dbservers.js';
 import * as MS from './mssql.js';
 import * as DL from './mssqldeadlock.js';
 import * as LLM from './llm.js';
-import { BUILT_IN_PRICES, PRICES_AS_OF, overridesOf, type Price } from './pricing.js';
-import { CollectorManager, testConnection, type Connect as MssqlConnect } from './mssqlcollector.js';
+import { FEATURES, type FeatureContext } from './features/index.js';
+import { CollectorManager, type Connect as MssqlConnect } from './mssqlcollector.js';
 import { detect as detectAnomalies } from './anomalies.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
 import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
@@ -243,30 +243,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (!i) { i = createIngest(projects.db(slug), { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); }, onSecret: (e) => { void alerts.onSecretLeak(e); } }); ingests.set(slug, i); }
     return i;
   };
-  /** 0.23.2: LLM budgets, checked after LLM calls arrive (at most every 30 seconds per project); crossings are emailed. */
-  const budgetChecked = new Map<string, number>();
-  const checkLlmBudget = (slug: string) => {
-    const now = Date.now();
-    if (now - (budgetChecked.get(slug) ?? 0) < (config.llmBudgetCheckMs ?? 30_000)) return;
-    budgetChecked.set(slug, now);
-    try {
-      const db = projects.db(slug);
-      const notices = LLM.checkBudget(db, slug, now);
-      const to = LLM.budgetOf(db).notify.trim();
-      for (const n of notices) {
-        app.log.info(n.subject);
-        if (to) void sendMail(root, { to: parseRecipients(to), subject: n.subject, text: n.text,
-          html: `<p>${n.text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>${config.publicUrl ? `<p><a href="${config.publicUrl}/usage">Open Usage in Obzerver</a></p>` : ''}` }).catch((e: Error) => app.log.warn(`llm budget email: ${e.message}`));
-      }
-    } catch (e) { app.log.warn(`llm budget: ${(e as Error).message}`); }
-  };
   /** Meter a batch, store what the plan keeps, and count it. */
   const meteredIngest = (slug: string, payload: IngestPayload) => {
     const a = usage.admit(payload);
     if (a.refuse) return a;
     const svc = payload.service || ({} as IngestPayload['service']);
     const accepted = projects.run(slug, () => ingestFor(slug)(a.payload));
-    if (accepted.llm) checkLlmBudget(slug);
+    for (const f of FEATURES) f.afterIngest?.(featureCtx, slug, accepted);
     usage.record(projects.db(slug), String(svc?.id || 'unknown').slice(0, 200), svc?.environment ? String(svc.environment).slice(0, 40) : null, a);
     return { ...a, accepted };
   };
@@ -285,6 +268,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const secret = getSetting(root, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
 
   const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: config.trustProxy });
+  // 0.24.0: what features (SQL Server, LLM calls) get from the server. The read path joins it further down.
+  const featureCtx = {
+    app, projects, config, sqlserver, mssqlConnect: opts.mssqlConnect,
+    mail: (to: string, subject: string, text: string, path?: string) => sendMail(root, { to: parseRecipients(to), subject, text,
+      html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>${config.publicUrl && path ? `<p><a href="${config.publicUrl}${path}">Open in Obzerver</a></p>` : ''}` }),
+  } as unknown as FeatureContext;
   app.addHook('onClose', async () => { ingestQueue.close(); });
   // Dashboard reads and roll-ups: in the read worker for databases on disk (the current project's).
   const reader = new Reader(config.readThreads);
@@ -601,6 +590,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // ---------------------------------------------------------------- read API
   const w = (q: Q.WindowQuery) => Q.windowOf(q);
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: 'not found' });
+  Object.assign(featureCtx, { db, read, w, notFound, currentProjectSlug });
   app.get('/api/health', async () => ({ ok: true }));
   app.get('/api/meta', async () => ({ ...Q.meta(db), defaultMode: config.dashboardMode, usage: usage.summary(), aiBlocked: aiMeter.overBudget()?.error ?? null }));
 
@@ -698,95 +688,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // 0.21.4: database servers and their versions, as the apps report them.
   app.get<WQ>('/api/databases', async (req) => { const x = w(req.query); return await read('dbservers', 'databases', { from: x.from, to: x.to, service: x.service }); });
 
-  // ---------------------------------------------------------------- SQL Server collector (0.22.0)
-  type SrvQ = { Querystring: Q.WindowQuery & { server?: string } };
-  type SrvBody = Partial<MS.MssqlTarget> & { connectionString?: string };
-  /** What the dashboard may set: not where a server came from, nor the demo flag. */
-  const srvInput = (b: SrvBody | undefined): SrvBody => { const { source: _s, demo: _d, id: _i, ...rest } = b || {}; return rest; };
-  const srvError = (reply: FastifyReply, e: unknown) => reply.code(e instanceof MS.MssqlConfigError ? 400 : 500).send({ error: (e as Error).message });
-  app.get('/api/sqlserver/servers', async () => MS.servers(db));
-  app.post<{ Body: SrvBody }>('/api/sqlserver/servers', async (req, reply) => {
-    try {
-      const t = MS.toTarget(srvInput(req.body));
-      if (MS.target(db, t.id)) return reply.code(409).send({ error: `A server named "${t.name}" is already set up` });
-      MS.saveTarget(db, t);
-      sqlserver.sync();
-      return MS.publicTarget(db, t.id);
-    } catch (e) { return srvError(reply, e); }
-  });
-  app.put<{ Params: { id: string }; Body: SrvBody }>('/api/sqlserver/servers/:id', async (req, reply) => {
-    const base = MS.target(db, req.params.id);
-    if (!base) return notFound(reply);
-    if (base.source === 'env') return reply.code(400).send({ error: 'This server is set by OBZERVER_MSSQL: change it there' });
-    try {
-      MS.saveTarget(db, MS.toTarget(srvInput(req.body), base));
-      sqlserver.sync();
-      return MS.publicTarget(db, base.id);
-    } catch (e) { return srvError(reply, e); }
-  });
-  app.delete<IdParam>('/api/sqlserver/servers/:id', async (req, reply) => {
-    const base = MS.target(db, req.params.id);
-    if (!base) return notFound(reply);
-    if (base.source === 'env') return reply.code(400).send({ error: 'This server is set by OBZERVER_MSSQL: remove it there' });
-    MS.deleteTarget(db, base.id);
-    sqlserver.sync();
-    return { ok: true };
-  });
-  /** Sign in with these settings (an existing server's stored password when none is given) and report what the server is. */
-  app.post<{ Body: SrvBody & { id?: string } }>('/api/sqlserver/test', async (req, reply) => {
-    try {
-      const base = req.body?.id ? MS.target(db, req.body.id) ?? undefined : undefined;
-      return await testConnection(MS.toTarget(srvInput(req.body), base), opts.mssqlConnect);
-    } catch (e) { return srvError(reply, e); }
-  });
-  const srvWin = (q: SrvQ['Querystring']) => { const x = w(q); return { server: q.server || null, from: x.from, to: x.to }; };
-  app.get<SrvQ>('/api/sqlserver/summary', async (req) => await read('mssql', 'summary', srvWin(req.query)));
-  app.get<SrvQ>('/api/sqlserver/live', async (req) => await read('mssql', 'live', { server: req.query.server || null }));
-  app.get<SrvQ>('/api/sqlserver/blocking', async (req) => await read('mssql', 'blocking', srvWin(req.query)));
-  app.get<IdParam>('/api/sqlserver/blocking/:id', async (req, reply) => (await read('mssql', 'blockingEpisode', Number(req.params.id))) ?? notFound(reply));
-  app.get<SrvQ>('/api/sqlserver/waits', async (req) => await read('mssql', 'waits', srvWin(req.query)));
-  app.get<IdParam>('/api/executions/:id/sqlserver', async (req) => await read('mssql', 'blockingForExecution', Number(req.params.id)));
-  // 0.22.2: deadlocks.
-  app.get<SrvQ>('/api/sqlserver/deadlocks', async (req) => await read('mssqldeadlock', 'deadlocks', srvWin(req.query)));
-  app.get<IdParam>('/api/sqlserver/deadlocks/:id', async (req, reply) => (await read('mssqldeadlock', 'deadlock', Number(req.params.id))) ?? notFound(reply));
-  /** The report as SQL Server wrote it: save as .xdl and SSMS draws its graph. */
-  app.get<IdParam>('/api/sqlserver/deadlocks/:id/xdl', async (req, reply) => {
-    const xml = await read('mssqldeadlock', 'deadlockXml', Number(req.params.id));
-    if (!xml) return notFound(reply);
-    return reply.header('content-type', 'application/xml').header('content-disposition', `attachment; filename="deadlock-${req.params.id}.xdl"`).send(xml);
-  });
-  app.get<IdParam>('/api/executions/:id/llm', async (req) => await read('llm', 'forExecution', Number(req.params.id)));
-  const llmWin = (q: Q.WindowQuery) => { const x = w(q); return { from: x.from, to: x.to, service: x.service, env: x.env, tenant: x.tenant, tenantGuessed: x.tenantGuessed, user: x.user }; };
-  app.get<WQ & { Querystring: { by?: LLM.UsageBy } }>('/api/llm/usage', async (req) => await read('llm', 'usage', { ...llmWin(req.query), by: req.query.by }));
-  // 0.23.2: who spends (tenants, users, routes and jobs), the budgets, and what is kept of conversations.
-  app.get<WQ & { Querystring: { by?: 'tenant' | 'user' | 'operation' } }>('/api/llm/spend', async (req) =>
-    await read('llm', 'spend', { ...llmWin(req.query), by: req.query.by === 'user' || req.query.by === 'operation' ? req.query.by : 'tenant' }));
-  app.get('/api/llm/budget', async () => await read('llm', 'budgetReport'));
-  app.put<{ Body: Partial<LLM.LlmBudget> }>('/api/llm/budget', async (req, reply) => {
-    try { LLM.saveBudget(db, req.body ?? {}); } catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
-    budgetChecked.delete(currentProjectSlug());
-    return LLM.budgetReport(db);
-  });
-  app.get('/api/llm/content', async () => LLM.contentSetting(db));
-  app.put<{ Body: Partial<LLM.ContentSetting> }>('/api/llm/content', async (req, reply) => {
-    try { return LLM.saveContentSetting(db, req.body ?? {}); } catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
-  });
-  app.get<WQ>('/api/llm/overview', async (req) => await read('llm', 'overview', llmWin(req.query)));
-  app.get<WQ & { Querystring: { sort?: 'recent' | 'slow' | 'cost' | 'failed'; model?: string; operation?: string; tenant?: string; user?: string } }>('/api/llm/calls', async (req) =>
-    await read('llm', 'recentCalls', { ...llmWin(req.query), sort: req.query.sort, model: req.query.model || null, operation: req.query.operation || null, tenant: req.query.tenant || null, user: req.query.user || null, limit: 200 }));
-  // Prices: the built-in table and this project's overrides (USD per million tokens). Already-stored calls keep their cost.
-  app.get('/api/llm/prices', async () => ({ asOf: PRICES_AS_OF, builtIn: BUILT_IN_PRICES, overrides: overridesOf(db),
-    // Models called in the last 30 days with no price: what to add.
-    unpriced: db.all<{ model: string; calls: number }>('SELECT model, COUNT(*) calls FROM llm_calls WHERE cost IS NULL AND model IS NOT NULL AND ts > ? GROUP BY model ORDER BY calls DESC LIMIT 50', Date.now() - 30 * 86400e3) }));
-  app.put<{ Body: Record<string, Price> }>('/api/llm/prices', async (req, reply) => {
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
-    for (const [k, p] of Object.entries(body)) {
-      if (!k.trim() || !p || ![p.input, p.output].every((x) => typeof x === 'number' && x >= 0 && Number.isFinite(x))) return reply.code(400).send({ error: `${k || '(empty)'}: input and output must be USD per million tokens` });
-    }
-    setSetting(db, 'llm_prices', JSON.stringify(Object.fromEntries(Object.entries(body).map(([k, p]) => [k.trim().toLowerCase(), p]))));
-    return { overrides: overridesOf(db) };
-  });
-  app.get<IdParam>('/api/executions/:id/deadlocks', async (req) => await read('mssqldeadlock', 'deadlocksForExecution', Number(req.params.id)));
+  // ---------------------------------------------------------------- features (0.24.0): SQL Server, LLM calls
+  for (const f of FEATURES) f.routes?.(featureCtx);
   app.get<WQ>('/api/ratelimited', async (req) => await read('queries', 'rateLimited', w(req.query), { name: req.query.name, service: req.query.op_service }));
   app.get<WQ & IdParam>('/api/queries/:id', async (req, reply) => {
     const r = await read<{ found: boolean }>('queries', 'queryDetail', w(req.query), req.params.id);

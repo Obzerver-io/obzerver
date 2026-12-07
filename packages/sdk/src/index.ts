@@ -13,6 +13,8 @@ export type { JobOptions, JobMeta } from './agent';
 export type { Counter, Gauge, GaugeKind, GaugeOptions, Summary } from './runtime';
 export type { PinoOptions } from './instrument/console';
 export type * from './protocol';
+export type { ObzerverPlugin, PluginApi, PluginSpan, PluginTrace, FetchCall, FetchHook } from './plugins';
+export type { Redactor } from './redact';
 
 export interface SpanHandle {
   end(error?: unknown): void;

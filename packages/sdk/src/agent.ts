@@ -11,6 +11,8 @@ import { als, Trace, nowMs, parseTraceparent, currentTrace, currentSpan, isThena
 import { createRedactor, type Redactor } from './redact';
 import { buildError, statusOf } from './errors';
 import { patchServers, patchClients, patchFetch } from './instrument/http';
+import { loadPlugins, fetchHooks } from './plugins';
+import { llm as llmPlugin } from './llm/plugin';
 import { instrumentExpress } from './instrument/express';
 import { instrumentFastify } from './instrument/fastify';
 import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
@@ -148,6 +150,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
     instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, ...(options.instrument || {}) },
     llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000), detectSecrets: options.llm?.detectSecrets ?? true },
+    plugins: options.plugins,
   };
 }
 
@@ -236,6 +239,8 @@ export class Agent implements AgentHooks {
   metrics: Metrics | null = null;
   inflight = 0;
   inLog = false;
+  /** Plugins loaded at start, as name@version. */
+  plugins: string[] = [];
   private readonly patched = new Set<unknown>();
 
   constructor(options: ObzerverOptions = {}) {
@@ -263,7 +268,12 @@ export class Agent implements AgentHooks {
     };
     this.loadSpool();
     if (o.instrument.http) { patchServers(this); patchClients(this); }
-    if (o.instrument.fetch || o.instrument.llm) patchFetch(this);
+    // 0.24.0: plugins, given in options or installed (@obzerver/plugin-*), before the patches they hook into. Until 0.25
+    // LLM capture is also built in: used when @obzerver/plugin-llm isn't there, and says once that it is moving.
+    const plugins = loadPlugins(this, SDK_VERSION, o.plugins, this.cwd);
+    if (o.instrument.llm && !plugins.some((p) => p.name === 'llm')) loadPlugins(this, SDK_VERSION, [llmPlugin({ builtIn: true })], this.cwd, false);
+    this.plugins = plugins.map((p) => `${p.name}@${p.version}`);
+    if (o.instrument.fetch || fetchHooks.length) patchFetch(this);
     if (o.forwardLogs && o.instrument.console) patchConsole(this);
     this.hookModules();
     if (o.instrument.prisma && installPrisma(() => this.frameworks.add('prisma'))) this.debug('prisma: tracing helper registered');

@@ -5,7 +5,7 @@ import { als, runSpan, startSpan, traceparentFor } from '../context';
 import { kTrace, type AgentHooks, type TracedRequest } from '../agent-types';
 import { normalizeSql, summarizeSql, insideDbSpan } from './db';
 import { neonQueryOf } from './drivers';
-import { llmTargetOf, recordOf, applyResponse, StreamReader, errorOf, contentFor, secretsIn, type LlmTarget, type LlmRecord } from './llm';
+import { fetchHooks } from '../plugins';
 
 const kPatched = Symbol.for('obzerver.patched');
 type Patchable = Function & { [kPatched]?: boolean };
@@ -109,9 +109,15 @@ export function patchFetch(agent: AgentHooks): void {
     let url: URL;
     try { url = new URL(typeof input === 'string' || input instanceof URL ? String(input) : input.url); } catch { return orig.call(this, input, init); }
     const method = String(init?.method || (typeof input === 'object' && 'method' in input ? input.method : 'GET')).toUpperCase();
-    // 0.23.0: an LLM call is recorded inside a trace or not (its usage counts either way).
-    const llm = agent.options.instrument.llm ? llmTargetOf(url, method) : null;
-    if (llm) return llmFetch(agent, orig, this, input, init, url, llm);
+    // 0.24.0: plugins see each fetch first (the LLM plugin takes LLM calls, inside a trace or not).
+    if (fetchHooks.length) {
+      const next = () => orig.call(this, input, init);
+      for (const hook of fetchHooks) {
+        let out: Promise<Response> | undefined;
+        try { out = hook({ url, method, input, init, next }); } catch (e) { agent.debug('fetch hook failed', e); }
+        if (out) return out;
+      }
+    }
     if (!store || store.trace.finished || !agent.options.instrument.fetch) return orig.call(this, input, init);
     const host = url.host;
     // Neon's serverless driver over HTTP: the call is a SQL query, recorded as one.
@@ -146,90 +152,6 @@ export function patchFetch(agent: AgentHooks): void {
   } as typeof fetch & Patchable;
   wrapped[kPatched] = true;
   globalThis.fetch = wrapped;
-}
-
-/** An LLM call: a span when it runs in a trace, and a usage record either way. */
-function llmFetch(agent: AgentHooks, orig: typeof fetch, self: unknown, input: string | URL | Request, init: RequestInit | undefined, url: URL, t: LlmTarget): Promise<Response> {
-  const r: LlmRecord = recordOf(t, init?.body);
-  if (url.pathname.endsWith(':streamGenerateContent') || url.searchParams.get('alt') === 'sse') r.stream = true;
-  const store = als.getStore();
-  const inTrace = !!store && !store.trace.finished;
-  const op = r.api === 'embeddings' ? 'embeddings' : 'chat';
-  const span = inTrace ? startSpan(`${op} ${r.model ?? t.provider}`, 'llm') : null;
-  const started = Date.now();
-  let finished = false;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    const durationMs = Date.now() - started;
-    if (span) {
-      if (r.responseModel && !r.model) span.name = `${op} ${r.responseModel}`;
-      const content = agent.options.llm.captureContent && r.messages ? contentFor(r, agent.redactor, agent.options.llm.maxContentChars) : null;
-      span.attrs = {
-        provider: r.provider, model: r.model ?? r.responseModel, ...(r.responseModel && r.responseModel !== r.model ? { responseModel: r.responseModel } : {}), api: r.api, stream: r.stream,
-        inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens, reasoningTokens: r.reasoningTokens,
-        ...(r.estimated ? { estimated: true } : {}), finishReason: r.finishReason, toolCalls: r.toolCalls, ttftMs: r.ttftMs, status: r.status,
-        settings: r.settings, tools: r.tools,
-        ...(content ? { messages: content.messages, output: content.output, ...(content.truncated ? { truncated: true } : {}) } : {}),
-      };
-      if (r.error) span.fail(r.error);
-      span.finish();
-    }
-    // 0.23.2: a secret sent to the provider (or coming back from it) is a leak, reported to Secrets.
-    if (agent.options.llm.detectSecrets) {
-      try {
-        const found = secretsIn(r, agent.redactor, agent.options.llm.captureContent);
-        const where = (sample: string) => ({ logger: r.model ?? r.responseModel ?? r.provider, level: null, operation: inTrace ? store!.trace.name : null, traceId: inTrace ? store!.trace.traceId : null, sample });
-        if (found.prompt) agent.reportSecrets(found.prompt.rules, 'llm-prompt', where(found.prompt.sample));
-        if (found.response) agent.reportSecrets(found.response.rules, 'llm-response', where(found.response.sample));
-      } catch (e) { agent.debug('llm secret scan failed', e); }
-    }
-    try {
-      agent.transport?.push('llm', {
-        ts: started, durationMs, traceId: inTrace ? store!.trace.traceId : null, spanId: span?.id ?? null, operation: inTrace ? store!.trace.name : null,
-        provider: r.provider, api: r.api, model: r.model, responseModel: r.responseModel, stream: r.stream,
-        inputTokens: r.inputTokens, outputTokens: r.outputTokens, cacheReadTokens: r.cacheReadTokens, cacheWriteTokens: r.cacheWriteTokens, reasoningTokens: r.reasoningTokens,
-        estimated: r.estimated, finishReason: r.finishReason, toolCalls: r.toolCalls, ttftMs: r.ttftMs, status: r.status, error: r.error,
-        userId: inTrace ? store!.trace.userId : null, tenantId: inTrace ? store!.trace.tenantId : null,
-      });
-    } catch (e) { agent.debug('llm record failed', e); }
-  };
-  const call = () => orig.call(self, input, init).then(async (res: Response) => {
-    r.status = res.status;
-    if (!res.ok) {
-      try { r.error = errorOf(await res.clone().json(), res.status); } catch { r.error = `HTTP ${res.status}`; }
-      finish();
-      return res;
-    }
-    const ct = res.headers.get('content-type') || '';
-    if ((r.stream || ct.includes('event-stream')) && res.body) {
-      r.stream = true;
-      const [mine, theirs] = res.body.tee();
-      const reader = new StreamReader(r, t.family, started, Date.now);
-      void (async () => {
-        const rd = mine.getReader();
-        const dec = new TextDecoder();
-        try {
-          for (;;) {
-            const { done, value } = await rd.read();
-            if (done) break;
-            reader.push(dec.decode(value, { stream: true }));
-          }
-        } catch (e) { r.error ??= `stream interrupted: ${(e as Error)?.message ?? e}`; }
-        reader.end();
-        finish();
-      })();
-      return new Response(theirs, { status: res.status, statusText: res.statusText, headers: res.headers });
-    }
-    try { applyResponse(r, t.family, await res.clone().json() as Record<string, unknown>); } catch { /* not JSON */ }
-    finish();
-    return res;
-  }, (err: unknown) => {
-    r.error = String((err as Error)?.message ?? err);
-    finish();
-    throw err;
-  });
-  return span && store ? als.run({ trace: store.trace, span }, call) : call();
 }
 
 export { kTrace };

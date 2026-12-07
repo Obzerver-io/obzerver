@@ -1,8 +1,7 @@
 // Read-only MCP server (Streamable HTTP, stateless JSON responses).
 import { databases } from './dbservers.js';
-import * as MS from './mssql.js';
-import * as DL from './mssqldeadlock.js';
-import * as LLM from './llm.js';
+import { FEATURES } from './features/index.js';
+import { schema } from './mcpschema.js';
 import * as Q from './queries.js';
 import { verifyFix } from './issues.js';
 import type { Db } from './db.js';
@@ -37,10 +36,9 @@ const common = {
   service: { type: 'string', description: 'Restrict to one service id' },
   environment: { type: 'string', description: 'Restrict to one environment (e.g. production, staging); list_services shows which exist' },
 };
-const schema = (properties: Record<string, unknown>, required?: string[]): Tool['inputSchema'] => ({ type: 'object', properties, ...(required ? { required } : {}) });
 const withoutSpark = <T extends { spark?: unknown }>({ spark: _spark, ...rest }: T) => rest;
 
-const TOOLS: Tool[] = [
+const CORE_TOOLS: Tool[] = [
   {
     name: 'get_health',
     description: 'Start here for "is my app healthy / what broke / what changed / what should I do". A plain-language health check for a window: verdict (healthy, attention, broken, idle), vitals (requests working, speed, traffic, server load, each vs what is usual for this time), what broke (secret leaks, apps that stopped reporting, firing alerts, top errors, failing endpoints and jobs), what changed (recent releases with their verdicts, new kinds of errors, speed/traffic/failures vs usual) and a prioritized to-do list.',
@@ -239,58 +237,6 @@ const TOOLS: Tool[] = [
     run: (db, a) => { const w = Q.windowOf({ range: (Number(a.minutes) || 7 * 24 * 60) * 60000, service: a.service }); return databases(db, { from: w.from, to: w.to, service: a.service ? String(a.service) : undefined }); },
   },
   {
-    name: 'sqlserver_blocking',
-    description: 'SQL Server blocking, from the SQL Server collector: who blocks whom right now (each head blocker and the sessions waiting on it, with wait type, wait time and statement; an idle head with an open transaction is an app that left a transaction open) and the blocking episodes in the window (head blocker, how long, how many sessions, longest wait). Each session is tied to the app and the request (execution id, open at /executions/<id>) that sent its statement, when found. episodeId: one episode with every session it held up.',
-    inputSchema: schema({ server: { type: 'string', description: 'Server id (default: the first one)' }, minutes: { type: 'number', description: 'Look-back for episodes (default 1440)' }, episodeId: { type: 'number' } }),
-    run: (db, a) => {
-      if (!MS.servers(db).length) return { error: 'No SQL Server is set up for collection (the SQL Server page in the dashboard, or OBZERVER_MSSQL).' };
-      if (a.episodeId) {
-        const e = MS.blockingEpisode(db, Number(a.episodeId));
-        return e ? { ...mcpEpisode(e), peak: e.peak ? mcpNode(e.peak.head) : null, held: e.victimList.map((v) => ({ session: v.session, waitedOn: v.blockedBy, waitType: v.waitType, maxWaitMs: v.maxWaitMs, statement: v.statement, ...mcpLink(v.link) })) } : { error: 'No such episode' };
-      }
-      const now = Date.now();
-      const live = MS.live(db, { server: a.server, now });
-      return {
-        server: live.server, polledAt: live.ts, stale: live.stale, blockedNow: live.blockedNow,
-        now: live.chains.map((c) => ({ blocked: c.blocked, maxWaitMs: c.maxWaitMs, cycle: c.cycle || undefined, head: mcpNode(c.head) })),
-        episodes: MS.blocking(db, { server: a.server, from: now - (Number(a.minutes) || 1440) * 60000, to: now, limit: 50, now }).map(mcpEpisode),
-      };
-    },
-  },
-  {
-    name: 'sqlserver_deadlocks',
-    description: 'SQL Server deadlocks, from the SQL Server collector (system_health\'s deadlock reports): grouped by the statements involved, with how often, when last, the pattern (opposite lock order, read-then-update, a scan, serializable range locks, parallelism) and what usually fixes it. deadlockId: one deadlock with each session (victim or not, statement, lock held and wanted, table and index, isolation level) and the request that ran it.',
-    inputSchema: schema({ server: { type: 'string' }, minutes: { type: 'number', description: 'Default 1440' }, deadlockId: { type: 'number' } }),
-    run: (db, a) => {
-      if (a.deadlockId) {
-        const d = DL.deadlock(db, Number(a.deadlockId));
-        return d ? { ...d, processes: d.processes.map(({ link, ...p }) => ({ ...p, ...mcpLink(link) })) } : { error: 'No such deadlock' };
-      }
-      const now = Date.now();
-      return DL.deadlocks(db, { server: a.server, from: now - (Number(a.minutes) || 1440) * 60000, to: now });
-    },
-  },
-  {
-    name: 'llm_usage',
-    description: 'LLM calls (OpenAI, Anthropic, Google, Vercel AI SDK, or OpenTelemetry gen_ai spans): calls, failures, provider 429s, tokens (input, output, cached) and cost in USD, by model, by operation (the route or job that made them), by tenant or by user, most expensive first, with p50/p95 latency and time to first token. calls: "slow" | "cost" | "failed" | "recent" also lists single calls with the request that made them. Cost is null for models with no known price.',
-    inputSchema: schema({ minutes: { type: 'number', description: 'Default 1440' }, by: { type: 'string', enum: ['model', 'operation', 'tenant', 'user'] }, budget: { type: 'boolean', description: "Also this month's spend against the LLM budgets (monthly, per tenant, per user) and the forecast" }, calls: { type: 'string', enum: ['recent', 'slow', 'cost', 'failed'] } }),
-    run: (db, a) => {
-      const now = Date.now(); const q = { from: now - (Number(a.minutes) || 1440) * 60000, to: now };
-      const u = LLM.usage(db, { ...q, by: (['operation', 'tenant', 'user'] as const).find((x) => x === a.by) ?? 'model' });
-      return { ...u, ...(a.budget ? { budget: LLM.budgetReport(db) } : {}), ...(a.calls ? { calls: LLM.recentCalls(db, { ...q, sort: a.calls, limit: 20 }).map((c) => ({ ...c, executionId: c.executionId ?? undefined })) } : {}) };
-    },
-  },
-  {
-    name: 'sqlserver_waits',
-    description: 'What SQL Server waited on in the window, from the SQL Server collector\'s wait stats (deltas, idle waits left out): time by category (locks, disk I/O, CPU, memory, latches, network/client, parallelism), the top wait types with what each means, share, average per wait, signal share (CPU pressure), and the same length of time before for comparison.',
-    inputSchema: schema({ server: { type: 'string' }, minutes: { type: 'number', description: 'Default 60' } }),
-    run: (db, a) => {
-      const now = Date.now();
-      const v = MS.waits(db, { server: a.server, from: now - (Number(a.minutes) || 60) * 60000, to: now });
-      return { server: v.server, totalWaitMs: v.totalWaitMs, collectedMs: v.coveredMs, signalShare: Math.round(v.signalShare), categories: v.categories, types: v.types.slice(0, 15) };
-    },
-  },
-  {
     name: 'did_release_fix',
     description: 'Did a release fix an error group? Judged on that release\'s own requests on the routes the error failed on, against its rate before: fixed (none where 3+ were expected), better (far rarer), not_fixed, too_early (with how many more requests would tell) or not_enough_data. Without version: every release of the app since the error began, newest first.',
     inputSchema: schema({ fingerprint: { type: 'string' }, version: { type: 'string' } }, ['fingerprint']),
@@ -309,20 +255,8 @@ const TOOLS: Tool[] = [
   },
 ];
 
-const mcpLink = (l: MS.Link | null) => !l ? {} : {
-  app: l.service, instance: l.instance ?? undefined,
-  request: l.execution ? { executionId: l.execution.id, operation: l.execution.operation, statement: l.execution.statement } : undefined, note: l.note ?? undefined,
-};
-const mcpNode = (x: MS.LinkedNode): Record<string, unknown> => ({
-  session: x.session, status: x.status, idle: x.idle || undefined, openTransactions: x.openTran || undefined, waitType: x.waitType ?? undefined, waitMs: x.waitMs ?? undefined,
-  statement: x.statement, database: x.database, host: x.host, program: x.program, ...mcpLink(x.link), waiting: x.children.length ? x.children.map(mcpNode) : undefined,
-});
-const mcpEpisode = (e: MS.Episode) => ({
-  episodeId: e.id, start: new Date(e.start).toISOString(), durationMs: e.durationMs, ongoing: e.ongoing, blockedMax: e.blockedMax, sessionsHeld: e.victims,
-  longestWaitMs: e.waitMaxMs, waitTypes: e.waitTypes,
-  head: { session: e.head.session, idle: e.head.idle, openTransactions: e.head.openTran, statement: e.head.statement, host: e.head.host, program: e.head.program, ...mcpLink(e.head.link) },
-});
-
+// 0.24.0: features (SQL Server, LLM calls) bring their own tools.
+const TOOLS: Tool[] = [...CORE_TOOLS, ...FEATURES.flatMap((f) => f.tools ?? [])];
 export const MCP_TOOL_NAMES: string[] = TOOLS.map((t) => t.name);
 /** The same read-only tools, for the in-dashboard assistant. */
 export const MCP_TOOLS: readonly Tool[] = TOOLS;

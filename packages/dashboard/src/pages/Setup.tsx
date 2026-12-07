@@ -1,9 +1,9 @@
 // Setup (0.22.1): connecting an app, on its own page (it used to open Settings). Pick a language and a framework, copy
 // the environment and the code, and watch for the app's first data. Node apps use the Obzerver SDK; every other
 // language (and Next.js) reports through the official OpenTelemetry SDKs over OTLP/HTTP.
+import { FEATURES } from '../features';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
-import { Plug, KeyRound, CircleCheck, Loader2, Database, ArrowRight, BookOpen, Sparkles } from 'lucide-react';
+import { Plug, KeyRound, CircleCheck, Loader2, BookOpen } from 'lucide-react';
 import { NewKeyBanner, type KeyInfo } from '../components/Keys';
 import { api, useApi, serverOrigin } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
@@ -220,26 +220,8 @@ export default function SetupPage() {
         sub={<>Apps send to <span className="mono">{serverOrigin(data.endpoint)}</span>{!data.endpoint ? <> (the address this page is open at; set <span className="mono">OBZERVER_PUBLIC_URL</span> if apps reach it at another one)</> : null}</>} />
       <FirstData />
       <SetupSnippets title="Your language and framework" />
-      <Card title={<span className="inline-flex items-center gap-2"><Database size={14} className="text-mute" />Databases</span>} sub="what the database itself sees, beside the apps' queries">
-        <div className="flex flex-col gap-2 text-[12.5px]">
-          <Link to={link('/sqlserver')} className="flex items-center gap-3 rounded-md border border-line px-3 py-2.5 hover:border-line2 group">
-            <div className="flex-1"><div className="text-ink font-medium">SQL Server</div><div className="text-mute">Blocking and wait stats, read with a read-only login, each session tied to its request.</div></div>
-            <ArrowRight size={14} className="text-mute group-hover:translate-x-0.5 transition-transform" />
-          </Link>
-          <div className="text-mute">PostgreSQL and MySQL are next. Their queries are already traced from the apps.</div>
-        </div>
-      </Card>
-      {/* 0.23.3: LLM calls stay out of the sidebar until the first one arrives; this is where to learn they exist. */}
-      <Card title={<span className="inline-flex items-center gap-2"><Sparkles size={14} className="text-mute" />LLM calls</span>} sub="also tracked, once your app makes them">
-        <div className="flex flex-col gap-2 text-[12.5px] text-ink2">
-          <div>Calls to <b className="text-ink">OpenAI, Anthropic, Google</b> and OpenAI-compatible APIs, with each call's conversation, tokens, cost and time to first token, in the trace of the request that made it, plus who spends what, budgets and leaks of secrets into prompts.</div>
-          <ul className="list-disc pl-5 flex flex-col gap-1">
-            <li><b className="text-ink">Node.js:</b> nothing to set up with <span className="mono">@obzerver/node</span> 0.23 or later (openai, @anthropic-ai/sdk, @google/genai, the Vercel AI SDK).</li>
-            <li><b className="text-ink">Other languages:</b> OpenTelemetry spans with <span className="mono">gen_ai.*</span> attributes (Python, .NET and Java instrumentations).</li>
-          </ul>
-          <div className="text-mute">LLM calls appears in the sidebar with the first call.</div>
-        </div>
-      </Card>
+      {/* Features (0.24.0): how to start with each, used or not. */}
+      {FEATURES.map((f) => f.setupCard).filter(Boolean).map((C, i) => { const Card = C!; return <Card key={i} />; })}
     </div>
   );
 }

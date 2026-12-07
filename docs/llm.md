@@ -4,9 +4,14 @@ Obzerver records every call your app makes to a large language model. For each c
 
 ![An LLM call in the waterfall](screenshots/llm-call.png)
 
-## Node.js: nothing to set up
+## Node.js: one package
 
-`@obzerver/node` (0.23.0 or later) catches LLM calls made with `fetch`, so these work as they are:
+```bash
+npm i @obzerver/plugin-llm
+```
+
+The [plugin](plugins.md) loads on its own next to `@obzerver/node` (0.24 or later). It catches LLM calls made with
+`fetch`, so these work as they are:
 
 | Library | Calls caught |
 | --- | --- |
@@ -45,6 +50,9 @@ To keep prompts and responses out of Obzerver altogether, while still recording 
 ```ts
 import { init } from '@obzerver/node';
 init({ llm: { captureContent: false } });
+// or, as the plugin's own options:
+import llm from '@obzerver/plugin-llm';
+init({ plugins: [llm({ captureContent: false })] });
 ```
 
 or set `OBZERVER_LLM_CONTENT=false`.

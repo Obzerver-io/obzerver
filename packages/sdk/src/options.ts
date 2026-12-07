@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import type { RedactionOptions } from './redact';
 import type { SourceContextOptions } from './errors';
+import type { ObzerverPlugin } from './plugins';
 
 export type IgnoreRule = string | RegExp | { method?: string; path: string | RegExp } | ((req: IncomingMessage) => boolean);
 
@@ -101,6 +102,12 @@ export interface ObzerverOptions {
    * to Secrets, whether or not the conversation is captured; the text itself is never sent unmasked.
    */
   llm?: { captureContent?: boolean; maxContentChars?: number; detectSecrets?: boolean };
+  /**
+   * Plugins (0.24.0): optional capture shipped as its own package. Installed `@obzerver/plugin-*` packages load on
+   * their own; list a plugin here to pass it options (`plugins: [llm({ captureContent: false })]`). `false` loads no
+   * installed plugin at all.
+   */
+  plugins?: ObzerverPlugin[] | false;
   /** Directory used to resolve the app's package.json and modules. Default process.cwd() */
   cwd?: string;
 }
@@ -132,4 +139,5 @@ export interface ResolvedOptions {
   graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
   llm: { captureContent: boolean; maxContentChars: number; detectSecrets: boolean };
+  plugins: ObzerverPlugin[] | false | undefined;
 }

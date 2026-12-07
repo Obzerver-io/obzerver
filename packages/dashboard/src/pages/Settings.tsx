@@ -4,7 +4,7 @@ import { useApi, currentProject, serverOrigin } from '../lib/api';
 import { bytes, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, Ago } from '../components/ui';
 import { IntegrationsSummary } from './Integrations';
-import { LlmPricesCard, LlmContentCard } from '../components/LlmPrices';
+import { FEATURES, usedBy } from '../features';
 import { useLinkQS, useWin } from '../lib/ctx';
 import { Link } from 'react-router-dom';
 
@@ -13,7 +13,7 @@ export { SetupSnippets } from './Setup';
 
 export default function SettingsPage() {
   const link = useLinkQS();
-  const usesLlm = useWin().meta?.uses?.llm !== false;
+  const uses = useWin().meta?.uses;
   const projects = useApi<Array<{ slug: string; name: string }>>('/api/projects');
   const project = projects.data?.find((p) => p.slug === currentProject());
   const { data, error, reload } = useApi<any>('/api/settings');
@@ -37,7 +37,8 @@ export default function SettingsPage() {
       )}
       <IntegrationsSummary />
       {/* LLM settings once the project makes LLM calls (0.23.3). */}
-      {usesLlm && <><LlmPricesCard /><LlmContentCard /></>}
+      {/* Features' settings, once the project uses them (0.24.0). */}
+      {FEATURES.filter((f) => usedBy(uses, f.id)).flatMap((f) => f.settingsCards ?? []).map((C, i) => <C key={i} />)}
     </div>
   );
 }

@@ -16,7 +16,6 @@ import Operations from './pages/Operations';
 import Operation from './pages/Operation';
 import Execution from './pages/Execution';
 import Traces from './pages/Traces';
-import LlmCalls from './pages/LlmCalls';
 import Errors from './pages/Errors';
 import Secrets from './pages/Secrets';
 import ErrorGroup from './pages/ErrorGroup';
@@ -27,7 +26,7 @@ import Services from './pages/Services';
 import Integrations from './pages/Integrations';
 import Projects from './pages/Projects';
 import Queries from './pages/Queries';
-import SqlServer from './pages/SqlServer';
+import { FEATURES } from './features';
 import QueryDetail from './pages/QueryDetail';
 import OutboundDetail from './pages/OutboundDetail';
 import UsersPage from './pages/Users';
@@ -122,8 +121,7 @@ function App() {
             <Route path="operations/:kind/:service/:name" element={<Operation />} />
             <Route path="executions/:id" element={<Execution />} />
             <Route path="traces" element={<Traces />} />
-            <Route path="llm" element={<LlmCalls />} />
-            <Route path="llm/:tab" element={<LlmCalls />} />
+            {FEATURES.flatMap((f) => f.routes).map(({ path, Page }) => <Route key={path} path={path} element={<Page />} />)}
             <Route path="traces/:traceId" element={<TraceRedirect />} />
             <Route path="map" element={<ServiceMap />} />
             <Route path="anomalies" element={<Anomalies />} />
@@ -138,8 +136,6 @@ function App() {
             <Route path="functions" element={<Navigate to={`/services${window.location.search}`} replace />} />
             <Route path="queries" element={<Queries />} />
             <Route path="queries/:id" element={<QueryDetail />} />
-            <Route path="sqlserver" element={<SqlServer />} />
-            <Route path="sqlserver/:tab" element={<SqlServer />} />
             <Route path="outbound/:id" element={<OutboundDetail />} />
             <Route path="users" element={<UsersPage />} />
             <Route path="users/:id" element={<UserDetail />} />

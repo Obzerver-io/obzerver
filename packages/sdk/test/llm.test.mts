@@ -17,6 +17,7 @@ const llm: WireLlmCall[] = [];
 const secrets: WireSecret[] = [];
 let collector: http.Server, provider: http.Server, base = '';
 let obzerver: Obzerver;
+let stderr = '';
 const seen: Array<{ path: string; body: any }> = [];
 
 const sse = (res: http.ServerResponse, events: Array<object | string>, named = false) => {
@@ -112,7 +113,13 @@ before(async () => {
   await new Promise<void>((r) => provider.listen(0, () => r()));
   base = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
   obzerver = (require('../dist/index.js') as { default: Obzerver }).default;
-  obzerver.init({ appKey: 'k', endpoint: `http://127.0.0.1:${(collector.address() as AddressInfo).port}`, serviceId: 'llm-svc', flushInterval: 60000, runtimeMetricsInterval: 60000, tracesSampleRate: 1 });
+  // 0.24.0: the same tests run twice: here on the copy built into @obzerver/node (no plugins), and from
+  // @obzerver/plugin-llm's tests with the plugin found on its own (OBZERVER_TEST_LLM=plugin).
+  const viaPlugin = process.env.OBZERVER_TEST_LLM === 'plugin';
+  const err = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => { stderr += String(chunk); return (err as (...a: unknown[]) => boolean)(chunk, ...rest); }) as typeof process.stderr.write;
+  obzerver.init({ appKey: 'k', endpoint: `http://127.0.0.1:${(collector.address() as AddressInfo).port}`, serviceId: 'llm-svc', flushInterval: 60000, runtimeMetricsInterval: 60000, tracesSampleRate: 1,
+    ...(viaPlugin ? {} : { plugins: false as const }) });
 });
 after(async () => { await obzerver.agent?.shutdown(); collector.close(); provider.close(); });
 
@@ -270,4 +277,16 @@ test('0.23.2: each call says whose it was (user, tenant); a secret in a prompt o
   assert.equal(leaks[0].logger, 'gpt-4.1-mini', 'the model it was sent to');
   for (const l of leaks) { assert.doesNotMatch(l.sample, /hunter2|ghp_A/); assert.match(l.sample, /\[REDACTED\]/); }
   assert.ok(secrets.some((x) => x.source === 'llm-prompt' && x.operation === 'support-agent' && x.rule === 'card'), 'the first test\'s card number was reported too');
+});
+
+test('0.24.0: which copy recorded the calls, and the notice about moving', () => {
+  const plugins = (obzerver.agent as unknown as { plugins: string[] }).plugins;
+  const notice = /removed in 0\.25: `npm i @obzerver\/plugin-llm`/g;
+  if (process.env.OBZERVER_TEST_LLM === 'plugin') {
+    assert.ok(plugins.some((p) => p.startsWith('llm@')), `the plugin was found and loaded: ${plugins}`);
+    assert.equal((stderr.match(notice) ?? []).length, 0, 'no notice with the plugin installed');
+  } else {
+    assert.deepEqual(plugins, [], 'plugins: false: nothing found or loaded');
+    assert.equal((stderr.match(notice) ?? []).length, 1, 'the built-in copy says once that it is moving');
+  }
 });

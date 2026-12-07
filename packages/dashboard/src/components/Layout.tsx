@@ -2,7 +2,7 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, Server } from 'lucide-react';
+import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
@@ -13,14 +13,16 @@ import { UsageBanner, pctText } from './Plan';
 import type { PlanFeature } from '../lib/ctx';
 import { useEffect, useId, useState } from 'react';
 import { Input, Select } from './form';
+import { FEATURES, usedBy, type FeatureId } from '../features';
 
-const NAV = [
+
+
+const BASE_NAV: Array<{ title?: string; items: Array<{ to: string; label: string; Icon: any; end?: boolean; badge?: string; uses?: FeatureId }> }> = [
   { items: [{ to: '/', label: 'Overview', Icon: LayoutDashboard, end: true }] },
   { title: 'Activity', items: [
     { to: '/requests', label: 'Requests', Icon: Activity },
     { to: '/jobs', label: 'Jobs', Icon: Workflow },
     { to: '/traces', label: 'Traces', Icon: GitBranch },
-    { to: '/llm', label: 'LLM calls', Icon: Sparkles, uses: 'llm' },
     { to: '/map', label: 'Service map', Icon: Network },
   ] },
   { title: 'Diagnose', items: [
@@ -30,7 +32,6 @@ const NAV = [
     { to: '/logs', label: 'Logs', Icon: ScrollText },
     { to: '/services', label: 'Services', Icon: Boxes },
     { to: '/queries', label: 'Queries', Icon: Database },
-    { to: '/sqlserver', label: 'SQL Server', Icon: Server, uses: 'sqlserver' },
     { to: '/users', label: 'Users', Icon: Users },
   ] },
   { title: 'Runtime', items: [
@@ -46,6 +47,11 @@ const NAV = [
   ] },
 ];
 
+/** The sidebar: the base groups with each feature's item placed after the one it names. */
+const NAV = BASE_NAV.map((g) => ({
+  ...g,
+  items: g.items.flatMap((it) => [it, ...FEATURES.filter((f) => f.nav.group === g.title && f.nav.after === it.to).map((f) => ({ to: f.nav.to, label: f.nav.label, Icon: f.nav.Icon, uses: f.id }))]),
+}));
 /** Pages that need a plan feature: a lock shows in the sidebar when the plan doesn't include it. */
 const FEATURE_OF: Record<string, PlanFeature> = { '/logs': 'logs', '/alerts': 'alerts', '/slos': 'slos' };
 function useLocked(to: string): boolean {
@@ -245,9 +251,9 @@ function AdvancedLayout() {
   const [traceQ, setTraceQ] = useState('');
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
   const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, secrets: win.meta?.openSecrets || 0, anomalies: win.meta?.openAnomalies || 0 };
-  // Optional features (LLM calls, SQL Server) appear once the project uses them, and while you are on their page.
+  // Features (LLM calls, SQL Server) appear once the project uses them, and while you are on their page.
   const here = useLocation().pathname;
-  const shown = (it: { to: string; uses?: 'llm' | 'sqlserver' }) => !it.uses || !win.meta?.uses || win.meta.uses[it.uses] || here.startsWith(it.to);
+  const shown = (it: { to: string; uses?: FeatureId }) => !it.uses || usedBy(win.meta?.uses, it.uses) || here.startsWith(it.to);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); document.getElementById('global-search')?.focus(); }

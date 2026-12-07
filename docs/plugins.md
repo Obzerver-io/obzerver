@@ -1,0 +1,62 @@
+# Plugins
+
+Some of what Obzerver records is only useful to some apps: an app that never calls an LLM has no use for LLM capture.
+That part ships as **plugins**, packages installed next to `@obzerver/node`:
+
+| Plugin | Records |
+| --- | --- |
+| [`@obzerver/plugin-llm`](llm.md) | LLM calls: OpenAI, Anthropic, Google Gemini, the Vercel AI SDK and OpenAI-compatible APIs, with conversations, tokens, cost and time to first token |
+
+## Installing
+
+```bash
+npm i @obzerver/plugin-llm
+```
+
+Nothing else. At start, `@obzerver/node` loads every installed `@obzerver/plugin-*` package it finds, looking from
+the app's folder up, the way `require` does. Plugins are released with the SDK, so keep both on the same version
+(`@obzerver/node@0.24.x` with `@obzerver/plugin-llm@0.24.x`). If they differ, the SDK says so once at start.
+
+To pass a plugin options, list it yourself. A plugin you list wins over the same one found installed:
+
+```ts
+import { init } from '@obzerver/node';
+import llm from '@obzerver/plugin-llm';
+
+init({ plugins: [llm({ captureContent: false })] });
+```
+
+`plugins: false` loads no installed plugin. With `debug: true`, the SDK logs each plugin it loads and where it came from.
+
+## What a plugin can do
+
+A plugin is an object `{ name, version, setup(api) }`. In `setup`, it gets a small API, and nothing else of the SDK:
+
+| | |
+| --- | --- |
+| `api.current()` | The request or job the code runs in (trace id, name, user, tenant), or `null` |
+| `api.startSpan(name, kind, attrs)` / `api.within(span, fn)` | A span under the current one, and running code inside it |
+| `api.send(kind, record)` | A record for the server, batched, retried and spooled with everything else |
+| `api.redactor` / `api.reportSecrets(...)` | Masking secrets, and reporting them to Secret leaks |
+| `api.onFetch(hook)` | Seeing each `fetch` the app makes first, and taking it over when it is the plugin's |
+| `api.options`, `api.debug`, `api.log` | The SDK's options, and logging |
+
+Because plugins see only this API, the SDK can change inside without breaking them. In 0.24 the API is used by
+Obzerver's own plugins. It will be opened to plugins from anyone once a second plugin has used it.
+
+## On the server and in the dashboard
+
+Plugins only change what your app sends. The server and the dashboard already know every feature. A feature appears
+once a project uses it: **LLM calls** joins the sidebar with the first call, and **SQL Server** once a server is
+added. Until then, **Connect an app** says how to start.
+
+## Moving from 0.23
+
+In 0.23, LLM calls were recorded by `@obzerver/node` itself. In 0.24 that still works: the copy built into the SDK is
+used when `@obzerver/plugin-llm` isn't installed, and it says once:
+
+```
+[obzerver] [llm] LLM calls are recorded by the copy built into @obzerver/node, which is removed in 0.25: `npm i @obzerver/plugin-llm` to keep recording them.
+```
+
+Install the plugin before 0.25. Your options (`llm: { captureContent, maxContentChars, detectSecrets }`, `instrument.llm`) work unchanged with it.

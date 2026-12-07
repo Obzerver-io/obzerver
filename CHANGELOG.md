@@ -2,6 +2,29 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.24.0
+
+Plugins. What only some apps need now ships as its own package, starting with LLM calls.
+
+### Added
+- **`@obzerver/plugin-llm`**, a new package. LLM capture (OpenAI, Anthropic, Google Gemini, the Vercel AI SDK and OpenAI-compatible APIs) moves out of `@obzerver/node` into it. `npm i @obzerver/plugin-llm` and nothing else: the SDK loads installed `@obzerver/plugin-*` packages on its own. Apps that don't call LLMs no longer carry that code.
+- **The plugin model** in `@obzerver/node`:
+  - **Loading:** a plugin is `{ name, version, setup(api) }`. The new `plugins` option lists plugins to pass them options (`plugins: [llm({ captureContent: false })]`); `false` loads no installed plugin. One plugin per name; a listed one wins over a found one.
+  - **API:** plugins see the SDK only through a small API: the current request (trace, user, tenant), spans, the queue to the server, the secret masker and leak reports, and a hook that sees every `fetch` first.
+  - **Versions:** plugins are released with the SDK. A plugin from another minor line is named at start, and one that fails to start is skipped and named.
+  - **Types:** `ObzerverPlugin`, `PluginApi` and the rest are exported.
+
+  See [docs/plugins.md](docs/plugins.md).
+- **Server feature modules:** SQL Server and LLM calls each register their routes, MCP tools, retention tables and after-ingest work (LLM budgets) from one place, `packages/server/src/features/`. `/api/meta`'s `uses` comes from the same list.
+- **Dashboard feature registry:** each feature declares its sidebar item, pages, Settings and Usage cards, and its card on Connect an app (`packages/dashboard/src/features`).
+
+### Changed
+- **LLM calls without the plugin still work in 0.24.** The copy built into `@obzerver/node` is used when `@obzerver/plugin-llm` isn't installed. It says once that it is moving, and it is removed in 0.25. The `llm` and `instrument.llm` options work unchanged with the plugin.
+- **Connect an app:** the *LLM calls* card says to install `@obzerver/plugin-llm`.
+
+### Publishing
+- Order: `@obzerver/node`, then `@obzerver/plugin-llm` (its first publish needs `--access public`), then `@obzerver/server`.
+
 ## v0.23.3
 
 LLM calls, part 4: alerts and SLOs. Also, optional features stay out of the way until a project uses them.

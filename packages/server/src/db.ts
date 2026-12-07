@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { checkpointInBackground, stopCheckpointing } from './checkpoint.js';
+import { FEATURE_FACTS } from './features/catalog.js';
 
 /** A raw database row. Columns are read by name in the query layer. */
 export type Row = Record<string, any>;
@@ -577,7 +578,8 @@ export function retention(db: Db, days: number, now = Date.now()): void {
       if (ids.length < RETENTION_SLICE) return;
     }
   };
-  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events', 'mssql_waits', 'mssql_deadlocks', 'llm_calls']) slice(t, cutoff);
+  // Features' tables (SQL Server, LLM calls) go with the same window.
+  for (const t of ['traces', 'spans', 'errors', 'logs', 'runtime', 'metrics', 'alert_events', ...FEATURE_FACTS.flatMap((f) => f.tables)]) slice(t, cutoff);
   // Blocking episodes go with the window too (an open one is kept, however long it has lasted).
   db.run('DELETE FROM mssql_blocking WHERE ts < ? AND ended IS NOT NULL', cutoff);
   // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.

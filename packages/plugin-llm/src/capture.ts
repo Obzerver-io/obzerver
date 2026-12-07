@@ -4,7 +4,7 @@
 // response (output, tool calls, tokens, why it stopped), streaming or not, and records it: a span in the trace, with
 // the conversation when content capture is on (secrets masked first), and a usage record for every call, sampled or
 // not, so cost is counted exactly. Prices are the server's business; the SDK only counts tokens.
-import type { Redactor } from '../redact';
+import type { Redactor } from './api';
 
 export type LlmApi = 'chat' | 'responses' | 'completions' | 'embeddings' | 'messages' | 'generate';
 export interface LlmTarget { provider: string; api: LlmApi; family: 'openai' | 'anthropic' | 'google'; model: string | null }

@@ -10,6 +10,6 @@
     "verbatimModuleSyntax": true,
     "declaration": false
   },
-  "include": ["examples/**/*.ts", "scripts/*.ts", "packages/sdk/test/*.mts", "packages/server/test/*.ts"],
+  "include": ["examples/**/*.ts", "scripts/*.ts", "packages/sdk/test/*.mts", "packages/plugin-llm/test/*.mts", "packages/server/test/*.ts"],
   "exclude": ["**/node_modules", "**/dist"]
 }
