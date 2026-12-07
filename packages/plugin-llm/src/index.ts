@@ -3,4 +3,5 @@
 import { llm } from './plugin';
 
 export { llm, PLUGIN_VERSION, type LlmPluginOptions } from './plugin';
+export { obzerverExporter } from './integrations';
 export default llm;

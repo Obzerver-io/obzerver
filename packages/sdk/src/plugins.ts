@@ -5,6 +5,7 @@
 //
 // Loading: `init({ plugins: [llm()] })`, or found on their own: every installed `@obzerver/plugin-*` package is loaded
 // at start (`plugins: false` turns that off). One plugin per name; one given in `plugins` wins over a found one.
+import type { Scrubber } from './scrub';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createRequire } from 'node:module';
@@ -33,22 +34,35 @@ export type FetchHook = (call: FetchCall) => Promise<Response> | undefined;
 export interface PluginApi {
   /** The SDK's version, e.g. "0.24.0". */
   readonly version: string;
+  /** The app's folder (where its package.json is), to load what the app has installed. */
+  readonly cwd: string;
   /** The SDK's options, as resolved (read-only). */
   readonly options: Readonly<ResolvedOptions>;
   /** The request or job the caller runs in, or null outside one. */
   current(): PluginTrace | null;
-  /** Start a span under the current one; null outside a trace. */
-  startSpan(name: string, kind: SpanKind, attrs?: Record<string, unknown>): PluginSpan | null;
+  /** Start a span under the current one; null outside a trace. 0.25.1: or under `parent` (a span this plugin started,
+   *  still open), for frameworks that report their steps from callbacks rather than from inside the work. */
+  startSpan(name: string, kind: SpanKind, attrs?: Record<string, unknown>, parent?: PluginSpan | null): PluginSpan | null;
+  /** The span this plugin started that is current here (set by `within`), or null. */
+  currentSpan(): PluginSpan | null;
   /** Run fn with `span` as the current span (what fn starts becomes its children). */
   within<T>(span: PluginSpan, fn: () => T): T;
   /** Queue a record for the server (batched, retried, spooled to disk like everything else). */
   send<K extends QueueKind>(kind: K, item: QueueItems[K]): void;
   /** Mask secrets in text; onFind gets each rule that matched. */
   readonly redactor: Redactor;
+  /** 0.25.1: secrets masked and personal data taken out, per the app's `llm.scrub`; counts by kind in `found`. */
+  readonly scrubber: Scrubber;
   /** Report secrets found where they don't belong (they show in Secret leaks). */
   reportSecrets: AgentHooks['reportSecrets'];
   /** See every fetch the app makes, first. */
   onFetch(hook: FetchHook): void;
+  /**
+   * 0.25.1: patch a package when the app loads it (require or import, now or later; once per loaded copy). `exports` is
+   * the CommonJS exports; an ESM `import` of it (and, with `esm: 'prefix'`, of anything in the same package) is served
+   * from that same CommonJS copy so one patch covers both (Node.js 22.15+ for imports).
+   */
+  onModule(name: string, patch: (exports: unknown, file: string | null) => void, opts?: { esm?: boolean | 'prefix' }): void;
   /** Logged only with debug on. */
   debug(...args: unknown[]): void;
   /** Always logged (sparingly: once per cause). */
@@ -78,22 +92,35 @@ function wrapSpan(s: Span): PluginSpan {
   };
 }
 const spans = new WeakMap<PluginSpan, Span>();
+const wrapped = new WeakMap<Span, PluginSpan>();
+
+/** 0.25.1: packages plugins patch when loaded (see PluginApi.onModule); the SDK's module hooks call these. */
+export const moduleHooks = new Map<string, Array<{ esm: boolean | 'prefix'; patch: (exports: unknown, file: string | null) => void }>>();
 
 export function apiFor(agent: AgentHooks & { log(...a: unknown[]): void; transport: { push<K extends QueueKind>(k: K, item: QueueItems[K]): void } | null }, version: string, plugin: string): PluginApi {
   return {
     version,
+    cwd: agent.cwd,
     options: agent.options,
     current() {
       const st = als.getStore();
       if (!st || st.trace.finished) return null;
       return { traceId: st.trace.traceId, name: st.trace.name, userId: st.trace.userId, tenantId: st.trace.tenantId };
     },
-    startSpan(name, kind, attrs) {
+    startSpan(name, kind, attrs, parent) {
+      const p = parent ? spans.get(parent) : undefined;
+      if (p) {
+        if (!p.trace || p.trace.finished) return null;
+        const s = new Span(p.trace, name, kind, p.id, attrs);
+        const w = wrapSpan(s);
+        spans.set(w, s); wrapped.set(s, w);
+        return w;
+      }
       const st = als.getStore();
       if (!st || st.trace.finished) return null;
       const s = new Span(st.trace, name, kind, st.span ? st.span.id : null, attrs);
       const w = wrapSpan(s);
-      spans.set(w, s);
+      spans.set(w, s); wrapped.set(s, w);
       return w;
     },
     within(span, fn) {
@@ -103,8 +130,23 @@ export function apiFor(agent: AgentHooks & { log(...a: unknown[]): void; transpo
     },
     send(kind, item) { try { agent.transport?.push(kind, item); } catch (e) { agent.debug(`plugin ${plugin}: send failed`, e); } },
     redactor: agent.redactor,
+    scrubber: agent.scrubber,
     reportSecrets: (...a) => agent.reportSecrets(...a),
+    currentSpan() {
+      const s = als.getStore()?.span;
+      return s ? wrapped.get(s) ?? null : null;
+    },
     onFetch(hook) { fetchHooks.push(hook); },
+    onModule(name, patch, opts) {
+      const list = moduleHooks.get(name) ?? [];
+      const done = new WeakSet<object>();
+      list.push({ esm: opts?.esm ?? true, patch: (exp, file) => {
+        if (!exp || (typeof exp !== 'object' && typeof exp !== 'function') || done.has(exp as object)) return;
+        done.add(exp as object);
+        try { patch(exp, file); } catch (e) { agent.debug(`plugin ${plugin}: patching ${name} failed`, e); }
+      } });
+      moduleHooks.set(name, list);
+    },
     debug: (...a) => agent.debug(`[${plugin}]`, ...a),
     log: (...a) => agent.log(`[${plugin}]`, ...a),
   };

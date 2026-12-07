@@ -101,3 +101,25 @@ test('the SDK redacts secrets in logs and errors before sending, and reports whe
   const fromErrors = secrets.filter((x) => x.source === 'error');
   assert.ok(fromErrors.some((x) => x.rule === 'bearer' && x.operation === 'GET /boom'));
 });
+
+test('0.25.1: the scrubber takes personal data out (and secrets), keeps what only looks like it, and is configurable', () => {
+  const { createScrubber } = require('../dist/scrub.js') as typeof import('../dist/scrub.js');
+  const { createRedactor } = require('../dist/redact.js') as typeof import('../dist/redact.js');
+  const all = createScrubber(createRedactor());
+  const f: Record<string, number> = {};
+  assert.equal(all.text('Mail dana@example.com or call +1 (415) 555-0100 / 054-1234567; card 4111-1111-1111-1111; from 192.168.1.20; SSN 123-45-6789; DE89370400440532013000', f),
+    'Mail [EMAIL] or call [PHONE] / [PHONE]; card [CARD]; from [IP]; SSN [SSN]; [IBAN]');
+  assert.deepEqual(f, { email: 1, phone: 2, card: 1, ip: 1, ssn: 1, iban: 1 });
+  // Shapes that aren't personal data stay.
+  for (const keep of ['Used 1,873 tokens at $0.0044 on 2026-12-07 12:30', 'ts 1733580000000 order 123456789', 'v10.0.19045 and node v22.18.0', 'room 555-0100', 'localhost 127.0.0.1', 'pi 3.14159265358979', 'ISBN 978-0-306-40615-7', '4111 1111 1111 1112 (fails Luhn)', 'XX12 3456 7890 1234 5678 (fails mod 97)']) {
+    assert.equal(all.text(keep), keep);
+  }
+  // Only some kinds; patterns of your own; off.
+  assert.equal(createScrubber(createRedactor(), { pii: ['email'] }).text('a@b.io 192.168.1.20'), '[EMAIL] 192.168.1.20');
+  assert.equal(createScrubber(createRedactor(), { pii: false, patterns: [{ name: 'order', pattern: /ORD-\d{6}/ }] }).text('ORD-123456 for a@b.io'), '[ORDER] for a@b.io');
+  const off = createScrubber(createRedactor(), false);
+  assert.equal(off.pii, false);
+  assert.equal(off.text('a@b.io password=hunter2-secret card 4111 1111 1111 1111'), 'a@b.io password=[REDACTED] card [REDACTED]', 'secrets (and cards) are masked even with scrubbing off');
+  // Inside values, at any depth.
+  assert.deepEqual(all.value({ to: ['x@y.com'], meta: { ip: '8.8.8.8' } }), { to: ['[EMAIL]'], meta: { ip: '[IP]' } });
+});

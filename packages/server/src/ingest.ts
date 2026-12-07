@@ -185,7 +185,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
           if (!Array.isArray(payload.llm)) { const e = entryOfSpan({ traceId: t.traceId, ts: num(t.ts) || now, name: str(t.name, 300) || 'unknown', userId: str(t.userId, 200), tenantId: str(t.tenantId, 200) }, sp as never); if (e) llmFromSpans.push(e); }
           else whose.set(str(t.traceId, 64) ?? '', { userId: str(t.userId, 200), tenantId: str(t.tenantId, 200) });
         }
-        const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spansSkipped: t.spansSkipped ? true : undefined, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql), rpc: rpcInfo(t.rpc) };
+        const data = { tags: t.tags, capture: t.capture, request: requestInfo(t.request), spansSkipped: t.spansSkipped ? true : undefined, keptBy: typeof t.keptBy === 'string' && /^(failed|error|slow|expensive|rule)$/.test(t.keptBy) ? t.keptBy : undefined, spans: Array.isArray(t.spans) ? t.spans : undefined, graphql: graphqlInfo(t.graphql), rpc: rpcInfo(t.rpc) };
         const { lastId: row } = st.trace.run(
           str(t.traceId, 64), str(t.spanId, 32), str(t.parentSpanId, 32), service, version, instance,
           t.kind === 'job' ? 'job' : 'http', str(t.name, 300) || 'unknown', str(t.method, 12), str(t.route, 300), str(t.path, 500),

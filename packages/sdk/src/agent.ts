@@ -1,3 +1,4 @@
+import { createScrubber, type Scrubber } from './scrub';
 import { subscribePostgresJs, patchPostgresJs, patchBetterSqlite3, patchLibsql, patchPlanetscale } from './instrument/drivers';
 import { installPrisma } from './instrument/prisma';
 import * as fs from 'node:fs';
@@ -11,7 +12,7 @@ import { als, Trace, nowMs, parseTraceparent, currentTrace, currentSpan, isThena
 import { createRedactor, type Redactor } from './redact';
 import { buildError, statusOf } from './errors';
 import { patchServers, patchClients, patchFetch } from './instrument/http';
-import { loadPlugins, fetchHooks, llmHint } from './plugins';
+import { loadPlugins, fetchHooks, llmHint, moduleHooks } from './plugins';
 import { instrumentExpress } from './instrument/express';
 import { instrumentFastify } from './instrument/fastify';
 import { patchPg, patchMysql2, patchIoredis } from './instrument/db';
@@ -138,6 +139,12 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
     spanCollapse: options.spanCollapse === false ? false : { threshold: 20, keepSlowest: 3, ...(options.spanCollapse || {}) },
     maxSpans: Math.max(100, Math.floor(options.maxSpans ?? 10000)),
     skipSpans: Array.isArray(options.skipSpans) || typeof options.skipSpans === 'function' ? options.skipSpans : null,
+    tailSampling: options.tailSampling === false || (options.tailSampling === undefined && /^(0|false|off|no)$/i.test(env.OBZERVER_TAIL_SAMPLING ?? '')) ? false : {
+      slowMs: Math.max(0, options.tailSampling?.slowMs ?? (capture === false ? 2000 : capture?.slowerThanMs ?? 2000)),
+      slowJobMs: Math.max(0, options.tailSampling?.slowJobMs ?? 30000),
+      expensiveTokens: Math.max(1, options.tailSampling?.expensiveTokens ?? 50000),
+      keep: typeof options.tailSampling?.keep === 'function' ? options.tailSampling.keep : null,
+    },
     sourceContext: options.sourceContext ?? { linesOfContext: 5, maxFrames: 5 },
     http: {
       ignore: options.http?.ignore ?? ['/favicon.ico'],
@@ -148,7 +155,8 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
     instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, ...(options.instrument || {}) },
-    llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000), detectSecrets: options.llm?.detectSecrets ?? true },
+    llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000), detectSecrets: options.llm?.detectSecrets ?? true,
+      scrub: options.llm?.scrub ?? (process.env.OBZERVER_LLM_SCRUB && /^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_SCRUB) ? false : {}) },
     plugins: options.plugins,
   };
 }
@@ -232,6 +240,8 @@ export class Agent implements AgentHooks {
   readonly cwd: string;
   readonly options: ResolvedOptions;
   readonly redactor: Redactor;
+  /** 0.25.1: secrets and personal data out of LLM content (and anything else a plugin scrubs). */
+  readonly scrubber: Scrubber;
   readonly frameworks = new Set<string>();
   transport: Transport | null = null;
   runtime: RuntimeSampler | null = null;
@@ -247,6 +257,7 @@ export class Agent implements AgentHooks {
     this.options = resolveOptions(options, this.cwd);
     Trace.maxSpans = this.options.maxSpans;
     this.redactor = createRedactor(options.redaction);
+    this.scrubber = createScrubber(this.redactor, this.options.llm.scrub);
   }
 
   log(...args: unknown[]): void { process.stderr.write(`[obzerver] ${args.join(' ')}\n`); }
@@ -351,6 +362,13 @@ export class Agent implements AgentHooks {
         if (require.cache[resolved] || declared.has(n)) this.applyPatch(n, require(resolved), resolved);
       } catch { /* not installed */ }
     }
+    // 0.25.1: packages plugins patch (PluginApi.onModule), already loaded or declared by the app.
+    for (const [n, hooks] of moduleHooks) {
+      try {
+        const resolved = require.resolve(n, { paths: [this.cwd] });
+        if (require.cache[resolved] || declared.has(n)) { const exp = require(resolved); for (const h of hooks) h.patch(exp, resolved); }
+      } catch { /* not installed */ }
+    }
     this.routeEsmImports();
     // Anything required later (nested node_modules, lazy requires).
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -368,6 +386,12 @@ export class Agent implements AgentHooks {
           try { file = Module._resolveFilename(request, rest[0], rest[1] as boolean | undefined); } catch { /* let load throw */ }
         }
         const out = origLoad.call(this, request, ...rest);
+        const pluginHooks = moduleHooks.get(request);
+        if (pluginHooks) {
+          let f = file;
+          if (!f) { try { f = Module._resolveFilename(request, rest[0], rest[1] as boolean | undefined); } catch { /* keep null */ } }
+          for (const h of pluginHooks) h.patch(out, f);
+        }
         if ((MODULE_NAMES as readonly string[]).includes(request)) agent.applyPatch(request as ModuleName, out, file ?? undefined);
         else if (file && agent.autoMatch!(file)) agent.autoInstrumentModule(file, out);
         return out;
@@ -397,15 +421,25 @@ export class Agent implements AgentHooks {
       return;
     }
     const wanted = [...DUAL_PACKAGES].filter((n) => this.isEnabled(n as ModuleName));
+    // 0.25.1: packages plugins patch, served to import from the same CommonJS copy (with 'prefix', their subpaths too).
+    const pluginExact = new Set<string>(), pluginPrefix: string[] = [];
+    for (const [n, hs] of moduleHooks) {
+      // 'prefix': every import from the package the module belongs to ("@scope/name" or "name").
+      if (hs.some((h) => h.esm === 'prefix')) pluginPrefix.push(n.split('/').slice(0, n.startsWith('@') ? 2 : 1).join('/'));
+      else if (hs.some((h) => h.esm)) pluginExact.add(n);
+    }
+    const routed = (s: string) => wanted.includes(s) || pluginExact.has(s) || pluginPrefix.some((p) => s === p || s.startsWith(`${p}/`));
     const hooks: { resolve?: ResolveHook; load?: LoadHook } = {};
-    if (wanted.length) {
+    if (wanted.length || pluginExact.size || pluginPrefix.length) {
       hooks.resolve = (specifier, context, nextResolve) => {
-        if (wanted.includes(specifier) && context.conditions?.includes('import')) {
+        if (routed(specifier) && context.conditions?.includes('import')) {
           try {
             const from = context.parentURL?.startsWith('file:') ? fileURLToPath(context.parentURL) : path.join(this.cwd, 'index.js');
             const resolved = mod.createRequire(from).resolve(specifier);
             // Patch now if this copy was not loaded yet (e.g. a nested node_modules).
-            this.applyPatch(specifier as ModuleName, require(resolved), resolved);
+            const exp = require(resolved);
+            if (wanted.includes(specifier)) this.applyPatch(specifier as ModuleName, exp, resolved);
+            for (const h of moduleHooks.get(specifier) ?? []) h.patch(exp, resolved);
             return { url: pathToFileURL(resolved).href, format: 'commonjs', shortCircuit: true };
           } catch { /* fall through to the default resolution */ }
         }
@@ -633,11 +667,41 @@ export class Agent implements AgentHooks {
   }
   private skipSpansFailed = false;
 
+  /**
+   * Tail sampling (0.25.1): why a run the head sampler passed over keeps its spans anyway, or null to drop them.
+   * Without tail sampling only failures and errors are kept (as before 0.25.1, minus slow requests).
+   */
+  private tailKeep(trace: Trace, f: EmitFields, failed: boolean): 'failed' | 'error' | 'slow' | 'expensive' | 'rule' | null {
+    if (failed) return 'failed';
+    if (f.errorEvents.length > 0 || trace.handledErrors > 0) return 'error';
+    const ts = this.options.tailSampling;
+    if (!ts) return f.slow ? 'slow' : null;
+    const durationMs = trace.root.duration;
+    if (durationMs >= (trace.kind === 'job' ? ts.slowJobMs : ts.slowMs)) return 'slow';
+    let llmCalls = 0, llmTokens = 0;
+    for (const s of trace.spans) {
+      if (s.kind !== 'llm') continue;
+      llmCalls++;
+      llmTokens += (Number(s.attrs.inputTokens) || 0) + (Number(s.attrs.outputTokens) || 0);
+    }
+    if (llmTokens >= ts.expensiveTokens) return 'expensive';
+    if (ts.keep) {
+      try {
+        if (ts.keep({ kind: trace.kind, name: trace.name, route: f.route || null, status: f.status ?? null, durationMs, failed, llmCalls, llmTokens })) return 'rule';
+      } catch (e) {
+        if (!this.tailKeepFailed) { this.tailKeepFailed = true; this.log(`tailSampling.keep threw, so it keeps nothing: ${(e as Error).message}`); }
+      }
+    }
+    return null;
+  }
+  private tailKeepFailed = false;
+
   emitTrace(trace: Trace, f: EmitFields): void {
     if (!this.transport) return;
     const failed = !!(f.unhandled || f.failed);
     const skipped = trace.kind === 'http' && this.skipsSpans(trace, f, failed);
-    const keepSpans = !skipped && (trace.sampled || failed || f.errorEvents.length > 0 || f.slow);
+    const keptBy = skipped ? null : trace.sampled ? 'sampled' : this.tailKeep(trace, f, failed);
+    const keepSpans = keptBy !== null;
     const firstErr = f.errorEvents.find((e) => !e.handled) || f.errorEvents[0];
     for (const ev of f.errorEvents) this.transport.push('errors', { ...ev, userId: ev.userId || f.userId || null, tenantId: ev.tenantId || f.tenantId || null, ts: Math.round(trace.start) });
     this.transport.push('traces', {
@@ -665,6 +729,7 @@ export class Agent implements AgentHooks {
       queueWait: f.queueWait ?? null,
       attempt: f.attempt ?? null,
       sampled: keepSpans,
+      ...(keptBy && keptBy !== 'sampled' ? { keptBy } : {}),
       ...(skipped ? { spansSkipped: true } : {}),
       spans: keepSpans ? this.serializeSpans(trace) : undefined,
       ...(f.graphql ? { graphql: f.graphql } : {}),
@@ -814,6 +879,7 @@ export class Agent implements AgentHooks {
     if (t && !t.finished && !extra.standalone) {
       // Handled inside a request: record as an error event on the trace.
       const ev = this.makeErrorEvent(err, t, { unhandled: false, route: t.name });
+      t.handledErrors++;
       this.transport.push('errors', { ...ev, handled: extra.handled ?? true, ts: Date.now() });
       const span = currentSpan();
       if (span) span.attrs.error = ev.message.slice(0, 200);

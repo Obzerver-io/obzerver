@@ -282,6 +282,31 @@ test('0.23.2: each call says whose it was (user, tenant); a secret in a prompt o
   assert.ok(secrets.some((x) => x.source === 'llm-prompt' && x.operation === 'support-agent' && x.rule === 'card'), 'the first test\'s card number was reported too');
 });
 
+test('0.25.1: personal data and secrets are scrubbed out of prompts, tool arguments and tool results before they leave the app', async () => {
+  const { default: OpenAI } = await import('openai');
+  const client = new OpenAI({ apiKey: 'sk-test', baseURL: `${base}/v1` });
+  const raw = ['dana.levi@example.co.il', '+972 54-123-4567', 'IL62 0108 0000 0009 9999 999', '4111 1111 1111 1111', '123-45-6789', '10.20.30.40', 'hunter2-secret-pass'];
+  await obzerver.job('pii-agent', async () => {
+    await client.chat.completions.create({ model: 'gpt-4.1-mini', messages: [
+      { role: 'user', content: `Refund ${raw[0]}, phone ${raw[1]}, IBAN ${raw[2]}, card ${raw[3]}. Logged in from ${raw[5]} with password=${raw[6]}` },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'lookup_customer', arguments: JSON.stringify({ email: raw[0], ssn: raw[4] }) } }] },
+      { role: 'tool', tool_call_id: 'c1', content: `Found: ${raw[0]}, ${raw[1]}` },
+    ] });
+  })();
+  await settle();
+  const s = spansOf('pii-agent')[0];
+  const sent = JSON.stringify(traces.filter((t) => t.name === 'pii-agent'));
+  for (const v of raw) assert.ok(!sent.includes(v) && !sent.includes(JSON.stringify(v).slice(1, -1)), `${v} never leaves the app`);
+  const text = JSON.stringify(s.attrs!.messages);
+  for (const m of ['[EMAIL]', '[PHONE]', '[IBAN]', '[CARD]', '[SSN]', '[IP]', '[REDACTED]']) assert.ok(text.includes(m), `${m} in place of the value`);
+  assert.match(text, /Refund \[EMAIL\], phone \[PHONE\]/, 'the rest of the text is kept');
+  const tool = (s.attrs!.messages as Array<{ role: string; toolCalls?: Array<{ name: string; args: string }> }>).find((m) => m.toolCalls)!.toolCalls![0];
+  assert.equal(tool.name, 'lookup_customer');
+  assert.deepEqual(JSON.parse(tool.args), { email: '[EMAIL]', ssn: '[SSN]' }, 'tool arguments too');
+  const counts = Object.fromEntries((s.attrs!.scrubbed as Array<{ kind: string; count: number }>).map((x) => [x.kind, x.count]));
+  assert.deepEqual(counts, { email: 3, phone: 2, iban: 1, card: 1, ssn: 1, ip: 1, secret: 1 }, 'how many of each kind, never the values');
+});
+
 test('0.25.0: recorded by @obzerver/plugin-llm, found on its own; no install hint', () => {
   const plugins = (obzerver.agent as unknown as { plugins: string[] }).plugins;
   assert.ok(plugins.some((p) => p.startsWith('llm@')), `the plugin was found and loaded: ${plugins}`);

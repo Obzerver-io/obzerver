@@ -19,6 +19,9 @@ The [plugin](plugins.md) loads on its own next to `@obzerver/node`, on the same 
 | `@anthropic-ai/sdk` (and Bedrock or Vertex endpoints that take the same API) | Messages |
 | `@google/genai`, `@google/generative-ai` | `generateContent`, `streamGenerateContent`, `embedContent` |
 | Vercel AI SDK (`ai` with `@ai-sdk/openai`, `@ai-sdk/anthropic`, `@ai-sdk/google`) | `generateText`, `streamText`, `generateObject`, `embed`… through the provider's API |
+| AWS Bedrock (`@aws-sdk/client-bedrock-runtime`, 0.25.1) | `Converse`, `ConverseStream`, `InvokeModel`, `InvokeModelWithResponseStream` (Claude bodies read in full; every model's tokens from Bedrock's own counts) |
+
+Agent and chain frameworks (0.25.1) add their steps around those calls: see [Agents and frameworks](#agents-and-frameworks-0251).
 
 Streaming responses are read as they pass through: your code gets the same stream, at the same speed, and Obzerver records the time to the first token.
 
@@ -41,9 +44,32 @@ A **usage record** goes to the server for every call, including calls in request
 
 A request's page shows what it spent on LLM calls: cost, calls, tokens in and out, and time, by model.
 
-### Content and secrets
+### Content, secrets and personal data
 
-API keys, passwords, tokens and other secrets in prompts and responses are replaced with `[REDACTED]` before they leave your process, using the same rules as logs. The server checks again as a safety net. Each message is clipped, and a very long conversation keeps its start and its end, with a note where messages were left out.
+API keys, passwords, tokens and other secrets in prompts and responses are replaced with `[REDACTED]` before they leave your process, using the same rules as logs. The server checks again as a safety net.
+
+**Scrubbing (0.25.1, on by default).** Personal data is taken out too, in the app, before anything is sent: prompts, responses, tool arguments and tool results. Each match is replaced by its kind:
+
+| Kind | Replaced by | What counts |
+| --- | --- | --- |
+| Email addresses | `[EMAIL]` | |
+| Phone numbers | `[PHONE]` | With a `+` country code, brackets or separators (`+972 54-123-4567`, `(415) 555-0100`, `054-1234567`); not any run of digits |
+| Card numbers | `[CARD]` | 13–19 digits that pass the Luhn check (with scrubbing off, still masked as a secret: `[REDACTED]`) |
+| IBANs | `[IBAN]` | Valid check digits (mod 97) |
+| US Social Security numbers | `[SSN]` | `123-45-6789` |
+| IP addresses | `[IP]` | IPv4, except `127.0.0.1` |
+
+Only how many of each were taken out is sent. The call's page shows it under the conversation: *Scrubbed in the app before sending: 2 emails, 1 phone number*. Dates, times, prices, token counts, version numbers, order numbers and timestamps are left alone.
+
+![What was scrubbed out of a conversation](screenshots/llm-scrubbed.png)
+
+```ts
+init({ llm: { scrub: { pii: ['email', 'phone'] } } });                          // only these kinds
+init({ llm: { scrub: { patterns: [{ name: 'order', pattern: /ORD-\d{6}/ }] } } });  // add your own: [ORDER]
+init({ llm: { scrub: false } });                                                // personal data stays (secrets are still masked)
+```
+
+or `OBZERVER_LLM_SCRUB=off`. Each message is clipped, and a very long conversation keeps its start and its end, with a note where messages were left out.
 
 To keep prompts and responses out of Obzerver altogether, while still recording models, tokens, cost and timing:
 
@@ -72,6 +98,7 @@ It applies to calls arriving from then on. Tokens, cost, timing and leak reports
 | `llm.captureContent` | `true` (`OBZERVER_LLM_CONTENT`) | Record the conversation and the response |
 | `llm.maxContentChars` | `32000` | Characters of conversation kept per call, at least 1000 |
 | `llm.detectSecrets` | `true` | Report secrets found in prompts and responses as leaks |
+| `llm.scrub` | on (`OBZERVER_LLM_SCRUB`) | Personal data out of prompts, responses and tool calls: `{ pii, patterns }` or `false` |
 | `instrument.llm` | `true` | Set to `false` to stop recording LLM calls |
 
 ### Whose call it was
@@ -83,6 +110,38 @@ Each call carries the user and tenant of the request it ran in, as your app sets
 A secret in a prompt, or in a tool call's arguments, has reached the LLM provider. Examples are a password a customer typed into the chat, an API key in a document you added for context, or a token in a tool result. Obzerver masks it in its own copy and reports it in **Diagnose → Secret leaks** as *sent to `<model>`*, with the route or job it came from. That opens a critical issue and fires the *Secret leaked* alert, like a leak into logs. A secret in a response is reported as *returned by `<model>`*.
 
 Detection works whether or not conversations are captured, and the value is never stored. To turn it off: `llm: { detectSecrets: false }`.
+
+## Agents and frameworks (0.25.1)
+
+With an agent framework, the request's waterfall shows the agent's own steps: the agent run, each tool it called with its input and output (scrubbed like conversations), handoffs and guardrails. Every model call sits under the step that made it.
+
+![An agent run: its model calls and its tool call, under the request](screenshots/llm-agent-run.png)
+
+| Framework | Set-up | Steps recorded |
+| --- | --- | --- |
+| **OpenAI Agents SDK** (`@openai/agents`) | None | Agents, tools (`function` spans), handoffs, guardrails, MCP tool listings, custom spans |
+| **LangChain.js** (`@langchain/core`, with `@langchain/openai`, `@langchain/anthropic`…, LangGraph) | None | Chains and graphs, tools, retrievers (with how many documents). LangChain's own plumbing (`RunnableLambda`, `RunnableMap`…) is left out unless named with `runName` |
+| **Mastra** (`@mastra/core` with `@mastra/observability`) | One line, below | Agent runs, workflow runs and steps, tool and MCP tool calls |
+
+Mastra sends its steps only to the exporters in its own config, so add Obzerver's:
+
+```ts
+import { Mastra } from '@mastra/core';
+import { Observability } from '@mastra/observability';
+import { obzerverExporter } from '@obzerver/plugin-llm';
+
+export const mastra = new Mastra({
+  agents: { support },
+  observability: new Observability({ configs: { obzerver: { serviceName: 'my-app', exporters: [obzerverExporter()] } } }),
+});
+```
+
+Notes:
+
+- The model calls themselves are recorded without any of this, for every framework: the steps are what the integrations add.
+- The OpenAI Agents SDK turns its own tracing off when `NODE_ENV=test` or `OPENAI_AGENTS_DISABLE_TRACING` is set; its steps aren't recorded then (its model calls still are). Obzerver doesn't stop it sending traces to OpenAI as it does by default.
+- LangChain.js and Bedrock are hooked when the app loads them, by `require` or `import` (Node.js 22.15+ for `import`).
+- To turn the integrations off: `llm({ integrations: false })`.
 
 ## Other languages: OpenTelemetry `gen_ai`
 

@@ -8,13 +8,14 @@ import type { Counter, Gauge, GaugeOptions, Summary } from './runtime';
 import type { ObzerverOptions } from './options';
 import type { SpanKind } from './protocol';
 
-export type { ObzerverOptions, IgnoreRule, CaptureOptions, HttpOptions, InstrumentationName } from './options';
+export type { ObzerverOptions, IgnoreRule, CaptureOptions, HttpOptions, InstrumentationName, TailRun, TailSamplingOptions } from './options';
 export type { JobOptions, JobMeta } from './agent';
 export type { Counter, Gauge, GaugeKind, GaugeOptions, Summary } from './runtime';
 export type { PinoOptions } from './instrument/console';
 export type * from './protocol';
 export type { ObzerverPlugin, PluginApi, PluginSpan, PluginTrace, FetchCall, FetchHook } from './plugins';
 export type { Redactor } from './redact';
+export type { Scrubber, ScrubOptions, ScrubFound, PiiKind } from './scrub';
 
 export interface SpanHandle {
   end(error?: unknown): void;

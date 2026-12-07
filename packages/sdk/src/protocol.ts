@@ -27,7 +27,7 @@ export interface WireSpan {
 }
 
 /** 'pool': time spent waiting for a free database connection (a pool at its size, or opening a new connection). */
-export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'orm' | 'http' | 'graphql' | 'resolver' | 'pool' | 'llm';
+export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'orm' | 'http' | 'graphql' | 'resolver' | 'pool' | 'llm' | 'agent' | 'tool';
 
 /** A GraphQL request: the operation it ran and what came back. */
 /** A gRPC call: its service and method, call style, status code and messages each way. */
@@ -100,6 +100,8 @@ export interface WireTrace {
   request?: RequestInfo;
   /** The spans were left out by `skipSpans`, not by sampling. */
   spansSkipped?: boolean;
+  /** 0.25.1: why a run the head sampler passed over kept its spans (tail sampling). */
+  keptBy?: 'failed' | 'error' | 'slow' | 'expensive' | 'rule';
   queue: string | null;
   queueWait: number | null;
   attempt: number | null;

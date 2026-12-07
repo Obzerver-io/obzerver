@@ -1,6 +1,6 @@
 import { useMemo, useState, useEffect, Fragment } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network, Hourglass, Sparkles } from 'lucide-react';
+import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network, Hourglass, Sparkles, Bot, Wrench } from 'lucide-react';
 import { ms } from '../lib/format';
 import { CopyButton } from './ui';
 import { LlmDetail, usd } from './LlmDetail';
@@ -24,6 +24,9 @@ export const KIND_STYLE: Record<string, { color: string; label: string; Icon: an
   resolver: { color: '#b48af0', label: 'Resolver', Icon: Network },
   pool: { color: '#8f96a8', label: 'Waiting for a connection', Icon: Hourglass },
   llm: { color: '#2bb3c0', label: 'LLM call', Icon: Sparkles },
+  // 0.25.1: steps of AI frameworks (OpenAI Agents SDK, LangChain.js, Mastra), with their model calls under them.
+  agent: { color: '#7c8cf8', label: 'Agent step', Icon: Bot },
+  tool: { color: '#a3a64a', label: 'Tool call', Icon: Wrench },
 };
 
 const CLAUSES = /\b(SELECT|FROM|WHERE|AND|OR|ORDER BY|GROUP BY|HAVING|LIMIT|OFFSET|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|ON|RETURNING|UNION)\b/g;
@@ -196,7 +199,8 @@ export function Waterfall({ spans, logs = [], highlightSelf = true }: { spans: W
 function SpanDetail({ s }: { s: WSpan }) {
   const a = s.attrs || {};
   if (s.kind === 'llm') return <LlmDetail a={a} duration={s.duration} error={s.error} />;
-  const rest = Object.entries(a).filter(([k]) => !['statement', 'system', 'url', 'collapsed', 'totalMs'].includes(k));
+  const ai = s.kind === 'agent' || s.kind === 'tool';
+  const rest = Object.entries(a).filter(([k]) => !['statement', 'system', 'url', 'collapsed', 'totalMs', ...(ai ? ['input', 'output'] : [])].includes(k));
   return (
     <div className="flex flex-col gap-2.5 text-[12px]">
       <div className="flex flex-wrap gap-x-5 gap-y-1 text-ink2">
@@ -216,6 +220,12 @@ function SpanDetail({ s }: { s: WSpan }) {
         </div>
       )}
       {a.url && <div><span className="text-mute">URL</span> <span className="mono">{a.method} {a.url}</span>{a.status && <span className="ml-2 mono" style={{ color: a.status >= 500 ? '#ff7070' : '#5fd38a' }}>{a.status}</span>}</div>}
+      {ai && (['input', 'output'] as const).filter((k) => a[k] != null && a[k] !== '').map((k) => (
+        <div key={k} className="flex flex-col gap-1">
+          <div className="flex items-center justify-between"><span className="text-mute">{k === 'input' ? 'Input' : 'Output'} (secrets and personal data scrubbed in the app)</span><CopyButton text={String(a[k])} className="btn h-6 text-[11px]" /></div>
+          <pre className="mono text-[11.5px] whitespace-pre-wrap break-words bg-[#101017] border border-line rounded-md p-2 max-h-[220px] overflow-auto text-ink2">{String(a[k])}</pre>
+        </div>
+      ))}
       {rest.length > 0 && (
         <div className="flex flex-wrap gap-1.5">{rest.map(([k, v]) => <span key={k} className="pill mono !text-[11px]"><span className="text-mute">{k}</span>&nbsp;{typeof v === 'object' ? JSON.stringify(v) : String(v)}</span>)}</div>
       )}

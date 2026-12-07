@@ -13,6 +13,9 @@ import { StackTrace } from '../components/StackTrace';
 import { opLink } from './Overview';
 import { LogLine } from './Logs';
 
+/** 0.25.1: why tail sampling kept a run the sampler passed over. */
+const KEPT: Record<string, string> = { failed: 'failed', error: 'had an error', slow: 'slow', expensive: 'expensive (LLM tokens)', rule: 'your keep rule' };
+
 export default function Execution() {
   const { id } = useParams();
   const link = useLinkQS();
@@ -125,7 +128,7 @@ export default function Execution() {
                   ['Messages', `${num(e.rpc.messagesIn ?? 0)} received · ${num(e.rpc.messagesOut ?? 0)} sent`],
                 ] as [string, ReactNode][] : []),
                 ['Services in trace', data.waterfall.services.join(', ')],
-                ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
+                ['Spans', e.sampled ? `${data.waterfall.spans.length}${e.keptBy ? ` · kept: ${KEPT[e.keptBy] ?? e.keptBy}` : ''}` : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
                 ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
               ]} />
             </Card>
@@ -135,7 +138,7 @@ export default function Execution() {
                 ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : e.graphql ? `GraphQL ${e.graphql.type} over HTTP` : 'HTTP'],
                 ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
                 ['Services in trace', data.waterfall.services.join(', ')],
-                ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
+                ['Spans', e.sampled ? `${data.waterfall.spans.length}${e.keptBy ? ` · kept: ${KEPT[e.keptBy] ?? e.keptBy}` : ''}` : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
                 ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
               ]} />
             </Card>
@@ -180,7 +183,7 @@ export default function Execution() {
                 ['Messages', `${num(e.rpc.messagesIn ?? 0)} received · ${num(e.rpc.messagesOut ?? 0)} sent`],
               ] as [string, ReactNode][] : []),
               ['Services in trace', data.waterfall.services.join(', ')],
-              ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
+              ['Spans', e.sampled ? `${data.waterfall.spans.length}${e.keptBy ? ` · kept: ${KEPT[e.keptBy] ?? e.keptBy}` : ''}` : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
               ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
             ]} />
           </Card>
@@ -190,7 +193,7 @@ export default function Execution() {
               ['Kind', e.kind === 'job' ? `Job${e.queue ? ` · queue ${e.queue}` : ''}` : e.graphql ? `GraphQL ${e.graphql.type} over HTTP` : 'HTTP'],
               ...(e.kind === 'job' ? [['Queue wait', ms(e.queueWait)], ['Attempt', e.attempt ?? 1]] as [string, any][] : []),
               ['Services in trace', data.waterfall.services.join(', ')],
-              ['Spans', e.sampled ? String(data.waterfall.spans.length) : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
+              ['Spans', e.sampled ? `${data.waterfall.spans.length}${e.keptBy ? ` · kept: ${KEPT[e.keptBy] ?? e.keptBy}` : ''}` : e.spansSkipped ? 'left out (skipSpans)' : 'not sampled'],
               ...(e.tags ? Object.entries(e.tags).map(([k, v]) => [k, String(v)] as [string, string]) : []),
             ]} />
           </Card>
@@ -237,7 +240,7 @@ export default function Execution() {
         {e.sampled || data.waterfall.services.length > 1 ? <Waterfall spans={data.waterfall.spans} logs={logs} /> : (
           e.spansSkipped
             ? <Empty title="Spans left out" icon={<Gauge size={20} />}>This request matched the app's <span className="mono">skipSpans</span> setting, so its spans weren't sent. It is still counted and timed, and counts toward failures and alerts.</Empty>
-            : <Empty title="Span detail not kept" icon={<Gauge size={20} />}>This execution was not sampled. Failed, slow and sampled executions keep their full waterfall (tracesSampleRate).</Empty>
+            : <Empty title="Span detail not kept" icon={<Gauge size={20} />}>This execution was not sampled. Failed, slow and expensive executions keep their full waterfall (tail sampling), and the rest at tracesSampleRate.</Empty>
         )}
       </Card>
 

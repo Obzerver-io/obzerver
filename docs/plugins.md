@@ -35,10 +35,12 @@ A plugin is an object `{ name, version, setup(api) }`. In `setup`, it gets a sma
 | | |
 | --- | --- |
 | `api.current()` | The request or job the code runs in (trace id, name, user, tenant), or `null` |
-| `api.startSpan(name, kind, attrs)` / `api.within(span, fn)` | A span under the current one, and running code inside it |
+| `api.startSpan(name, kind, attrs, parent?)` / `api.within(span, fn)` / `api.currentSpan()` | A span under the current one (0.25.1: or under a given open span, for frameworks that report steps from callbacks), and running code inside it |
 | `api.send(kind, record)` | A record for the server, batched, retried and spooled with everything else |
-| `api.redactor` / `api.reportSecrets(...)` | Masking secrets, and reporting them to Secret leaks |
+| `api.redactor` / `api.scrubber` / `api.reportSecrets(...)` | Masking secrets; 0.25.1: also taking personal data out, per the app's `llm.scrub`; reporting secrets to Secret leaks |
 | `api.onFetch(hook)` | Seeing each `fetch` the app makes first, and taking it over when it is the plugin's |
+| `api.onModule(name, patch, { esm })` | 0.25.1: patching a package when the app loads it, by `require` or `import` (an import is served from the same CommonJS copy, so one patch covers both) |
+| `api.cwd` | 0.25.1: the app's folder, to load what the app has installed |
 | `api.options`, `api.debug`, `api.log` | The SDK's options, and logging |
 
 Because plugins see only this API, the SDK can change inside without breaking them. In 0.24 the API is used by

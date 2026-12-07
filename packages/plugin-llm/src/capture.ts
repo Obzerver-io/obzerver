@@ -4,7 +4,7 @@
 // response (output, tool calls, tokens, why it stopped), streaming or not, and records it: a span in the trace, with
 // the conversation when content capture is on (secrets masked first), and a usage record for every call, sampled or
 // not, so cost is counted exactly. Prices are the server's business; the SDK only counts tokens.
-import type { Redactor } from './api';
+import type { Redactor, Scrubber, ScrubFound } from './api';
 
 export type LlmApi = 'chat' | 'responses' | 'completions' | 'embeddings' | 'messages' | 'generate';
 export interface LlmTarget { provider: string; api: LlmApi; family: 'openai' | 'anthropic' | 'google'; model: string | null }
@@ -342,7 +342,8 @@ export function errorOf(j: unknown, status: number): string {
 }
 
 /**
- * The conversation as sent with the span: each message's text capped, secrets masked, and the whole capped at
+ * The conversation as sent with the span: each message's text and tool call scrubbed (secrets masked, personal data
+ * taken out, 0.25.1) and capped, and the whole capped at
  * maxChars (the oldest middle messages go first; the system prompt and the last messages stay).
  */
 /** Secrets in what was sent to the provider and in what came back: the rules that matched, and a masked sample
@@ -369,10 +370,10 @@ export function secretsIn(r: LlmRecord, redactor: Redactor, withSample: boolean)
   return { prompt: scan((r.messages ?? []).flatMap(textsOf)), response: r.output ? scan(textsOf(r.output)) : null };
 }
 
-export function contentFor(r: LlmRecord, redactor: Redactor, maxChars: number): { messages: LlmMessage[]; output: LlmMessage | null; truncated: boolean } {
+export function contentFor(r: LlmRecord, scrubber: Pick<Scrubber, 'text'>, maxChars: number, found?: ScrubFound): { messages: LlmMessage[]; output: LlmMessage | null; truncated: boolean } {
   const per = Math.max(500, Math.floor(maxChars / 4));
   let truncated = false;
-  const clip = (s: string) => { const x = redactor.string(s); if (x.length > per) { truncated = true; return `${x.slice(0, per)}… [${x.length - per} more characters]`; } return x; };
+  const clip = (s: string) => { const x = scrubber.text(s, found); if (x.length > per) { truncated = true; return `${x.slice(0, per)}… [${x.length - per} more characters]`; } return x; };
   const fix = (m: LlmMessage): LlmMessage => ({ ...m, content: clip(m.content), ...(m.toolCalls ? { toolCalls: m.toolCalls.map((c) => ({ name: c.name, args: clip(c.args) })) } : {}) });
   const messages = (r.messages ?? []).map(fix);
   const output = r.output ? fix(r.output) : null;

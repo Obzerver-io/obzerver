@@ -2,9 +2,11 @@ import type { ReactNode } from 'react';
 // 0.23.0: an LLM call opened in the waterfall: the conversation (system, user, assistant, tool), the model's answer
 // and the tools it called, settings, tokens, cost, latency and time to first token.
 import { useState } from 'react';
-import { AlertTriangle, Wrench } from 'lucide-react';
+import { AlertTriangle, ShieldCheck, Wrench } from 'lucide-react';
 import { ms } from '../lib/format';
 import { CopyButton } from './ui';
+
+const SCRUB_LABEL: Record<string, string> = { email: 'email', phone: 'phone number', card: 'card number', iban: 'IBAN', ssn: 'SSN', ip: 'IP address', secret: 'secret' };
 
 export interface LlmMessage { role: string; content: string; toolCalls?: Array<{ name: string; args: string }>; toolCallId?: string }
 
@@ -46,6 +48,8 @@ function Message({ m }: { m: LlmMessage }) {
 }
 
 export function LlmDetail({ a, duration, error }: { a: Record<string, any>; duration: number; error?: string }) {
+  // 0.25.1: what the SDK took out of the conversation before it left the app (counts only).
+  const scrubbed = Array.isArray(a.scrubbed) ? (a.scrubbed as Array<{ kind: string; count: number }>) : [];
   const messages: LlmMessage[] = Array.isArray(a.messages) ? a.messages : [];
   const out: LlmMessage | null = a.output && typeof a.output === 'object' ? a.output : null;
   const settings = a.settings && typeof a.settings === 'object' ? Object.entries(a.settings as Record<string, unknown>) : [];
@@ -79,6 +83,12 @@ export function LlmDetail({ a, duration, error }: { a: Record<string, any>; dura
           {messages.map((m, i) => <Message key={i} m={m} />)}
           {out && <><div className="text-mute text-[10.5px] uppercase tracking-wider mt-1">Response</div><Message m={out} /></>}
           {a.truncated && <div className="text-mute text-[11px]">Long content was shortened before sending.</div>}
+          {scrubbed.length > 0 && (
+            <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-mute mt-0.5">
+              <ShieldCheck size={12} className="text-good" />Scrubbed in the app before sending:
+              {scrubbed.map((x) => <span key={x.kind} className="pill !text-[10.5px]">{x.count} {SCRUB_LABEL[x.kind] ?? x.kind}{x.count > 1 && !(SCRUB_LABEL[x.kind] ?? x.kind).endsWith('s') ? 's' : ''}</span>)}
+            </div>
+          )}
         </div>
       ) : <div className="text-mute text-[11.5px]">{a.contentDropped === 'failed' ? 'Conversation not kept: this project keeps only failed calls\' conversations (Settings → LLM conversations).'
         : a.contentDropped === 'none' ? 'Conversation not kept: this project doesn\'t keep LLM conversations (Settings → LLM conversations).'

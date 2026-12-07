@@ -276,6 +276,20 @@ async function main() {
       await page.locator('text=Waterfall').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
       await wait(500);
     });
+    // 0.25.1: the agent's run with its tool call (input and output scrubbed in the app), and what was scrubbed out of
+    // the conversation.
+    await shot('llm-agent-run', `/executions/${agent.executionId}?range=24h&mode=advanced`, async () => {
+      await page.locator('text=tool lookupOrder').first().click();
+      await wait(400);
+      await page.locator('text=Waterfall').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+      await wait(500);
+    });
+    await shot('llm-scrubbed', `/executions/${agent.executionId}?range=24h&mode=advanced`, async () => {
+      await page.locator('text=chat claude-sonnet-5-5').last().click();
+      await wait(400);
+      await page.locator('text=Scrubbed in the app before sending').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'center' }));
+      await wait(500);
+    });
   }
   // 0.22.1: connecting an app on its own page, by language and framework.
   await shot('setup', '/setup?mode=advanced');

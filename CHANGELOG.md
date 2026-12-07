@@ -2,6 +2,25 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.25.1
+
+Scrubbing in the SDK, tail sampling, and more AI integrations in `@obzerver/plugin-llm`.
+
+### Added
+- **Scrubbing in the SDK, on by default.** Personal data is taken out of prompts, responses, tool arguments and tool results before they leave the app: email addresses, phone numbers, card numbers (Luhn-checked), IBANs (check digits verified), US SSNs and IP addresses, each replaced by its kind (`[EMAIL]`, `[PHONE]`, `[CARD]`…), on top of the secret masking. The patterns are narrow on purpose: dates, prices, token counts, versions, order numbers and timestamps stay. Only counts are sent; the call's page shows *Scrubbed in the app before sending: 2 emails, 1 phone number*. Options: `llm.scrub: { pii: [...], patterns: [...] }` or `false` (`OBZERVER_LLM_SCRUB=off`).
+- **Tail sampling, on by default.** Whether a run keeps its spans is decided when it ends: every failed run and every run that recorded an error (handled errors too), requests slower than `slowMs` (default `http.capture.slowerThanMs`, 2000), jobs slower than `slowJobMs` (30000), runs whose LLM calls used `expensiveTokens` tokens or more (50000), and runs your `keep(run)` keeps. The rest are kept at `tracesSampleRate`. The request's page says why one was kept (*Spans: 12 · kept: slow*). `tailSampling: false` (`OBZERVER_TAIL_SAMPLING=off`) goes back to sampling up front, keeping failures.
+- **AWS Bedrock** in `@obzerver/plugin-llm`: `Converse`, `ConverseStream`, `InvokeModel` and `InvokeModelWithResponseStream` through `@aws-sdk/client-bedrock-runtime`, with the conversation, tokens (cache reads included), time to first token and the reply; Claude bodies read in full, every model's tokens from Bedrock's own counts. Bedrock's Claude models (including `us.`, `eu.`, `global.` inference profiles) are priced as Anthropic's.
+- **Agent frameworks:** their steps as spans, with each model call under the step that made it.
+  - **OpenAI Agents SDK:** agents, tools, handoffs, guardrails. No set-up.
+  - **LangChain.js** (and LangGraph): chains, graphs, tools, retrievers. No set-up, for `require` and `import` alike.
+  - **Mastra:** agent runs, workflows and their steps, tool calls, with `obzerverExporter()` in Mastra's observability config.
+- New span kinds in the waterfall: **Agent step** and **Tool call**, with the tool's input and output (scrubbed).
+- The demo's assistant answers order questions with an agent, and its customers' details are scrubbed.
+
+### Changed
+- Plugin API: `startSpan(…, parent)`, `currentSpan()`, `onModule(name, patch, { esm })`, `cwd` and `scrubber`.
+- `llm({ integrations: false })` turns the framework and Bedrock integrations off.
+
 ## v0.25.0
 
 LLM capture now lives only in `@obzerver/plugin-llm`.

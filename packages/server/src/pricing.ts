@@ -86,7 +86,7 @@ export const BUILT_IN_PRICES: Record<string, Price> = {
 };
 
 /** "openai/gpt-4o" (OpenRouter), "models/gemini-2.5-flash", "anthropic.claude-…": the model's own name. */
-export const canonicalModel = (m: string): string => m.trim().toLowerCase().replace(/^models\//, '').replace(/^[a-z0-9-]+\//, '').replace(/^(?:us|eu|apac)\.anthropic\.|^anthropic\./, '').replace(/-v\d+:\d+$/, '');
+export const canonicalModel = (m: string): string => m.trim().toLowerCase().replace(/^models\//, '').replace(/^[a-z0-9-]+\//, '').replace(/^(?:us|eu|apac|global|jp|au|ca|us-gov)\.anthropic\.|^anthropic\./, '').replace(/-v\d+:\d+$/, '');
 
 /** What may follow a model's name and still be that model: a date or version snapshot (claude-sonnet-5-5-20261001,
  *  gpt-5.5-2026-11-12, gemini-3-pro-preview-11-2026, @20261001, -latest, -001). Not another word: gpt-5.5-mini is a

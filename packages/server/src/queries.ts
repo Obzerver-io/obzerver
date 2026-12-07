@@ -51,7 +51,7 @@ export interface ExecutionRecord {
   id: number; traceId: string; spanId: string; parentSpanId: string | null; service: string; version: string | null; instance: string | null;
   kind: string; name: string; method: string | null; route: string | null; path: string | null; status: number | null; duration: number; ts: number;
   userId: string | null; failed: boolean; errorClass: string | null; fingerprint: string | null; errorMessage: string | null; queue: string | null;
-  queueWait: number | null; attempt: number | null; sampled: boolean; tags: Record<string, unknown> | null; capture: Record<string, any> | null; request: Record<string, any> | null; spansSkipped: boolean; spans: ExecSpan[];
+  queueWait: number | null; attempt: number | null; sampled: boolean; tags: Record<string, unknown> | null; capture: Record<string, any> | null; request: Record<string, any> | null; spansSkipped: boolean; keptBy: string | null; spans: ExecSpan[];
   /** Set for GraphQL requests: the operation, its query text and the errors in its result. */
   graphql: { type: string; operation: string | null; fields: string[]; document?: string; errors: number; clientErrors: number; batch?: number } | null;
   rpc: { system: string; service: string; method: string; type: string; code: number; messagesIn?: number; messagesOut?: number } | null;
@@ -766,13 +766,13 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
 // ------------------------------------------------------------------ executions & traces
 
 function rowToExecution(r: Row): ExecutionRecord {
-  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; request?: Record<string, any>; spansSkipped?: boolean; spans?: ExecSpan[]; graphql?: ExecutionRecord['graphql']; rpc?: ExecutionRecord['rpc'] }>(r.data, {});
+  const data = parse<{ tags?: Record<string, unknown>; capture?: Record<string, any>; request?: Record<string, any>; spansSkipped?: boolean; keptBy?: string; spans?: ExecSpan[]; graphql?: ExecutionRecord['graphql']; rpc?: ExecutionRecord['rpc'] }>(r.data, {});
   return {
     id: r.id, traceId: r.trace_id, spanId: r.span_id, parentSpanId: r.parent_span_id, service: r.service, version: r.version,
     instance: r.instance, kind: r.kind, name: r.name, method: r.method, route: r.route, path: r.path, status: r.status,
     duration: r.duration, ts: r.ts, userId: r.user_id, failed: !!r.failed, errorClass: r.error_class, fingerprint: r.fingerprint,
     errorMessage: r.error_message, queue: r.queue, queueWait: r.queue_wait, attempt: r.attempt, sampled: !!r.sampled,
-    tags: data.tags || null, capture: data.capture || null, request: data.request || null, spansSkipped: !!data.spansSkipped, spans: data.spans || [], graphql: data.graphql || null, rpc: data.rpc || null,
+    tags: data.tags || null, capture: data.capture || null, request: data.request || null, spansSkipped: !!data.spansSkipped, keptBy: data.keptBy ?? null, spans: data.spans || [], graphql: data.graphql || null, rpc: data.rpc || null,
   };
 }
 

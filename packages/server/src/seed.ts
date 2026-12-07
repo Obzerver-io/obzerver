@@ -182,11 +182,18 @@ function demoRequest(route: string, path: string, traceId: string): import('@obz
 }
 
 function baseTrace(t: TraceBuilder, fields: Partial<WireTrace> & Pick<WireTrace, 'traceId' | 'kind' | 'name' | 'ts' | 'duration'>): WireTrace {
-  return {
+  const out: WireTrace = {
     spanId: t.root.id, parentSpanId: null, method: null, route: null, path: null, status: null, userId: null, failed: false,
     errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: true, spans: t.spans, ...fields,
     tenantId: fields.tenantId ?? tenantOf(fields.userId),
   };
+  // 0.25.1: the demo apps sample 1 in 5 up front; the failed and slow runs among the other four were kept by tail
+  // sampling, and say so.
+  if (out.sampled && parseInt(out.traceId.slice(-2), 16) % 5 !== 0) {
+    if (out.failed) out.keptBy = 'failed';
+    else if (out.duration >= (out.kind === 'job' ? 30000 : 2000)) out.keptBy = 'slow';
+  }
+  return out;
 }
 
 /** Diurnal traffic curve: busier during the day, quiet at night. */
@@ -508,7 +515,9 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
 
   /** 0.23.0. The support assistant: an agent on Claude (a tool call, then the answer, streamed) with an OpenAI embedding
    *  for search. Every LLM call is an llm span, and a usage record (priced by the server). */
-  const QUESTIONS = ['Where is my order #A-1042? It was due Monday.', 'Can I change the delivery address on order #A-2210?', 'Why was I charged twice for order #A-3307?', 'Do you ship to Norway?'];
+  // 0.25.1: what customers type includes their own details; the SDK scrubbed them before sending ([EMAIL], [PHONE], [CARD]).
+  const QUESTIONS = ['Where is my order #A-1042? It was due Monday. My email is [EMAIL].', 'Can I change the delivery address on order #A-2210? Call me on [PHONE].', 'Why was I charged twice for order #A-3307? Card ending [CARD].', 'Do you ship to Norway?'];
+  const SCRUBBED: Record<string, Array<{ kind: string; count: number }>> = { '#A-1042': [{ kind: 'email', count: 2 }, { kind: 'phone', count: 1 }], '#A-2210': [{ kind: 'phone', count: 1 }, { kind: 'email', count: 1 }, { kind: 'phone', count: 1 }], '#A-3307': [{ kind: 'card', count: 1 }, { kind: 'email', count: 1 }, { kind: 'phone', count: 1 }] };
   let assistantN = 0;
   let assistantCarry = 0.5;
   let blogCarry = 0.5;
@@ -523,8 +532,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     // Now and then a customer pastes their password into the chat: masked, and reported as a leak to the LLM.
     const q = ++assistantN % 120 === 37 ? 'I cannot log in. My email is in my profile and my password: Winter2026!Acme' : pick(QUESTIONS);
     const sys = 'You are the support assistant for Acme Shop. Answer briefly. Use lookupOrder for anything about an order. Never promise refunds.';
-    const call = (name: string, attrs: Record<string, unknown>, dur: number, error?: string) => {
-      const sp = t.add(h, name, 'llm', dur, attrs, { error });
+    const call = (name: string, attrs: Record<string, unknown>, dur: number, error?: string, parent = h) => {
+      const sp = t.add(parent, name, 'llm', dur, attrs, { error });
       llm.push({ ts: Math.round(ts + sp.start), durationMs: sp.duration, traceId, spanId: sp.id, operation: route, provider: String(attrs.provider), api: String(attrs.api), model: String(attrs.model),
         responseModel: (attrs.responseModel as string) ?? null, stream: !!attrs.stream, inputTokens: attrs.inputTokens as number, outputTokens: (attrs.outputTokens as number) ?? null,
         cacheReadTokens: (attrs.cacheReadTokens as number) ?? null, cacheWriteTokens: null, reasoningTokens: null, estimated: false, finishReason: (attrs.finishReason as string) ?? null,
@@ -546,19 +555,26 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         messages: [{ role: 'system', content: sys }, { role: 'user', content: q }] }, logn(240, 0.2), '429 rate_limit_error: Number of request tokens has exceeded your per-minute rate limit');
     } else {
       const in1 = Math.round(logn(1850, 0.1)), cached = chance(0.7) ? 1536 : 0;
+      // 0.25.1: order questions go to an agent (OpenAI Agents SDK): its run, its tool call and its model calls as one tree.
+      const agent = order ? t.add(h, 'agent Support', 'agent', 0, { framework: 'openai-agents', tools: ['lookupOrder', 'searchHelp'] }, { advance: false }) : null;
       const first = call('chat claude-sonnet-5-5', { provider: 'anthropic', api: 'chat', model: 'claude-sonnet-5-5', responseModel: 'claude-sonnet-5-5-20261001', stream: true, inputTokens: in1, cacheReadTokens: cached,
         outputTokens: order ? Math.round(logn(60, 0.2)) : Math.round(logn(140, 0.3)), finishReason: order ? 'tool_use' : 'end_turn', toolCalls: order ? 1 : 0, ttftMs: Math.round(logn(420, 0.3)), settings, tools,
-        messages: [{ role: 'system', content: sys }, { role: 'user', content: q }],
+        messages: [{ role: 'system', content: sys }, { role: 'user', content: q }], ...(order && SCRUBBED[`#${order}`] ? { scrubbed: [SCRUBBED[`#${order}`][0]] } : {}),
         output: order ? { role: 'assistant', content: 'Let me check that order.', toolCalls: [{ name: 'lookupOrder', args: JSON.stringify({ orderId: order }) }] }
-          : { role: 'assistant', content: 'Yes, we ship to Norway. Delivery takes 4-6 business days and import VAT is charged at checkout.' } }, logn(order ? 1400 : 2600, 0.25));
-      if (order) {
-        t.add(h, 'SELECT orders', 'db', logn(3, 0.4), { system: 'postgresql', statement: 'SELECT id, status, carrier, eta FROM orders WHERE ref = $1' });
-        const result = JSON.stringify({ orderId: order, status: 'in_transit', carrier: 'DHL', eta: '2026-12-08' });
+          : { role: 'assistant', content: 'Yes, we ship to Norway. Delivery takes 4-6 business days and import VAT is charged at checkout.' } }, logn(order ? 1400 : 2600, 0.25), undefined, agent ?? h);
+      if (order && agent) {
+        const result = JSON.stringify({ orderId: order, status: 'in_transit', carrier: 'DHL', eta: '2026-12-08', customer: { email: '[EMAIL]', phone: '[PHONE]' } });
+        const tool = t.add(agent, 'tool lookupOrder', 'tool', 0, { framework: 'openai-agents', input: JSON.stringify({ orderId: order }), output: result }, { advance: false });
+        t.cursor = tool.start + 0.2;
+        t.add(tool, 'SELECT orders', 'db', logn(3, 0.4), { system: 'postgresql', statement: 'SELECT id, status, carrier, eta, email, phone FROM orders WHERE ref = $1' });
+        t.close(tool, 0.2);
+        const scrubbed = Object.entries(SCRUBBED).find(([k]) => q.includes(k))?.[1].reduce<Array<{ kind: string; count: number }>>((a, x) => { const e = a.find((y) => y.kind === x.kind); if (e) e.count += x.count; else a.push({ ...x }); return a; }, []);
         call('chat claude-sonnet-5-5', { provider: 'anthropic', api: 'chat', model: 'claude-sonnet-5-5', responseModel: 'claude-sonnet-5-5-20261001', stream: true, inputTokens: in1 + 120, cacheReadTokens: cached,
           outputTokens: Math.round(logn(110, 0.25)), finishReason: 'end_turn', toolCalls: 0, ttftMs: Math.round(logn(380, 0.3)), settings, tools,
           messages: [{ role: 'system', content: sys }, { role: 'user', content: q }, { role: 'assistant', content: 'Let me check that order.', toolCalls: [{ name: 'lookupOrder', args: JSON.stringify({ orderId: order }) }] },
-            { role: 'tool', content: result, toolCallId: 'toolu_01' }],
-          output: { role: 'assistant', content: `Order ${order} is on its way with DHL and should arrive on Tuesday, December 8. You will get a tracking email when it is out for delivery.` } }, logn(2200, 0.25));
+            { role: 'tool', content: result, toolCallId: 'toolu_01' }], ...(scrubbed ? { scrubbed } : {}),
+          output: { role: 'assistant', content: `Order ${order} is on its way with DHL and should arrive on Tuesday, December 8. You will get a tracking email when it is out for delivery.` } }, logn(2200, 0.25), undefined, agent);
+        t.close(agent, 0.1);
         void first;
       }
     }

@@ -63,6 +63,8 @@ export class Trace {
   readonly spans: Span[] = [];
   /** Spans past `maxSpans`, not recorded. */
   unrecorded = 0;
+  /** 0.25.1: errors the app captured (handled) while the run was open; tail sampling keeps such runs. */
+  handledErrors = 0;
   /** A name the application chose for this request (`setOperationId`), in place of its route. */
   operationId: string | null = null;
   readonly tags: Record<string, unknown> = {};

@@ -38,6 +38,18 @@ export interface GraphqlOptions {
   resolverSpans?: boolean;
 }
 
+/** What `tailSampling.keep` sees about a run that has just ended. */
+export interface TailRun {
+  kind: 'http' | 'job'; name: string; route: string | null; status: number | null; durationMs: number; failed: boolean;
+  /** LLM calls made in the run, and their input + output tokens. */
+  llmCalls: number; llmTokens: number;
+}
+export interface TailSamplingOptions {
+  slowMs?: number; slowJobMs?: number; expensiveTokens?: number;
+  /** Your own rule, asked for runs the built-in ones didn't keep: true keeps the run's spans. */
+  keep?: (run: TailRun) => boolean;
+}
+
 export interface ObzerverOptions {
   /** Ingest key from the dashboard. Default: OBZERVER_KEY */
   appKey?: string;
@@ -87,6 +99,16 @@ export interface ObzerverOptions {
    * the waterfall under it isn't. Status codes (`[400, 401, 403, 404]`) or a function. Jobs always keep their spans.
    */
   skipSpans?: number[] | ((info: SkipSpansInfo) => boolean);
+  /**
+   * Tail sampling (0.25.1, on by default): whether a run keeps its spans is decided when it ends, so the runs worth
+   * looking at are never sampled away. Kept whatever `tracesSampleRate` says: every failed run (5xx, unhandled error,
+   * failed job) and every run that recorded an error, requests slower than `slowMs` (default `http.capture.slowerThanMs`,
+   * 2000), jobs slower than `slowJobMs` (default 30000), runs whose LLM calls used `expensiveTokens` tokens or more
+   * (default 50000), and runs your `keep` function says to keep. The rest are kept at `tracesSampleRate`. Every run is
+   * still counted (requests, errors, durations, LLM usage); sampling only decides which keep their waterfall.
+   * `false`: only the sampled ones keep their spans.
+   */
+  tailSampling?: false | TailSamplingOptions;
   /** Source lines attached to in-app stack frames. */
   sourceContext?: false | SourceContextOptions;
   redaction?: false | RedactionOptions;
@@ -100,8 +122,12 @@ export interface ObzerverOptions {
    * `captureContent` is false, with secrets masked and at most `maxContentChars` (default 32000) per call.
    * `detectSecrets` (default true, 0.23.2) reports secrets found in prompts sent to a provider, and in its responses,
    * to Secrets, whether or not the conversation is captured; the text itself is never sent unmasked.
+   * `scrub` (0.25.1, on by default): personal data is taken out of prompts, responses, tool arguments and results
+   * before they leave the app, each replaced by its kind ([EMAIL], [PHONE], [CARD], [IBAN], [SSN], [IP]), on top of the
+   * secret masking. `{ pii: ['email', 'card'] }` takes out only those, `patterns` adds your own, `false` turns it off
+   * (or OBZERVER_LLM_SCRUB=off). Only how many of each kind were taken out is sent.
    */
-  llm?: { captureContent?: boolean; maxContentChars?: number; detectSecrets?: boolean };
+  llm?: { captureContent?: boolean; maxContentChars?: number; detectSecrets?: boolean; scrub?: import('./scrub').ScrubOptions | false };
   /**
    * Plugins (0.24.0): optional capture shipped as its own package. Installed `@obzerver/plugin-*` packages load on
    * their own; list a plugin here to pass it options (`plugins: [llm({ captureContent: false })]`). `false` loads no
@@ -134,10 +160,11 @@ export interface ResolvedOptions {
   spanCollapse: false | { threshold: number; keepSlowest: number };
   maxSpans: number;
   skipSpans: number[] | ((info: SkipSpansInfo) => boolean) | null;
+  tailSampling: false | { slowMs: number; slowJobMs: number; expensiveTokens: number; keep: TailSamplingOptions['keep'] | null };
   sourceContext: false | SourceContextOptions;
   http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; requestDetails: boolean; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
   graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
-  llm: { captureContent: boolean; maxContentChars: number; detectSecrets: boolean };
+  llm: { captureContent: boolean; maxContentChars: number; detectSecrets: boolean; scrub: import('./scrub').ScrubOptions | false };
   plugins: ObzerverPlugin[] | false | undefined;
 }
