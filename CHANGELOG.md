@@ -2,6 +2,37 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.26.2
+
+Telemetry is untrusted: protection against prompt injection through logs, errors and traces.
+
+### Added
+- **Telemetry is handed to AI as data**, in Ask Obzeri, the MCP server, Copy investigation and Fix with AI:
+  - The AI is told text from the app may contain instructions aimed at it and must never follow them.
+  - Ask Obzeri's tool results are wrapped in `<obzerver-data>` (the content can't close it).
+  - Code and error messages are fenced so they can't close their block and continue as instructions.
+- **Hidden text removed**: Unicode tag characters (decoded first, then checked), bidi overrides and zero-width characters, everywhere an AI reads.
+- **Detection** of text addressed to an AI:
+  - What it catches: overrides, new instructions, personas, role tags and chat templates, fake tool calls, "tell the agent to", secrecy, exfiltration, destructive commands, Hebrew.
+  - Narrow enough that ordinary log lines don't match.
+- **Where you see it**:
+  - Ask Obzeri steps and answer checks say what was found and where.
+  - Investigations show a warning with the excerpt.
+  - MCP results get a warning item after the unchanged JSON.
+- **No Fix with AI** when the suspect's own error message or source lines contain text addressed to an AI.
+- **No links to other sites in AI answers**: removed on the server (the checks say so); the dashboard renders any that remain as text with their host.
+- `test/injection.test.ts`:
+  - The attack corpus through the real ingest path.
+  - Ordinary log lines that must not raise alarms.
+  - Ask Obzeri against a fake model that repeats a phishing link.
+  - MCP.
+  - Investigation and Fix with AI in `investigation.test.ts`.
+- The demo has a gift-card error with planted instructions during the 1.5.0 incident; its investigation flags it.
+- `docs/ai-safety.md`.
+
+### Fixed
+- The investigation Markdown pointed agents to MCP tools that don't exist (`get_trace`, `get_error`); now `get_execution` and `get_error_details`.
+
 ## v0.26.1
 
 Fix with AI: from the investigation's suspect to a coding agent with a precise prompt.

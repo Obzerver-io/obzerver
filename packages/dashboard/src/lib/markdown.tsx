@@ -1,7 +1,8 @@
 import { Fragment, type ReactNode } from 'react';
 
 // A small Markdown renderer for assistant answers: paragraphs, headings, lists, code, bold, italics, inline code
-// and links. It builds React elements (never HTML strings), so model output cannot inject markup or scripts.
+// and links to Obzerver's own pages. It builds React elements (never HTML strings), so model output cannot inject markup
+// or scripts.
 
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -19,8 +20,12 @@ function inline(text: string, key: string): ReactNode[] {
     else {
       const lm = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(t)!;
       const href = lm[2];
-      const safe = /^(https?:\/\/|\/(?!\/))/.test(href);
-      out.push(safe ? <a key={k} className="link" href={href} target={href.startsWith('/') ? undefined : '_blank'} rel="noreferrer">{lm[1]}</a> : lm[1]);
+      // 0.26.2: only Obzerver's own pages are links. A link to another site in an AI answer could have been asked for by
+      // text in the data ("sign in again at…"): it shows as text, with its host, and isn't clickable.
+      const own = /^\/(?!\/)/.test(href);
+      let host = '';
+      try { host = new URL(href).host; } catch { /* not a URL */ }
+      out.push(own ? <a key={k} className="link" href={href}>{lm[1]}</a> : <span key={k}>{lm[1]}{host ? <span className="text-mute"> ({host})</span> : null}</span>);
     }
     last = m.index + t.length;
   }

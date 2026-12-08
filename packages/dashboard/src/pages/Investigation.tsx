@@ -2,7 +2,7 @@
 // checks, the hypotheses (validated, ruled out, inconclusive), the suspect with its code, and the numbered evidence
 // they all cite. "Copy investigation for AI" hands all of it to a coding agent as Markdown.
 import { useNavigate, useParams } from 'react-router-dom';
-import { CheckCircle2, CircleDashed, CircleSlash, Microscope, Sparkles, XCircle, HelpCircle, Bot, FileCode2, Globe, Database, ArrowRight } from 'lucide-react';
+import { CheckCircle2, CircleDashed, CircleSlash, Microscope, ShieldAlert, Sparkles, XCircle, HelpCircle, Bot, FileCode2, Globe, Database, ArrowRight } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useLinkQS } from '../lib/ctx';
 import { num, time } from '../lib/format';
@@ -31,6 +31,9 @@ export interface InvestigationData {
   evidence: Evidence & { group: { state: 'open' | 'closed'; services: string[] } }; markdown: string;
   /** 0.26.1: the Fix with AI prompt, when the suspect is specific enough. */
   fixPrompt: string | null;
+  /** 0.26.2: text addressed to an AI, and whether it is in the suspect itself (then no Fix with AI). */
+  injection: Array<{ kind: string; at: string; excerpt: string }>;
+  fixBlocked: boolean;
 }
 
 const STATE = {
@@ -78,6 +81,16 @@ export default function InvestigationPage() {
         <div className="text-[14.5px] leading-snug text-ink">{data.summary}</div>
       </section>
 
+      {data.injection.length > 0 && (
+        <section role="alert" className="card px-4 py-3 flex items-start gap-3 text-[12.5px]" style={{ borderColor: 'color-mix(in srgb, #f0b45a 45%, transparent)' }}>
+          <ShieldAlert size={16} className="text-warn shrink-0 mt-[1px]" />
+          <div className="flex flex-col gap-1">
+            <div className="text-ink"><b className="font-semibold">Text addressed to an AI</b> is in this incident's data. Obzerver hands it to AI as data and tells it not to follow it{data.fixBlocked ? ', and offers no Fix with AI' : ''}. It may be an attack through your app's inputs.</div>
+            {data.injection.slice(0, 3).map((x, i) => <div key={i} className="text-mute"><span className="text-ink2">{x.at}</span>{x.excerpt ? <>: <span className="mono text-[11.5px]">“{x.excerpt}”</span></> : ' (hidden characters)'}</div>)}
+          </div>
+        </section>
+      )}
+
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] gap-4 items-start">
         <Card title="Six checks" sub="each computed from the data">
           <ol className="flex flex-col">
@@ -116,7 +129,7 @@ export default function InvestigationPage() {
         </Card>
       </div>
 
-      {data.suspect && <SuspectCard s={data.suspect} fixPrompt={data.fixPrompt} />}
+      {data.suspect && <SuspectCard s={data.suspect} fixPrompt={data.fixPrompt} blocked={data.fixBlocked} />}
       {data.dependencies.length > 0 && <DependenciesCard deps={data.dependencies} w={w} />}
       {(data.database.servers.length > 0 || data.database.blocking.length > 0 || data.database.deadlocks.length > 0) && <DatabaseCard d={data.database} />}
 
@@ -127,7 +140,7 @@ export default function InvestigationPage() {
   );
 }
 
-function SuspectCard({ s, fixPrompt }: { s: Suspect; fixPrompt: string | null }) {
+function SuspectCard({ s, fixPrompt, blocked }: { s: Suspect; fixPrompt: string | null; blocked: boolean }) {
   const nav = useNavigate();
   const link = useLinkQS();
   const conf = { high: { kind: 'good' as const, t: 'High confidence' }, medium: { kind: 'warn' as const, t: 'Medium confidence' }, low: { kind: 'neutral' as const, t: 'Low confidence' } }[s.confidence];
@@ -170,7 +183,8 @@ function SuspectCard({ s, fixPrompt }: { s: Suspect; fixPrompt: string | null })
         )}
         {/* 0.26.1: hand the fix to a coding agent, or say why not. */}
         <div className="flex items-center gap-3 flex-wrap pt-1">
-          {fixPrompt ? <FixWithAi prompt={fixPrompt} />
+          {blocked ? <span className="text-[12.5px] text-warn inline-flex items-center gap-1.5"><ShieldAlert size={14} />No Fix with AI: this error or its code contains text addressed to an AI. Read it yourself before handing it to an agent.</span>
+            : fixPrompt ? <FixWithAi prompt={fixPrompt} />
             : <span className="text-[12.5px] text-mute">Not specific enough to hand over a fix: <b className="font-medium text-ink2">Copy investigation for AI</b> gives an agent everything found so far.</span>}
         </div>
       </div>

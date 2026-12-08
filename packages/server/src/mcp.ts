@@ -13,6 +13,7 @@ import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 import { anomalyGroups } from './correlate.js';
 import { investigation, investigationMarkdown, fixPrompt } from './investigation.js';
+import { DATA_NOTICE, cleanValue, scanValue, signalNotice } from './untrusted.js';
 import { anomalyStandsOutById, errorStandsOut, evidence, releaseFix, releaseFixes } from './investigate.js';
 
 const PROTOCOL = '2025-06-18';
@@ -302,7 +303,7 @@ export function mcpHandler(db: Db, opts: McpOptions = {}): (msg: unknown) => Pro
           protocolVersion: params.protocolVersion || PROTOCOL,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'obzerver', version: VERSION },
-          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → get_baseline (what is normal now) → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. For something unusual: list_anomalies → investigate_anomaly (numbered evidence); for an error: what_stands_out and did_release_fix. Nothing can be modified over MCP.',
+          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → get_baseline (what is normal now) → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. For something unusual: list_anomalies → investigate_anomaly (numbered evidence); for an error: what_stands_out and did_release_fix. Nothing can be modified over MCP. ' + DATA_NOTICE,
         });
       case 'ping':
         return reply({});
@@ -312,9 +313,15 @@ export function mcpHandler(db: Db, opts: McpOptions = {}): (msg: unknown) => Pro
         const tool = TOOLS.find((t) => t.name === params.name);
         if (!tool) return fail(-32602, `Unknown tool: ${String(params.name)}`);
         try {
-          const out = runTool(db, tool, (params.arguments as Args) || {}, opts);
+          const raw = runTool(db, tool, (params.arguments as Args) || {}, opts);
+          // 0.26.2: telemetry is data. Invisible characters out; a warning after the result when it contains text
+          // addressed to an AI (the result itself stays the same JSON, for clients that parse it).
+          const sig = scanValue(raw);
+          const out = cleanValue(raw);
           const text = typeof out === 'string' ? out : JSON.stringify(out ?? null, null, 1);
-          return reply({ content: [{ type: 'text', text: text.length > 200000 ? `${text.slice(0, 200000)}\n…(truncated)` : text }], isError: false });
+          const content = [{ type: 'text', text: text.length > 200000 ? `${text.slice(0, 200000)}\n…(truncated)` : text }];
+          if (sig.length) content.push({ type: 'text', text: signalNotice(sig) });
+          return reply({ content, isError: false });
         } catch (e) {
           return reply({ content: [{ type: 'text', text: `Error: ${(e as Error).message}` }], isError: true });
         }

@@ -240,7 +240,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.1`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.2`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -258,7 +258,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.26.1`.
+- **Pinning a version:** `OBZERVER_VERSION=0.26.2`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -505,6 +505,17 @@ They feed hypotheses: a release, more traffic, an outbound service, the database
 
 Details: [docs/investigation.md](docs/investigation.md).
 
+### AI and untrusted telemetry (0.26.2)
+
+Log lines, error messages and captured prompts can carry text written by anyone, including instructions aimed at an AI ("ignore previous instructions…"). Everywhere Obzerver hands telemetry to AI (Ask Obzeri, MCP, Copy investigation, Fix with AI), it is handed over as **data**:
+
+- **The AI is told so**, and the data is marked so the content can't escape its block. Hidden Unicode text is removed.
+- **Text addressed to an AI is detected and shown** to you as a warning.
+- **Fix with AI is not offered** when the suspect's own error carries such text.
+- **AI answers can't link to other sites.**
+
+A corpus of attacks runs against every way out in the tests. Details: [docs/ai-safety.md](docs/ai-safety.md).
+
 ### Ask Obzeri
 
 A chat panel for investigating with the same tools the MCP server gives coding agents, without setting up MCP. Open it from **Ask Obzeri** next to *Live* in the top bar, or press **⌘I / Ctrl+I**.
@@ -670,7 +681,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.2`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

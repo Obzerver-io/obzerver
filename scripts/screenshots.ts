@@ -72,15 +72,17 @@ function fakeModel(): Promise<string> {
     req.on('data', (c) => { raw += c; }).on('end', () => {
       const body = JSON.parse(raw) as Json;
       const results = (body.messages as Json[]).filter((m) => m.role === 'user' && Array.isArray(m.content)).flatMap((m) => m.content).filter((c: Json) => c.type === 'tool_result');
+      // 0.26.2: tool results come wrapped in <obzerver-data> (after a warning line, when there is one).
+      const data = (c: Json) => String(c.content).replace(/^[\s\S]*?<obzerver-data>\n/, '').replace(/\n<\/obzerver-data>$/, '');
       // Token counts like a real provider's, so the panel and Usage show what a question costs.
       const send = (j: Json) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ usage: { input_tokens: Math.round(6200 + raw.length / 4), output_tokens: 420 }, ...j })); };
       if (!body.tools?.length) return send({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'OK' }] });
       const tool = (id: string, name: string, input: Json, text?: string) => send({ stop_reason: 'tool_use', content: [...(text ? [{ type: 'text', text }] : []), { type: 'tool_use', id, name, input }] });
       if (results.length === 0) return tool('t1', 'list_operations', { minutes: 1440, sort: 'totalTime', limit: 5 }, 'Looking at which routes spend the most time today.');
-      const ops = JSON.parse(results[0].content) as Json[];
+      const ops = JSON.parse(data(results[0])) as Json[];
       const top = ops[0];
       if (results.length === 1) return tool('t2', 'list_slow_executions', { minutes: 1440, limit: 3 });
-      const exec = (JSON.parse(results[1].content) as Json[])[0];
+      const exec = (JSON.parse(data(results[1])) as Json[])[0];
       send({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't3', name: 'answer', input: {
         summary: `**${top.name}** (${top.service}) spends the most time today: ${top.calls} calls, p95 ${Math.round(top.p95)} ms.\n\n- It accounts for ${Math.round(top.totalTime / 1000)} s of total server time.\n- ${ops[1] ? `Next is ${ops[1].name} with ${Math.round(ops[1].totalTime / 1000)} s.` : ''}\n\nStart from the slowest execution below.`,
         evidence: [

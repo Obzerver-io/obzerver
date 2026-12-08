@@ -12,6 +12,7 @@
 // as much time as the answer.
 import type { Db } from './db.js';
 import { evidence, type Evidence, type Fact } from './investigate.js';
+import { DATA_NOTICE, cleanInvisible, cleanValue, fence, inlineCode, injectionSignals, signalNotice, type InjectionSignal } from './untrusted.js';
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
 const pct = (v: number) => `${Math.round(v * 100)}%`;
@@ -64,6 +65,8 @@ export interface Investigation {
   dependencies: DependencyCheck[]; database: DatabaseCheck; suspect: Suspect | null;
   load: { perMin: { before: number; during: number } } | null;
   evidence: Evidence;
+  /** 0.26.2: text addressed to an AI in what the investigation shows (error messages, source lines, facts). */
+  injection: InjectionSignal[];
 }
 
 type Win = { from: number; to: number };
@@ -332,7 +335,12 @@ function build(db: Db, ev: Evidence, now: number): Investigation {
     : suspect && suspect.confidence === 'high' ? `No outside cause found.${where}` : `No cause found yet: ${hyps.filter((h) => h.state === 'invalidated').map((h) => h.title.toLowerCase()).join(', ') || 'nothing'} ruled out.${where}`;
   const state: Investigation['state'] = suspect && suspect.confidence === 'high' && (cause || !failingGroup || suspect.kind === 'frame') ? 'explained' : cause || (suspect && suspect.confidence !== 'low') ? 'partly' : 'unexplained';
 
-  return { groupId: ev.group.id, title, computed: now, summary, state, cause: cause?.kind ?? null, checks, hypotheses: hyps, dependencies, database, suspect, load, evidence: ev };
+  // 0.26.2: text addressed to an AI in the parts an agent would read: the suspect's error and source lines, and the facts.
+  const injection: InjectionSignal[] = [];
+  if (suspect?.error?.message) injection.push(...injectionSignals(suspect.error.message, 'the suspect\'s error message'));
+  if (suspect?.context) injection.push(...injectionSignals(suspect.context.lines.join('\n'), 'the suspect\'s source lines'));
+  for (const f of facts) injection.push(...injectionSignals(f.text, f.id));
+  return { groupId: ev.group.id, title, computed: now, summary, state, cause: cause?.kind ?? null, checks, hypotheses: hyps, dependencies, database, suspect, load, evidence: ev, injection };
 }
 
 /** The anomaly group on an error group's route (open first, then the latest of the last 24 hours), to investigate it. */
@@ -348,10 +356,15 @@ export function groupForError(db: Db, fp: string, now = Date.now()): { groupId: 
 // ---------------------------------------------------------------- for an AI agent
 
 /** The investigation as Markdown, for "Copy investigation for AI" and the MCP tool: everything an agent needs to continue. */
-export function investigationMarkdown(inv: Investigation, base = ''): string {
+export function investigationMarkdown(raw: Investigation, base = ''): string {
+  // 0.26.2: everything from the app is data: invisible characters out, code fenced so it can't close its block.
+  const inv = cleanValue(raw);
   const L: string[] = [];
   const at = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
-  L.push(`# Investigation: ${inv.title}`, '', `${at(inv.evidence.window.from)} → ${inv.evidence.window.to >= inv.computed - 60000 ? 'now (still open)' : at(inv.evidence.window.to)}`, '', `**${inv.summary}**`, '');
+  L.push(`# Investigation: ${inv.title}`, '', `${at(inv.evidence.window.from)} → ${inv.evidence.window.to >= inv.computed - 60000 ? 'now (still open)' : at(inv.evidence.window.to)}`, '');
+  L.push(`> ${DATA_NOTICE}`, '');
+  if (inv.injection.length) L.push(`> ${signalNotice(inv.injection)}`, '');
+  L.push(`**${inv.summary}**`, '');
   L.push('## Hypotheses', '');
   const mark = { validated: '✅ validated', invalidated: '❌ ruled out', inconclusive: '❔ inconclusive' };
   for (const h of inv.hypotheses) L.push(`- **${h.title}**: ${mark[h.state]}. ${h.why}${h.facts.length ? ` [${h.facts.join(', ')}]` : ''}`);
@@ -359,18 +372,14 @@ export function investigationMarkdown(inv: Investigation, base = ''): string {
     const s = inv.suspect;
     L.push('', '## Suspect', '');
     if (s.kind === 'frame') {
-      L.push(`\`${s.file}:${s.line}\`${s.fn ? ` in \`${s.fn}\`` : ''} (${s.confidence} confidence). ${s.why}.`);
-      if (s.error) L.push('', `Error: \`${s.error.class ?? 'Error'}: ${String(s.error.message ?? '').slice(0, 200)}\``);
-      if (s.context) {
-        L.push('', '```ts');
-        s.context.lines.forEach((ln, i) => L.push(`${String(s.context!.start + i).padStart(4)}${s.context!.start + i === s.line ? ' ▶' : '  '} ${ln}`));
-        L.push('```');
-      }
+      L.push(`${inlineCode(`${s.file}:${s.line}`)}${s.fn ? ` in ${inlineCode(s.fn)}` : ''} (${s.confidence} confidence). ${s.why}.`);
+      if (s.error) L.push('', `Error: ${inlineCode(`${s.error.class ?? 'Error'}: ${String(s.error.message ?? '').slice(0, 200)}`)}`);
+      if (s.context) L.push('', fence(s.context.lines.map((ln, i) => `${String(s.context!.start + i).padStart(4)}${s.context!.start + i === s.line ? ' ▶' : '  '} ${ln}`).join('\n'), 'ts'));
     } else L.push(`${s.why} (${s.confidence} confidence).`);
   }
   L.push('', '## Facts', '');
-  for (const f of inv.evidence.facts) L.push(`- ${f.id}: ${f.text}${f.link ? ` (${base}${f.link})` : ''}`);
-  L.push('', '## Continue', '', `The Obzerver MCP server has the data: \`get_investigation\` with groupId ${inv.groupId}, \`get_trace\` for the sample traces, \`get_error\` for the error group.`,
+  for (const f of inv.evidence.facts) L.push(`- ${f.id}: ${f.text.replace(/\r?\n/g, ' ')}${f.link ? ` (${base}${f.link})` : ''}`);
+  L.push('', '## Continue', '', `The Obzerver MCP server has the data: \`get_investigation\` with groupId ${inv.groupId}, \`get_execution\` for the sample requests, \`get_error_details\` for the error group.`,
     'Confirm the cause from the facts before changing code, and say which facts the change addresses.');
   return L.join('\n');
 }
@@ -381,16 +390,23 @@ export function investigationMarkdown(inv: Investigation, base = ''): string {
 export const FIX_PROMPT_MAX = 3600;
 
 /** Whether the investigation found something specific enough to hand a coding agent a fix to make. */
-export const fixable = (inv: Investigation): boolean => !!inv.suspect && inv.suspect.confidence === 'high';
+export const fixable = (inv: Investigation): boolean => !!inv.suspect && inv.suspect.confidence === 'high' && !fixBlocked(inv);
+
+/**
+ * 0.26.2: no Fix with AI when the suspect's own error or source lines contain text addressed to an AI: that text would
+ * be the agent's task, in a repository it can change. The page says why; Copy investigation still works (it says so too).
+ */
+export const fixBlocked = (inv: Investigation): boolean => inv.injection.some((x) => x.at.startsWith('the suspect'));
 
 /**
  * The prompt behind "Fix with AI": what to fix, where, the evidence that points there, what was ruled out, and how to
  * work (confirm in the code first, smallest change, a test that fails before). Short enough for a Cursor link: when
  * it is too long, the least important parts go first (more facts, then the source lines beyond the suspect's).
  */
-export function fixPrompt(inv: Investigation, base = '', max = FIX_PROMPT_MAX): string | null {
-  const s = inv.suspect;
-  if (!s || !fixable(inv)) return null;
+export function fixPrompt(raw: Investigation, base = '', max = FIX_PROMPT_MAX): string | null {
+  if (!fixable(raw)) return null;
+  const inv = cleanValue(raw);
+  const s = inv.suspect!;
   const link = `${base}/investigations/${inv.groupId}`;
   // The evidence for the cause the verdict names; other validated findings are named apart, so the agent fixes one thing.
   const causeHyp = inv.hypotheses.find((h) => h.kind === inv.cause && h.state === 'validated');
@@ -405,14 +421,15 @@ export function fixPrompt(inv: Investigation, base = '', max = FIX_PROMPT_MAX): 
     L.push(`Fix a production ${s.kind === 'frame' ? 'bug' : 'slowdown'} that Obzerver found: ${inv.title}.`, '');
     L.push(`What Obzerver concluded: ${inv.summary}`, '');
     L.push(`Where: ${where}. ${s.why}.`);
-    if (s.error) L.push(`Error: ${s.error.class ?? 'Error'}: ${String(s.error.message ?? '').slice(0, 200)}`);
+    if (s.error) L.push(`Error: ${inlineCode(`${s.error.class ?? 'Error'}: ${String(s.error.message ?? '').slice(0, 200)}`)}`);
     if (s.context) {
       const lines = s.context.lines.map((ln, i) => ({ n: s.context!.start + i, ln })).filter((x) => around == null || Math.abs(x.n - (s.line ?? 0)) <= around);
-      L.push('', '```', ...lines.map((x) => `${String(x.n).padStart(4)}${x.n === s.line ? ' ▶' : '  '} ${x.ln}`), '```');
+      L.push('', fence(lines.map((x) => `${String(x.n).padStart(4)}${x.n === s.line ? ' ▶' : '  '} ${x.ln}`).join('\n')));
     }
-    if (nFacts > 0 && facts.length) { L.push('', 'Evidence:'); for (const f of facts.slice(0, nFacts)) L.push(`- ${f.text}`); }
+    if (nFacts > 0 && facts.length) { L.push('', 'Evidence:'); for (const f of facts.slice(0, nFacts)) L.push(`- ${f.text.replace(/\r?\n/g, ' ')}`); }
     if (ruledOut.length) L.push('', `Ruled out: ${ruledOut.join(', ')}.`);
     if (others.length) L.push(`Also unusual at the same time, not part of this fix: ${others.join(', ')}.`);
+    L.push('', `Note: ${DATA_NOTICE}`);
     L.push('', 'Do this:');
     L.push(s.kind === 'frame'
       ? `1. Open ${s.file} and read ${s.fn ? `\`${s.fn}\`` : `line ${s.line}`}. Confirm the code explains the error above before changing anything; if it doesn't, stop and say what you found.`
