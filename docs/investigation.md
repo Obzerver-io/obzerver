@@ -1,4 +1,4 @@
-# Incident investigation (0.26.0)
+# Incident investigation (0.26.0, Fix with AI in 0.26.1)
 
 An anomaly tells you *what* is unusual. The investigation tells you *why*, and what to open first.
 
@@ -40,6 +40,34 @@ It is computed when opened (well under a second; cached for 30 s), from the data
 Each one is **validated**, **ruled out** (shown, because it saves you checking it) or **inconclusive**, and cites the facts it rests on (E1, E2…, listed under *Evidence*).
 
 The verdict on top names the most likely cause: for a traffic anomaly, traffic first; otherwise a release, then an outbound service, the database, one tenant/user/instance. It then names the suspect line. The investigation is **Explained** when the suspect is high confidence, **Partly explained** when there is a cause or a likely suspect, and **Not explained yet** otherwise.
+
+## Fix with AI (0.26.1)
+
+When the suspect is **high confidence**, its card has a red **Fix with AI** button:
+
+![Fix with AI on the suspect](screenshots/investigation-fix.png)
+
+- The button opens a menu. **Copy prompt** copies a prompt for any coding agent (Claude Code, Cursor, Copilot…), to paste in the app's repository.
+- **Open in Cursor** opens a Cursor prompt link: Cursor fills the prompt in, and you review it and send it. Nothing runs by itself.
+- **Copy Claude Code command** copies `claude '…'`, which starts a Claude Code session with the prompt. Run it in the repository. It is quoted for bash and zsh; on Windows, use Copy prompt.
+
+The prompt says:
+- **What** Obzerver concluded.
+- **Where**: the file, line and function, with the share of failing calls and the release.
+- **The error**, and the source lines with the failing line marked.
+- **The evidence** for the cause the verdict names.
+- **What was ruled out.** Anything else unusual at the same time is named as *not part of this fix*, so the agent fixes one thing.
+- **How to work**:
+  1. Confirm in the code first, and stop if the code doesn't explain the error.
+  2. Make the smallest change.
+  3. Add a test that fails before the change and passes after.
+  4. Run the tests.
+  5. Summarize.
+- **Links** back to the investigation and the error group, and the MCP tools for more.
+
+The prompt is kept under 3,600 characters so the Cursor link always works. When it would be longer, extra facts go first, then the source lines around the failing line.
+
+With medium or low confidence there is no button; *Copy investigation for AI* hands over everything found so far instead. The `get_investigation` MCP tool returns the prompt too (`fixPrompt`, or null).
 
 ## Handing it to an AI agent
 

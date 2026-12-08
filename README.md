@@ -240,7 +240,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.0`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.1`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -258,7 +258,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.26.0`.
+- **Pinning a version:** `OBZERVER_VERSION=0.26.1`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -496,6 +496,10 @@ They feed hypotheses: a release, more traffic, an outbound service, the database
 
 ![The suspect: the line, its source, the error](docs/screenshots/investigation-suspect.png)
 
+- **Fix with AI** (0.26.1), on a high-confidence suspect, copies a prompt that tells a coding agent what to fix, where, the evidence, what was ruled out, and to confirm in the code, make the smallest change and add a test that fails before it. It can also open the prompt in Cursor (you review and send it) or copy a `claude '…'` command for Claude Code.
+
+![Fix with AI: copy the prompt, open it in Cursor, or a Claude Code command](docs/screenshots/investigation-fix.png)
+
 - **Copy investigation for AI** puts it all on the clipboard as Markdown, for Claude Code, Cursor or any coding agent. The `get_investigation` MCP tool returns the same.
 - Anomaly alerts link to the investigation and include its verdict.
 
@@ -666,7 +670,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.1`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

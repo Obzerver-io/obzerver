@@ -691,7 +691,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<{ Params: { id: string } }>('/api/anomalies/groups/:id/investigation', async (req, reply) => {
     const inv = await read<INV.Investigation | null>('investigation', 'investigation', Number(req.params.id));
     if (!inv) return reply.code(404).send({ error: 'No such anomaly group' });
-    return { ...inv, markdown: INV.investigationMarkdown(inv, originOf(req, config.publicUrl) ?? '') };
+    const base = originOf(req, config.publicUrl) ?? '';
+    // 0.26.1: fixPrompt (when the suspect is specific enough) is what Fix with AI copies or opens in Cursor.
+    return { ...inv, markdown: INV.investigationMarkdown(inv, base), fixPrompt: INV.fixPrompt(inv, base) };
   });
   app.get<{ Params: { fp: string } }>('/api/errors/:fp/investigation', async (req) => ({ group: await read('investigation', 'groupForError', req.params.fp) }));
   app.get<{ Params: { id: string } }>('/api/anomalies/:id/standsout', async (req, reply) => await read('investigate', 'anomalyStandsOutById', Number(req.params.id)) ?? notFound(reply));

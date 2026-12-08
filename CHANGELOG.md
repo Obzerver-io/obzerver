@@ -2,6 +2,28 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.26.1
+
+Fix with AI: from the investigation's suspect to a coding agent with a precise prompt.
+
+### Added
+- **Fix with AI** on a high-confidence suspect (the investigation page).
+  - One button with a menu, and a shimmer (still for reduced motion).
+  - **Copy prompt**: a fix prompt for any coding agent.
+  - **Open in Cursor**: a prompt link. Cursor fills it in; you review and send it.
+  - **Copy Claude Code command**: `claude '…'`, quoted for bash and zsh.
+- **The fix prompt** contains:
+  - What Obzerver concluded.
+  - The file, line and function, with the share of failing calls and the release.
+  - The error and its source lines, with the failing line marked.
+  - The evidence for the named cause.
+  - What was ruled out, and what else was unusual but is not part of this fix.
+  - How to work: confirm in the code first (and stop if it doesn't explain the error), smallest change, a test that fails before the change, run the tests, summarize.
+  - Links back to the investigation and the error group.
+- **Size limit**: the prompt stays under 3,600 characters so the Cursor link always works. Extra facts, then source lines, go first when it's longer.
+- `get_investigation` (MCP) and `GET /api/anomalies/groups/:id/investigation` return the prompt as `fixPrompt` (null when the suspect isn't specific enough).
+- With a medium- or low-confidence suspect, the card says so and points to *Copy investigation for AI*.
+
 ## v0.26.0
 
 Incident investigation: from "checkout errors are up" to the release, the line and what was ruled out.

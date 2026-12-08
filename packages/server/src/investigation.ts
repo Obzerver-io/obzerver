@@ -58,6 +58,8 @@ export interface Investigation {
   /** One sentence: the most likely cause, or what is known so far. */
   summary: string;
   state: 'explained' | 'partly' | 'unexplained';
+  /** The hypothesis the summary names as the most likely cause (not the code: that's the suspect). */
+  cause: HypothesisKind | null;
   checks: Check[]; hypotheses: Hypothesis[];
   dependencies: DependencyCheck[]; database: DatabaseCheck; suspect: Suspect | null;
   load: { perMin: { before: number; during: number } } | null;
@@ -330,7 +332,7 @@ function build(db: Db, ev: Evidence, now: number): Investigation {
     : suspect && suspect.confidence === 'high' ? `No outside cause found.${where}` : `No cause found yet: ${hyps.filter((h) => h.state === 'invalidated').map((h) => h.title.toLowerCase()).join(', ') || 'nothing'} ruled out.${where}`;
   const state: Investigation['state'] = suspect && suspect.confidence === 'high' && (cause || !failingGroup || suspect.kind === 'frame') ? 'explained' : cause || (suspect && suspect.confidence !== 'low') ? 'partly' : 'unexplained';
 
-  return { groupId: ev.group.id, title, computed: now, summary, state, checks, hypotheses: hyps, dependencies, database, suspect, load, evidence: ev };
+  return { groupId: ev.group.id, title, computed: now, summary, state, cause: cause?.kind ?? null, checks, hypotheses: hyps, dependencies, database, suspect, load, evidence: ev };
 }
 
 /** The anomaly group on an error group's route (open first, then the latest of the last 24 hours), to investigate it. */
@@ -371,4 +373,60 @@ export function investigationMarkdown(inv: Investigation, base = ''): string {
   L.push('', '## Continue', '', `The Obzerver MCP server has the data: \`get_investigation\` with groupId ${inv.groupId}, \`get_trace\` for the sample traces, \`get_error\` for the error group.`,
     'Confirm the cause from the facts before changing code, and say which facts the change addresses.');
   return L.join('\n');
+}
+
+// ---------------------------------------------------------------- 0.26.1: Fix with AI
+
+/** Characters the fix prompt may take: a Cursor prompt link must stay under 8,000 characters once URL-encoded. */
+export const FIX_PROMPT_MAX = 3600;
+
+/** Whether the investigation found something specific enough to hand a coding agent a fix to make. */
+export const fixable = (inv: Investigation): boolean => !!inv.suspect && inv.suspect.confidence === 'high';
+
+/**
+ * The prompt behind "Fix with AI": what to fix, where, the evidence that points there, what was ruled out, and how to
+ * work (confirm in the code first, smallest change, a test that fails before). Short enough for a Cursor link: when
+ * it is too long, the least important parts go first (more facts, then the source lines beyond the suspect's).
+ */
+export function fixPrompt(inv: Investigation, base = '', max = FIX_PROMPT_MAX): string | null {
+  const s = inv.suspect;
+  if (!s || !fixable(inv)) return null;
+  const link = `${base}/investigations/${inv.groupId}`;
+  // The evidence for the cause the verdict names; other validated findings are named apart, so the agent fixes one thing.
+  const causeHyp = inv.hypotheses.find((h) => h.kind === inv.cause && h.state === 'validated');
+  const others = inv.hypotheses.filter((h) => h.state === 'validated' && h !== causeHyp && h.kind !== 'code').map((h) => h.title.toLowerCase());
+  const ruledOut = inv.hypotheses.filter((h) => h.state === 'invalidated').map((h) => h.title.toLowerCase());
+  const cited = new Set(causeHyp?.facts ?? []);
+  const facts = inv.evidence.facts.filter((f) => cited.has(f.id) && f.id !== s.fact);
+  const where = s.kind === 'frame' ? `\`${s.file}:${s.line}\`${s.fn ? ` in \`${s.fn}\`` : ''}` : `the "${s.step!.name}" ${s.step!.kind} step of ${s.step!.route}`;
+
+  const build = (nFacts: number, around: number | null): string => {
+    const L: string[] = [];
+    L.push(`Fix a production ${s.kind === 'frame' ? 'bug' : 'slowdown'} that Obzerver found: ${inv.title}.`, '');
+    L.push(`What Obzerver concluded: ${inv.summary}`, '');
+    L.push(`Where: ${where}. ${s.why}.`);
+    if (s.error) L.push(`Error: ${s.error.class ?? 'Error'}: ${String(s.error.message ?? '').slice(0, 200)}`);
+    if (s.context) {
+      const lines = s.context.lines.map((ln, i) => ({ n: s.context!.start + i, ln })).filter((x) => around == null || Math.abs(x.n - (s.line ?? 0)) <= around);
+      L.push('', '```', ...lines.map((x) => `${String(x.n).padStart(4)}${x.n === s.line ? ' ▶' : '  '} ${x.ln}`), '```');
+    }
+    if (nFacts > 0 && facts.length) { L.push('', 'Evidence:'); for (const f of facts.slice(0, nFacts)) L.push(`- ${f.text}`); }
+    if (ruledOut.length) L.push('', `Ruled out: ${ruledOut.join(', ')}.`);
+    if (others.length) L.push(`Also unusual at the same time, not part of this fix: ${others.join(', ')}.`);
+    L.push('', 'Do this:');
+    L.push(s.kind === 'frame'
+      ? `1. Open ${s.file} and read ${s.fn ? `\`${s.fn}\`` : `line ${s.line}`}. Confirm the code explains the error above before changing anything; if it doesn't, stop and say what you found.`
+      : `1. Find the code that runs "${s.step!.name}" for ${s.step!.route}. Confirm why it takes longer${s.step!.kind === 'db' || s.step!.kind === 'orm' ? ' (a query in a loop, a missing index, more rows)' : ''} before changing anything; if it doesn't explain it, stop and say what you found.`);
+    L.push('2. Make the smallest change that fixes the cause. No refactoring around it.');
+    L.push(`3. Add a test that ${s.kind === 'frame' ? 'reproduces it: it fails before the change and passes after' : 'pins the behaviour (calls per request, or the case that was slow)'}.`);
+    L.push('4. Run the tests.');
+    L.push('5. Summarize the cause, the change, and how it addresses the evidence.');
+    L.push('', `More: ${link}${s.error ? ` · error group ${base}/errors/${s.error.fingerprint}` : ''}. With the Obzerver MCP server: get_investigation (groupId ${inv.groupId})${s.error ? `, get_error_details (${s.error.fingerprint})` : ''}.`);
+    return L.join('\n');
+  };
+  for (const [nFacts, around] of [[6, null], [3, null], [3, 3], [1, 2], [0, 1], [0, 0]] as Array<[number, number | null]>) {
+    const p = build(nFacts, around);
+    if (p.length <= max) return p;
+  }
+  return build(0, 0).slice(0, max);
 }

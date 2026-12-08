@@ -9,6 +9,7 @@ import { num, time } from '../lib/format';
 import { askObzeri } from '../lib/mode';
 import { Card, CopyButton, ErrorBox, PageHeader, Spinner, StateTag } from '../components/ui';
 import { EvidenceView, type Evidence } from '../components/Investigate';
+import { FixWithAi } from '../components/FixWithAi';
 
 type HypState = 'validated' | 'invalidated' | 'inconclusive';
 interface Hypothesis { kind: string; title: string; state: HypState; why: string; facts: string[] }
@@ -28,6 +29,8 @@ export interface InvestigationData {
   groupId: number; title: string; computed: number; summary: string; state: 'explained' | 'partly' | 'unexplained';
   checks: Check[]; hypotheses: Hypothesis[]; dependencies: Dependency[]; database: DatabaseCheck; suspect: Suspect | null;
   evidence: Evidence & { group: { state: 'open' | 'closed'; services: string[] } }; markdown: string;
+  /** 0.26.1: the Fix with AI prompt, when the suspect is specific enough. */
+  fixPrompt: string | null;
 }
 
 const STATE = {
@@ -113,7 +116,7 @@ export default function InvestigationPage() {
         </Card>
       </div>
 
-      {data.suspect && <SuspectCard s={data.suspect} />}
+      {data.suspect && <SuspectCard s={data.suspect} fixPrompt={data.fixPrompt} />}
       {data.dependencies.length > 0 && <DependenciesCard deps={data.dependencies} w={w} />}
       {(data.database.servers.length > 0 || data.database.blocking.length > 0 || data.database.deadlocks.length > 0) && <DatabaseCard d={data.database} />}
 
@@ -124,7 +127,7 @@ export default function InvestigationPage() {
   );
 }
 
-function SuspectCard({ s }: { s: Suspect }) {
+function SuspectCard({ s, fixPrompt }: { s: Suspect; fixPrompt: string | null }) {
   const nav = useNavigate();
   const link = useLinkQS();
   const conf = { high: { kind: 'good' as const, t: 'High confidence' }, medium: { kind: 'warn' as const, t: 'Medium confidence' }, low: { kind: 'neutral' as const, t: 'Low confidence' } }[s.confidence];
@@ -137,8 +140,8 @@ function SuspectCard({ s }: { s: Suspect }) {
             <div className="flex items-baseline gap-2 flex-wrap">
               <span className="mono text-[13.5px] text-ink">{s.file}:{s.line}</span>
               {s.fn && <span className="mono text-[12.5px] text-ink2">{s.fn}()</span>}
-              <span className="text-[12.5px] text-mute">· {s.why}</span>
             </div>
+            <div className="text-[12.5px] text-mute -mt-1.5">{s.why}.</div>
             {s.context && (
               <pre className="mono text-[12px] leading-[1.55] rounded-lg border border-line bg-[#0f0f14] py-2 overflow-x-auto">
                 {s.context.lines.map((ln, i) => {
@@ -165,6 +168,11 @@ function SuspectCard({ s }: { s: Suspect }) {
             <span className="text-[12.5px] text-mute">{s.step!.kind} step in {s.step!.route} · adds {fmt(s.step!.addedMs)} to each request</span>
           </div>
         )}
+        {/* 0.26.1: hand the fix to a coding agent, or say why not. */}
+        <div className="flex items-center gap-3 flex-wrap pt-1">
+          {fixPrompt ? <FixWithAi prompt={fixPrompt} />
+            : <span className="text-[12.5px] text-mute">Not specific enough to hand over a fix: <b className="font-medium text-ink2">Copy investigation for AI</b> gives an agent everything found so far.</span>}
+        </div>
       </div>
     </Card>
   );

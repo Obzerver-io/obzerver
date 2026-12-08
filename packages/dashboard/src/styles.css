@@ -54,6 +54,16 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 .btn:disabled { opacity: .5; cursor: default; }
 .btn-primary { background: var(--color-brand); border-color: var(--color-brand); color: #fff; }
 .btn-primary:hover { background: var(--color-brand2); border-color: var(--color-brand2); }
+/* 0.26.1: a light sweeping across the button (Fix with AI), every few seconds; still for reduced motion. */
+.btn-shimmer { position: relative; overflow: hidden; isolation: isolate; }
+.btn-shimmer::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 45%; z-index: -1; pointer-events: none;
+  background: linear-gradient(100deg, transparent 0%, rgba(255,255,255,.18) 35%, rgba(255,255,255,.42) 50%, rgba(255,255,255,.18) 65%, transparent 100%);
+  transform: translateX(-120%) skewX(-12deg); animation: btn-shimmer 2.8s ease-in-out 0.5s infinite;
+}
+.btn-shimmer:hover::after, .btn-shimmer[aria-expanded='true']::after { animation-duration: 1.4s; }
+@keyframes btn-shimmer { 0% { transform: translateX(-120%) skewX(-12deg); } 60%, 100% { transform: translateX(260%) skewX(-12deg); } }
+@media (prefers-reduced-motion: reduce) { .btn-shimmer::after { animation: none; } }
 /* 0.24.1: the header's page buttons (Connect an app) light up while you are on their page, like a selected tab. */
 .btn-on { border-color: var(--color-brand); background: var(--color-brand); color: #fff; box-shadow: 0 0 0 3px rgba(255, 61, 127, .18); }
 .btn-on:hover { border-color: var(--color-brand2); background: var(--color-brand2); }

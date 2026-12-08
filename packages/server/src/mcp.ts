@@ -12,7 +12,7 @@ import { secretGroups } from './secrets.js';
 import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 import { anomalyGroups } from './correlate.js';
-import { investigation, investigationMarkdown } from './investigation.js';
+import { investigation, investigationMarkdown, fixPrompt } from './investigation.js';
 import { anomalyStandsOutById, errorStandsOut, evidence, releaseFix, releaseFixes } from './investigate.js';
 
 const PROTOCOL = '2025-06-18';
@@ -225,9 +225,9 @@ const CORE_TOOLS: Tool[] = [
   },
   {
     name: 'get_investigation',
-    description: 'The incident investigation of an anomaly group (groupId from list_anomalies), as Markdown: the most likely cause in one sentence; hypotheses (a release, more traffic, an outbound service, the database, one tenant/user/instance, the code), each validated, ruled out or inconclusive with the facts it rests on; the suspect (the line of the app\'s own code the failing calls throw from, with its source lines, or the step that got slower); and the numbered facts (E1, E2…) with links. Start here for "why is X failing / slow" and before proposing a fix; cite the fact ids.',
+    description: 'The incident investigation of an anomaly group (groupId from list_anomalies), as Markdown: the most likely cause in one sentence; hypotheses (a release, more traffic, an outbound service, the database, one tenant/user/instance, the code), each validated, ruled out or inconclusive with the facts it rests on; the suspect (the line of the app\'s own code the failing calls throw from, with its source lines, or the step that got slower); and the numbered facts (E1, E2…) with links. Start here for "why is X failing / slow" and before proposing a fix; cite the fact ids. When the suspect is specific enough, fixPrompt says what to fix, where and how to verify it.',
     inputSchema: schema({ groupId: { type: 'number', description: 'From list_anomalies' } }, ['groupId']),
-    run: (db, a) => { const inv = investigation(db, Number(a.groupId)); return inv ? { markdown: investigationMarkdown(inv), state: inv.state, summary: inv.summary } : { error: 'No such anomaly group' }; },
+    run: (db, a) => { const inv = investigation(db, Number(a.groupId)); return inv ? { markdown: investigationMarkdown(inv), state: inv.state, summary: inv.summary, fixPrompt: fixPrompt(inv) } : { error: 'No such anomaly group' }; },
   },
   {
     name: 'what_stands_out',

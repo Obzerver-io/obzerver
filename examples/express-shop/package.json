@@ -8,7 +8,7 @@
     "start": "node --import ./instrument.ts server.ts"
   },
   "dependencies": {
-    "@obzerver/node": "^0.26.0",
+    "@obzerver/node": "^0.26.1",
     "express": "^5.1.0",
     "ioredis": "^5.4.0",
     "pg": "^8.13.0",

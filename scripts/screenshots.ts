@@ -173,11 +173,18 @@ async function main() {
   });
   // 0.26.0: the incident investigation of the 1.5.0 coupon bug: the verdict, six checks, hypotheses; then the suspect line.
   const groups = await (await fetch(`${BASE}/api/anomalies/groups?from=${Date.now() - 86400e3}&to=${Date.now()}`)).json() as Array<{ id: number; members: Array<{ signal: string; name: string }> }>;
-  const coupon = groups.find((g) => g.members.some((m) => m.signal === 'errors' && m.name === 'POST /checkout'));
+  // The seeded one (the 1.5.0 rollout), not one the live detector may also open on the last few minutes: the oldest.
+  const coupon = [...groups].sort((a, b) => a.id - b.id).find((g) => g.members.some((m) => m.signal === 'errors' && m.name === 'POST /checkout'));
   if (coupon) {
     await shot('investigation', `/investigations/${coupon.id}?range=24h`);
     await shot('investigation-suspect', `/investigations/${coupon.id}?range=24h`, async () => {
       await page.locator('#suspect').evaluate((el: DomEl) => el.scrollIntoView({ block: 'center' }));
+      await wait(300);
+    });
+    // 0.26.1: Fix with AI, its menu open.
+    await shot('investigation-fix', `/investigations/${coupon.id}?range=24h`, async () => {
+      await page.locator('#suspect').evaluate((el: DomEl) => el.scrollIntoView({ block: 'center' }));
+      await page.getByRole('button', { name: /Fix with AI/ }).click();
       await wait(300);
     });
   }

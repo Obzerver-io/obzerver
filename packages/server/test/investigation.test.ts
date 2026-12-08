@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Db, bootstrap } from '../dist/db.js';
-import { investigation, investigationMarkdown } from '../dist/investigation.js';
+import { investigation, investigationMarkdown, fixPrompt, FIX_PROMPT_MAX } from '../dist/investigation.js';
 import { createServer } from '../dist/server.js';
 
 type Json = Record<string, any>;
@@ -131,6 +131,7 @@ test('the investigation over the API and the MCP tool', async () => {
     const body = res.json();
     assert.equal(body.suspect.file, 'src/pay.ts');
     assert.match(body.markdown, /# Investigation: /);
+    assert.match(body.fixPrompt, /^Fix a production bug that Obzerver found/, '0.26.1: Fix with AI');
     assert.equal((await srv.app.inject({ method: 'GET', url: '/api/anomalies/groups/9999/investigation' })).statusCode, 404);
 
     const token = (await srv.app.inject({ method: 'POST', url: '/api/settings/mcp-token' })).json().token as string;
@@ -140,5 +141,43 @@ test('the investigation over the API and the MCP tool', async () => {
     const out = JSON.parse((mcp.json() as Json).result.content[0].text);
     assert.equal(out.state, 'explained');
     assert.match(out.markdown, /src\/pay\.ts:84/);
+    assert.match(out.fixPrompt, /Open src\/pay\.ts and read `PaymentsService\.charge`/);
   } finally { await srv.app.close(); }
+});
+
+test('0.26.1 Fix with AI: the prompt says what, where, the evidence, what was ruled out and how to work, and fits a Cursor link', () => {
+  const db = new Db(':memory:');
+  bootstrap(db);
+  for (let i = 0; i < 60; i++) call(db, { version: '1.9.0', ts: start - 15 * 60000 + i * 10000, stripe: { ms: 80 } });
+  for (let i = 0; i < 60; i++) call(db, { version: '2.0.0', ts: start + 30000 + i * 10000, failed: i % 5 < 2, stripe: { ms: 82 } });
+  db.run("INSERT INTO traces(trace_id, service, version, kind, name, status, duration, ts, failed, sampled) VALUES('r', 'shop', '2.0.0', 'http', 'GET /health', 200, 1, ?, 0, 0)", start - 5 * 60000);
+  const inv = investigation(db, anomaly(db), now)!;
+  const p = fixPrompt(inv, 'https://obz.example')!;
+  assert.match(p, /^Fix a production bug that Obzerver found: /);
+  assert.match(p, /What Obzerver concluded: Most likely the release 2\.0\.0/);
+  assert.match(p, /Where: `src\/pay\.ts:84` in `PaymentsService\.charge`\. 24 of 24 failing calls \(100%\) threw from here/);
+  assert.match(p, /Error: TypeError: Cannot read properties of undefined \(reading 'amount'\)/);
+  assert.match(p, /\n {2}84 ▶ +return stripe\.charge\(card\.token, total\.amount\);/);
+  assert.match(p, /Ruled out: more traffic, an outbound service, the database\./);
+  assert.match(p, /1\. Open src\/pay\.ts and read `PaymentsService\.charge`\. Confirm the code explains the error above before changing anything; if it doesn't, stop and say what you found\./);
+  assert.match(p, /3\. Add a test that reproduces it: it fails before the change and passes after\./);
+  assert.match(p, /More: https:\/\/obz\.example\/investigations\/\d+ · error group https:\/\/obz\.example\/errors\/fp-pay\. With the Obzerver MCP server: get_investigation/);
+  assert.ok(p.length <= FIX_PROMPT_MAX);
+  assert.ok(`cursor://anysphere.cursor-deeplink/prompt?text=${encodeURIComponent(p)}`.length < 8000, 'fits a Cursor prompt link');
+
+  // Something else unusual at the same time is named apart, without its facts: the agent fixes one thing.
+  const two = fixPrompt({ ...inv, hypotheses: inv.hypotheses.map((h) => (h.kind === 'database' ? { ...h, state: 'validated' as const, facts: ['E99'] } : h)) })!;
+  assert.match(two, /Also unusual at the same time, not part of this fix: the database\./);
+  assert.doesNotMatch(two, /Ruled out: .*the database/);
+  // Too long: facts and source lines go first; where, the error and the steps stay.
+  const short = fixPrompt(inv, 'https://obz.example', 1100)!;
+  assert.ok(short.length <= 1100, `${short.length}`);
+  assert.match(short, /Where: `src\/pay\.ts:84`/);
+  assert.match(short, /84 ▶/);
+  assert.doesNotMatch(short, /\n {2}82 /, 'only the suspect line is left');
+  assert.match(short, /5\. Summarize/);
+
+  // Not specific enough (medium confidence): no prompt, the page offers the investigation instead.
+  assert.equal(fixPrompt({ ...inv, suspect: { ...inv.suspect!, confidence: 'medium' } }), null);
+  assert.equal(fixPrompt({ ...inv, suspect: null }), null);
 });
