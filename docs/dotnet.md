@@ -1,6 +1,6 @@
 # Connect a .NET app
 
-ASP.NET Core apps report to Obzerver through the official OpenTelemetry SDK for .NET, over OTLP/HTTP. You get requests, SQL Server queries (EF Core and Dapper included), outbound HTTP calls, exceptions, logs, the Runtime page with the thread pool, and your own metrics.
+ASP.NET Core apps report to Obzerver through the official OpenTelemetry SDK for .NET, over OTLP/HTTP. For **.NET Framework** apps on IIS (no `Program.cs`), see [.NET Framework: ASP.NET on IIS](#net-framework-aspnet-on-iis-0263). You get requests, SQL Server queries (EF Core and Dapper included), outbound HTTP calls, exceptions, logs, the Runtime page with the thread pool, and your own metrics.
 
 ## 1. Packages
 
@@ -257,6 +257,50 @@ app.Use(async (ctx, next) =>
     await next();
 });
 ```
+
+## .NET Framework: ASP.NET on IIS (0.26.3)
+
+Older apps on .NET Framework (ASP.NET, MVC, Web API, WCF on IIS) have no `Program.cs`. They connect with the **OpenTelemetry .NET automatic instrumentation**, without code changes. It supports .NET Framework **4.6.2 and later**; 4.5.x and earlier aren't supported.
+
+On the IIS server, as an administrator:
+
+```powershell
+# 1. The module
+$module_url = "https://github.com/open-telemetry/opentelemetry-dotnet-instrumentation/releases/latest/download/OpenTelemetry.DotNet.Auto.psm1"
+$download_path = Join-Path $env:temp "OpenTelemetry.DotNet.Auto.psm1"
+Invoke-WebRequest -Uri $module_url -OutFile $download_path -UseBasicParsing
+Import-Module $download_path
+
+# 2. Install it, and register it for IIS
+Install-OpenTelemetryCore
+Register-OpenTelemetryForIIS
+```
+
+> **`Register-OpenTelemetryForIIS` restarts IIS.** Every site on the server goes down for a moment: do it in a maintenance window.
+
+Then, in each app's `Web.config`, the same settings as above, as `appSettings`:
+
+```xml
+<configuration>
+  <appSettings>
+    <add key="OTEL_SERVICE_NAME" value="orders-legacy" />
+    <add key="OTEL_EXPORTER_OTLP_ENDPOINT" value="https://obzerver.example.com" />
+    <add key="OTEL_EXPORTER_OTLP_PROTOCOL" value="http/protobuf" />
+    <add key="OTEL_EXPORTER_OTLP_HEADERS" value="x-obzerver-key=obz_live_…" />
+    <add key="OTEL_RESOURCE_ATTRIBUTES" value="service.version=7.4.2,deployment.environment.name=production" />
+  </appSettings>
+</configuration>
+```
+
+Recycle the application pool so the app reads them.
+
+**What you see:** requests (ASP.NET and MVC), outbound calls (`HttpClient`, `WebClient`), SQL queries (ADO.NET, `SqlClient`), WCF client calls, and exceptions, on the same pages as a .NET app.
+
+**Recycles and restarts:** each worker process (`w3wp.exe`) reports as its own instance. When an application pool recycles, a new instance appears on the same version, and the investigation's runtime check (check 7) reports it when it happens around the start of an incident. The *reason* for a recycle (a schedule, a memory limit, idle time, a crash) is in the Windows event log, which Obzerver doesn't read yet; it comes with Windows/IIS support in Obzerver Plus.
+
+**Runtime metrics are thinner than on .NET:** .NET Framework has no `System.Runtime` meter, so the thread pool queue and some GC numbers may be missing. Check 7 then says it has no thread pool data rather than ruling starvation out.
+
+Not tested against a real IIS server yet: tell us what a real app shows.
 
 ## Not available yet
 

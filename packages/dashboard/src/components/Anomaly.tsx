@@ -117,11 +117,11 @@ const lagText = (ms: number) => (ms < 60000 ? 'same minute' : ms < 3600e3 ? `+${
 export function AnomalyGroupCard({ g, focus }: { g: AnomalyGroup; focus?: number | null }) {
   const nav = useNavigate();
   const qs = useLinkQS();
-  // 0.26.0: the investigation page (six checks, hypotheses, the suspect), instead of the evidence inline.
+  // 0.26.0: the investigation page (seven checks, hypotheses, the suspect), instead of the evidence inline.
   const investigate = (
     <div className="border-t border-line">
       <button type="button" onClick={() => nav(qs(`/investigations/${g.id}`))} className="w-full flex items-center gap-2 px-4 py-2.5 text-[12.5px] text-ink2 hover:text-ink hover:bg-[#1b1b23]">
-        <Microscope size={13} />Investigate: six checks, the likely cause and the suspect line<ChevronRight size={13} className="ml-auto" />
+        <Microscope size={13} />Investigate: seven checks, the likely cause and the suspect line<ChevronRight size={13} className="ml-auto" />
       </button>
     </div>
   );

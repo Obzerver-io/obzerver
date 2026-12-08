@@ -2,6 +2,23 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.26.3
+
+The runtime in the investigation, and .NET Framework apps on IIS.
+
+### Added
+- **Check 7, the runtime**, in every investigation, per service, before vs during:
+  - **Thread pool starvation** (.NET): work items waiting for a thread while the pool adds threads slowly, with the usual cause (`.Result`/`.Wait()` on async code).
+  - **A blocked event loop** (Node).
+  - **Garbage collection** time per minute.
+  - **CPU** saturation.
+  - **Restarts**: a process that started on the same version around the start (a crash, an IIS application pool recycle). A process on a new version is a deploy, and check 2 already covers it. Restarts long after the start count as consequences, not causes.
+- **A runtime hypothesis**, validated, ruled out or inconclusive like the others. It rules out only what was measured ("No thread pool data" when there is none).
+- **.NET Framework guide** (`docs/dotnet.md`): ASP.NET, MVC, Web API and WCF on IIS through the OpenTelemetry automatic instrumentation (.NET Framework 4.6.2+), with `Web.config` settings and a warning that registering it restarts IIS. Worker processes show as instances, so check 7 sees recycles; the recycle reason comes later with Windows/IIS support in Plus.
+
+### Changed
+- The investigation has seven checks.
+
 ## v0.26.2
 
 Telemetry is untrusted: protection against prompt injection through logs, errors and traces.

@@ -1,4 +1,4 @@
-# Incident investigation (0.26.0, Fix with AI in 0.26.1)
+# Incident investigation (0.26.0; Fix with AI 0.26.1; the runtime check 0.26.3)
 
 An anomaly tells you *what* is unusual. The investigation tells you *why*, and what to open first.
 
@@ -13,7 +13,7 @@ An anomaly tells you *what* is unusual. The investigation tells you *why*, and w
 
 It is computed when opened (well under a second; cached for 30 s), from the data already stored. No AI is involved: the same data always gives the same answer, and every claim points to a fact you can open.
 
-## The six checks
+## The seven checks
 
 | # | Check | How |
 |---|---|---|
@@ -23,6 +23,7 @@ It is computed when opened (well under a second; cached for 30 s), from the data
 | 4 | **The database** | Per request, before vs during: query time, calls per request (an N+1), connection-pool waits. For apps that call SQL Server in these routes: its waits per minute, blocking chains and deadlocks. Another app's SQL Server is never blamed. |
 | 5 | **Outbound services** | Per host the routes call: share of failed calls and time per call, before vs during. A host is flagged when it fails at least 10 points more and twice as often, or is twice as slow and at least 50 ms more per call. |
 | 6 | **The suspect** | For failures: the first frame of *your own* code (not `node_modules`) in the errors of the failing calls, with its source lines, the error, and when and on which release errors first went through it. **High** confidence when at least 60% of the failing calls (and at least 5) throw from it. For a slowdown: the step that added the most time per request. |
+| 7 | **The runtime** (0.26.3) | Per service, before vs during: **thread pool starvation** (.NET: at least 5 work items waiting for a thread on average, three times as many as before; the usual cause is `.Result` or `.Wait()` on async code in a request path), a **blocked event loop** (Node: p99 delay twice as high and at least 50 ms more), **garbage collection** (twice the time per minute per instance, at least 500 ms), **CPU** (85% or more, 20 points up), and **restarts**: processes that started on the *same* version from 10 minutes before to 10 minutes after the start (a crash, an IIS application pool recycle). A process that starts on a new version is a deploy, and check 2 covers it. |
 
 "Before" is the hour before the anomaly began (at least 15 minutes, at most an hour, as long as the anomaly).
 
@@ -34,12 +35,13 @@ It is computed when opened (well under a second; cached for 30 s), from the data
 | More traffic | calls per minute at least doubled (and at least one more per minute) |
 | An outbound service | check 5 flagged a host |
 | The database | check 4 found something |
+| The runtime | check 7 found something |
 | One tenant, user or instance | check 3 found one that (almost) only the unusual calls have |
 | The code | check 6 found a high-confidence suspect |
 
 Each one is **validated**, **ruled out** (shown, because it saves you checking it) or **inconclusive**, and cites the facts it rests on (E1, E2…, listed under *Evidence*).
 
-The verdict on top names the most likely cause: for a traffic anomaly, traffic first; otherwise a release, then an outbound service, the database, one tenant/user/instance. It then names the suspect line. The investigation is **Explained** when the suspect is high confidence, **Partly explained** when there is a cause or a likely suspect, and **Not explained yet** otherwise.
+The verdict on top names the most likely cause: for a traffic anomaly, traffic first; otherwise a release, then an outbound service, the database, the runtime, one tenant/user/instance. It then names the suspect line. The investigation is **Explained** when the suspect is high confidence, **Partly explained** when there is a cause or a likely suspect, and **Not explained yet** otherwise.
 
 ## Fix with AI (0.26.1)
 

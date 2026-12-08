@@ -92,7 +92,7 @@ export default function InvestigationPage() {
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] gap-4 items-start">
-        <Card title="Six checks" sub="each computed from the data">
+        <Card title="Seven checks" sub="each computed from the data">
           <ol className="flex flex-col">
             {data.checks.map((c) => {
               const s = CHECK[c.state];

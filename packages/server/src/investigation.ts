@@ -5,6 +5,7 @@
 //   3. Failing vs OK calls: what the unusual calls share that normal ones don't (route, tenant, instance, user).
 //   4. The database: slower queries and pool waits per request, SQL Server waits, blocking and deadlocks, before vs during.
 //   5. Outbound services: per host, failures and time per call, before vs during.
+//   7. The runtime (0.26.3): thread pool starvation, event loop delay, GC, CPU, restarts and recycles.
 //   6. The suspect: the line of the app's own code that the failing calls go through and OK ones don't, or the step
 //      that got slower.
 // Each check feeds hypotheses (release, load, dependency, database, data, code), each validated, ruled out or
@@ -19,7 +20,7 @@ const pct = (v: number) => `${Math.round(v * 100)}%`;
 const fmtMs = (v: number) => (v >= 1000 ? `${Math.round(v / 100) / 10} s` : `${v >= 10 ? Math.round(v) : r1(v)} ms`);
 const ago = (ms: number) => { const m = Math.round(Math.abs(ms) / 60000); return m < 1 ? 'less than a minute' : m < 120 ? `${m} min` : `${Math.round(m / 60)} h`; };
 
-export type HypothesisKind = 'release' | 'load' | 'dependency' | 'database' | 'data' | 'code';
+export type HypothesisKind = 'release' | 'load' | 'dependency' | 'database' | 'runtime' | 'data' | 'code';
 export type HypothesisState = 'validated' | 'invalidated' | 'inconclusive';
 export interface Hypothesis { kind: HypothesisKind; title: string; state: HypothesisState; why: string; facts: string[] }
 
@@ -39,6 +40,13 @@ export interface DatabaseCheck {
   slowerSteps: Array<{ route: string; name: string; kind: string; addedMs: number; fact?: string }>;
   hasData: boolean;
 }
+/** 0.26.3: the processes serving the group's services, before vs during. */
+export interface RuntimeCheck {
+  findings: Array<{ kind: 'thread_pool' | 'event_loop' | 'gc' | 'cpu' | 'restart'; service: string; text: string; fact?: string }>;
+  hasData: boolean;
+  /** What was actually measured: a check only rules out what it saw. */
+  measured: Array<'thread pool' | 'event loop' | 'garbage collection' | 'CPU'>;
+}
 export interface Suspect {
   kind: 'frame' | 'step';
   /** frame: a line of the app's own code; step: a span name (query, outbound call, method) that got slower. */
@@ -53,7 +61,7 @@ export interface Suspect {
   confidence: 'high' | 'medium' | 'low';
   why: string; fact: string;
 }
-export interface Check { step: 1 | 2 | 3 | 4 | 5 | 6; label: string; state: 'found' | 'clear' | 'no_data'; text: string; facts: string[] }
+export interface Check { step: 1 | 2 | 3 | 4 | 5 | 6 | 7; label: string; state: 'found' | 'clear' | 'no_data'; text: string; facts: string[] }
 export interface Investigation {
   groupId: number; title: string; computed: number;
   /** One sentence: the most likely cause, or what is known so far. */
@@ -62,7 +70,7 @@ export interface Investigation {
   /** The hypothesis the summary names as the most likely cause (not the code: that's the suspect). */
   cause: HypothesisKind | null;
   checks: Check[]; hypotheses: Hypothesis[];
-  dependencies: DependencyCheck[]; database: DatabaseCheck; suspect: Suspect | null;
+  dependencies: DependencyCheck[]; database: DatabaseCheck; runtime: RuntimeCheck; suspect: Suspect | null;
   load: { perMin: { before: number; during: number } } | null;
   evidence: Evidence;
   /** 0.26.2: text addressed to an AI in what the investigation shows (error messages, source lines, facts). */
@@ -152,6 +160,58 @@ function databaseCheck(db: Db, ev: Evidence, routes: ReturnType<typeof routesOf>
   }
   const anyDbSpans = ev.steps.length > 0 || !!db.get("SELECT 1 FROM spans WHERE kind IN ('db', 'orm', 'pool') AND ts >= ? AND ts <= ? LIMIT 1", w.from, w.to);
   return { servers, blocking, deadlocks, slowerSteps, hasData: anyDbSpans || servers.length > 0 };
+}
+
+/**
+ * 7. The runtime: per service, the processes before vs during. Thread pool starvation (.NET: work items queued while
+ * the pool adds threads slowly), event loop delay (Node), garbage collection time, CPU saturation, and restarts
+ * (an instance whose first sample is inside the incident: a crash, a deploy, an IIS application pool recycle).
+ */
+function runtimeCheck(db: Db, services: string[], w: Win, before: Win): RuntimeCheck {
+  const findings: RuntimeCheck['findings'] = [];
+  let hasData = false;
+  const measured = new Set<RuntimeCheck['measured'][number]>();
+  type Agg = { n: number; cpu: number | null; el99: number | null; gcMs: number | null; tpq: number | null; tpqMax: number | null; tpt: number | null; mins: number };
+  const agg = (service: string, x: Win): Agg => {
+    const r = db.get<{ n: number; cpu: number | null; el99: number | null; gc: number | null; tpq: number | null; tpqMax: number | null; tpt: number | null }>(
+      `SELECT COUNT(*) n, AVG(cpu) cpu, AVG(el_p99) el99, SUM(gc_ms) gc, AVG(tp_queue) tpq, MAX(tp_queue) tpqMax, MAX(tp_threads) tpt
+       FROM runtime WHERE service = ? AND ts >= ? AND ts <= ?`, service, x.from, x.to)!;
+    const inst = db.get<{ k: number }>('SELECT COUNT(DISTINCT instance) k FROM runtime WHERE service = ? AND ts >= ? AND ts <= ?', service, x.from, x.to)!.k || 1;
+    return { n: r.n, cpu: r.cpu, el99: r.el99, gcMs: r.gc, tpq: r.tpq, tpqMax: r.tpqMax, tpt: r.tpt, mins: Math.max(1, (x.to - x.from) / 60000) * inst };
+  };
+  for (const service of services) {
+    const b = agg(service, before), d = agg(service, w);
+    if (!d.n) continue;
+    hasData = true;
+    if (d.tpq != null) measured.add('thread pool');
+    if (d.el99 != null) measured.add('event loop');
+    if (d.gcMs != null) measured.add('garbage collection');
+    if (d.cpu != null) measured.add('CPU');
+    // Thread pool starvation: work waiting for a thread most of the time, while the pool grows.
+    if (d.tpq != null && d.tpq >= 5 && d.tpq >= 3 * Math.max(b.tpq ?? 0, 0.5)) {
+      const grew = d.tpt != null && b.tpt != null && d.tpt > b.tpt;
+      findings.push({ kind: 'thread_pool', service, text: `${service}: thread pool starvation, ${Math.round(d.tpq)} work items waiting for a thread on average (${r1(b.tpq ?? 0)} before)${grew ? `, threads ${b.tpt} → ${d.tpt}` : ''}. Usually blocking on async code (.Result, .Wait()) in a request path` });
+    }
+    if (d.el99 != null && b.el99 != null && d.el99 >= 2 * b.el99 && d.el99 - b.el99 >= 50)
+      findings.push({ kind: 'event_loop', service, text: `${service}: event loop delay p99 ${fmtMs(d.el99)}, ${fmtMs(b.el99)} before: something blocks the event loop` });
+    const gcB = (b.gcMs ?? 0) / b.mins, gcD = (d.gcMs ?? 0) / d.mins;
+    if (gcD >= 2 * gcB && gcD >= 500) findings.push({ kind: 'gc', service, text: `${service}: garbage collection ${fmtMs(gcD)} per minute per instance, ${fmtMs(gcB)} before` });
+    if (d.cpu != null && d.cpu >= 85 && d.cpu - (b.cpu ?? 0) >= 20) findings.push({ kind: 'cpu', service, text: `${service}: CPU at ${Math.round(d.cpu)}% on average, ${Math.round(b.cpu ?? 0)}% before` });
+    // Restarts: instances that first reported inside the incident, while the service was running before it.
+    if (b.n) {
+      // Around the start only (a cause comes first; a crash much later is more likely a consequence), and not deploys:
+      // a process that starts on a version the service wasn't running before is a release, which check 2 covers.
+      const before = new Set(db.all<{ v: string }>('SELECT DISTINCT version v FROM traces WHERE service = ? AND ts >= ? AND ts < ? AND version IS NOT NULL', service, w.from - 3600e3, w.from - 10 * 60000).map((r) => r.v));
+      const started = db.all<{ instance: string; first: number }>(
+        'SELECT instance, MIN(ts) first FROM runtime WHERE service = ? GROUP BY instance HAVING MIN(ts) >= ? AND MIN(ts) <= ? ORDER BY first', service, w.from - 10 * 60000, Math.min(w.to, w.from + 10 * 60000))
+        .filter((x) => {
+          const v = db.get<{ v: string | null }>('SELECT version v FROM traces WHERE service = ? AND instance = ? AND ts >= ? ORDER BY ts LIMIT 1', service, x.instance, x.first)?.v;
+          return !v || !before.size || before.has(v);
+        });
+      if (started.length) findings.push({ kind: 'restart', service, text: `${service}: ${started.length === 1 ? 'a process' : `${started.length} processes`} started ${started.length === 1 ? `${ago(started[0].first - w.from)} ${started[0].first < w.from ? 'before' : 'after'} this began` : 'during it'} on the same version: a crash, a restart or an application pool recycle` });
+    }
+  }
+  return { findings, hasData, measured: [...measured] };
 }
 
 interface FrameRow { trace_id: string | null; fingerprint: string; class: string | null; message: string | null; frames: string | null; ts: number; version: string | null }
@@ -263,6 +323,10 @@ function build(db: Db, ev: Evidence, now: number): Investigation {
   let loadFact: string | undefined;
   if (load && load.perMin.during >= 2 * load.perMin.before && load.perMin.during - load.perMin.before >= 1) loadFact = fact('load', `${routes.map((r) => r.name).join(', ')}: ${load.perMin.during} calls per minute during it, ${load.perMin.before} before`);
 
+  // 7. The runtime.
+  const runtime = runtimeCheck(db, ev.group.services, w, before);
+  for (const f of runtime.findings) f.fact = fact('runtime', f.text, '/services');
+
   // 6. The suspect.
   const s0 = (failingGroup ? frameSuspect(db, routes, w) : null) ?? stepSuspect(ev) ?? (failingGroup ? null : frameSuspect(db, routes, w));
   let suspect: Suspect | null = null;
@@ -305,6 +369,11 @@ function build(db: Db, ev: Evidence, now: number): Investigation {
   else if (database.hasData) hyps.push({ kind: 'database', title: 'The database', state: 'invalidated', why: `Queries took the same time per request${database.servers.length ? ', and SQL Server waits were normal' : ''}.`, facts: [] });
   else hyps.push({ kind: 'database', title: 'The database', state: 'inconclusive', why: 'These calls make no database calls that were captured.', facts: [] });
 
+  const rtFacts = runtime.findings.map((f) => f.fact!);
+  if (runtime.findings.length) hyps.push({ kind: 'runtime', title: `The runtime: ${[...new Set(runtime.findings.map((f) => ({ thread_pool: 'thread pool starvation', event_loop: 'a blocked event loop', gc: 'garbage collection', cpu: 'CPU', restart: 'a restart' })[f.kind]))].join(', ')}`, state: 'validated', why: `${runtime.findings.map((f) => f.text.replace(/^[^:]+: /, '')).join('; ')}.`.replace(/^./, (c) => c.toUpperCase()), facts: rtFacts });
+  else if (runtime.hasData) hyps.push({ kind: 'runtime', title: 'The runtime', state: 'invalidated', why: `No restarts${runtime.measured.length ? `; ${runtime.measured.map((m) => (m === 'event loop' || m === 'thread pool' ? `the ${m}` : m)).join(', ').replace(/, ([^,]*)$/, ' and $1').replace(/^./, (c) => c)} ${runtime.measured.length > 1 ? 'were' : 'was'} as usual` : ''}.${runtime.measured.includes('thread pool') ? '' : ' No thread pool data.'}`, facts: [] });
+  else hyps.push({ kind: 'runtime', title: 'The runtime', state: 'inconclusive', why: 'No runtime metrics for these services.', facts: [] });
+
   const dataFinding = ev.standsOut.flatMap((s) => s.result.findings.map((f, i) => ({ f, id: s.facts[i] }))).find((x) => ['tenant', 'user', 'instance', 'env'].includes(x.f.dimension) && x.f.strength === 'strong');
   if (dataFinding) hyps.push({ kind: 'data', title: `One ${dataFinding.f.label.toLowerCase()}: ${dataFinding.f.value}`, state: 'validated', why: `${pct(dataFinding.f.issue.n / Math.max(1, dataFinding.f.issue.of))} of the unusual calls are for it, ${pct(dataFinding.f.comparison.n / Math.max(1, dataFinding.f.comparison.of))} of the normal ones.`, facts: [dataFinding.id] });
   else if (ev.standsOut.length) hyps.push({ kind: 'data', title: 'One tenant, user or instance', state: 'invalidated', why: 'The unusual calls are spread like the normal ones.', facts: [] });
@@ -323,12 +392,13 @@ function build(db: Db, ev: Evidence, now: number): Investigation {
     { step: 4, label: 'The database', state: dbFacts.length ? 'found' : database.hasData ? 'clear' : 'no_data', text: hyps.find((h) => h.kind === 'database')!.why, facts: dbFacts },
     { step: 5, label: 'Outbound services', state: changedDeps.length ? 'found' : dependencies.length ? 'clear' : 'no_data', text: hyps.find((h) => h.kind === 'dependency')!.why, facts: changedDeps.map((d) => d.fact!) },
     { step: 6, label: 'The suspect', state: suspect ? 'found' : 'no_data', text: suspect ? suspect.why + '.' : 'No line or step stands out in the failing or slow calls.', facts: suspect ? [suspect.fact] : [] },
+    { step: 7, label: 'The runtime', state: runtime.findings.length ? 'found' : runtime.hasData ? 'clear' : 'no_data', text: hyps.find((h) => h.kind === 'runtime')!.why, facts: rtFacts },
   ];
 
   const validated = hyps.filter((h) => h.state === 'validated');
   const title = ev.group.title;
   // A traffic anomaly is explained by traffic first; otherwise what changed (a release), then what the app depends on.
-  const order: HypothesisKind[] = ev.group.members.some((m) => m.signal === 'traffic') ? ['load', 'data', 'release', 'dependency', 'database', 'code'] : ['release', 'dependency', 'database', 'data', 'load', 'code'];
+  const order: HypothesisKind[] = ev.group.members.some((m) => m.signal === 'traffic') ? ['load', 'data', 'release', 'dependency', 'database', 'runtime', 'code'] : ['release', 'dependency', 'database', 'runtime', 'data', 'load', 'code'];
   const cause = validated.filter((h) => h.kind !== 'code').sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))[0];
   const where = suspect && suspect.confidence !== 'low' ? (suspect.kind === 'frame' ? ` The failing calls throw from ${suspect.file}:${suspect.line}${suspect.fn ? ` (${suspect.fn})` : ''}.` : ` ${suspect.why}.`) : '';
   const summary = cause ? `Most likely ${cause.title.charAt(0).toLowerCase() + cause.title.slice(1)}: ${cause.why.charAt(0).toLowerCase() + cause.why.slice(1)}${where}`
@@ -340,7 +410,7 @@ function build(db: Db, ev: Evidence, now: number): Investigation {
   if (suspect?.error?.message) injection.push(...injectionSignals(suspect.error.message, 'the suspect\'s error message'));
   if (suspect?.context) injection.push(...injectionSignals(suspect.context.lines.join('\n'), 'the suspect\'s source lines'));
   for (const f of facts) injection.push(...injectionSignals(f.text, f.id));
-  return { groupId: ev.group.id, title, computed: now, summary, state, cause: cause?.kind ?? null, checks, hypotheses: hyps, dependencies, database, suspect, load, evidence: ev, injection };
+  return { groupId: ev.group.id, title, computed: now, summary, state, cause: cause?.kind ?? null, checks, hypotheses: hyps, dependencies, database, runtime, suspect, load, evidence: ev, injection };
 }
 
 /** The anomaly group on an error group's route (open first, then the latest of the last 24 hours), to investigate it. */

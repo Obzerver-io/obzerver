@@ -35,7 +35,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | ![Queries: Prisma calls, and SQL labelled with its ORM](docs/screenshots/queries.png) | ![A Prisma call in a loop, with the SQL it runs](docs/screenshots/query-prisma.png) |
 | ![Who called a route: its tenants and users](docs/screenshots/who-called.png) | ![Errors: handled and unhandled over time, status-code filters and search](docs/screenshots/errors.png) |
 | ![Anomalies found without rules: each against its own hour and weekday](docs/screenshots/anomalies.png) | ![A route's 429s: who is rate-limited, and whether it looks like abuse](docs/screenshots/rate-limited.png) |
-| ![An incident investigation: the verdict, six checks and the hypotheses, validated or ruled out](docs/screenshots/investigation.png) | ![An error: what stands out in its failing calls, and whether a release fixed it](docs/screenshots/error-stands-out.png) |
+| ![An incident investigation: the verdict, seven checks and the hypotheses, validated or ruled out](docs/screenshots/investigation.png) | ![An error: what stands out in its failing calls, and whether a release fixed it](docs/screenshots/error-stands-out.png) |
 | ![SQL Server: who blocks whom right now, each session tied to its request](docs/screenshots/sqlserver.png) | ![SQL Server: what the server waits on, by kind and by wait type](docs/screenshots/sqlserver-waits.png) |
 | ![An SLO on LLM calls: Claude answers that succeed and start within 1.5 s](docs/screenshots/slo-llm.png) | ![An LLM cost-spike alert: an hour against the twelve before it](docs/screenshots/alerts-llm.png) |
 | ![Spend: LLM cost per tenant, user, route or job, against this month's budget](docs/screenshots/llm-spend.png) | ![Usage: LLM spend this month, the forecast, tenants and users against their budgets](docs/screenshots/usage-llm-spend.png) |
@@ -240,7 +240,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.2`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.3`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -258,7 +258,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.26.2`.
+- **Pinning a version:** `OBZERVER_VERSION=0.26.3`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -481,7 +481,7 @@ Raw telemetry is kept for `OBZERVER_RETENTION_DAYS` (7). So that Obzerver doesn'
 
 ### Incident investigation (0.26.0)
 
-When something becomes unusual, Obzerver doesn't stop at "checkout errors are up". **Investigate** on an anomaly (or an error group on the same route) runs six checks, all computed from the data, in well under a second, with no AI needed:
+When something becomes unusual, Obzerver doesn't stop at "checkout errors are up". **Investigate** on an anomaly (or an error group on the same route) runs seven checks, all computed from the data, in well under a second, with no AI needed:
 
 1. **What is unusual**: the anomaly group, and how its members are tied.
 2. **The last release**: one that started serving shortly before, and whether the trouble came with it (a release that served the same calls fine for a while first is not blamed).
@@ -489,8 +489,9 @@ When something becomes unusual, Obzerver doesn't stop at "checkout errors are up
 4. **The database**: queries and pool waits per request, before vs during; SQL Server waits, blocking and deadlocks, only for apps that call that server.
 5. **Outbound services**: per host, failures and time per call, before vs during.
 6. **The suspect**: the line of your own code the failing calls throw from (with its source, the error and the release it first failed on), or for a slowdown, the step that added the most time.
+7. **The runtime** (0.26.3): thread pool starvation (.NET), a blocked event loop (Node), garbage collection, CPU, and processes that restarted on the same version around the start (a crash, an IIS application pool recycle); a deploy counts as a release instead.
 
-They feed hypotheses: a release, more traffic, an outbound service, the database, one tenant/user/instance, the code. Each is **validated, ruled out or inconclusive**, citing numbered facts (E1, E2…). What's ruled out is shown too, since "the database was fine" saves as much time as the answer. On top: one sentence with the most likely cause.
+They feed hypotheses: a release, more traffic, an outbound service, the database, the runtime, one tenant/user/instance, the code. Each is **validated, ruled out or inconclusive**, citing numbered facts (E1, E2…). What's ruled out is shown too, since "the database was fine" saves as much time as the answer. On top: one sentence with the most likely cause.
 
 ![The investigation of the demo's 1.5.0 coupon bug](docs/screenshots/investigation.png)
 
@@ -681,7 +682,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.2`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.3`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
