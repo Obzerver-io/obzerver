@@ -1,0 +1,61 @@
+# Incident investigation (0.26.0)
+
+An anomaly tells you *what* is unusual. The investigation tells you *why*, and what to open first.
+
+![The investigation of the demo's 1.5.0 coupon bug](screenshots/investigation.png)
+
+## Where it is
+
+- **Anomalies**: *Investigate* on any anomaly or group.
+- **An error group**: *Investigate*, when an anomaly on the same route opened in the last 24 hours.
+- **Alerts**: an anomaly alert links to its investigation, and its message ends with the verdict.
+- `/investigations/<group id>`, `GET /api/anomalies/groups/<id>/investigation`, and the `get_investigation` MCP tool.
+
+It is computed when opened (well under a second; cached for 30 s), from the data already stored. No AI is involved: the same data always gives the same answer, and every claim points to a fact you can open.
+
+## The six checks
+
+| # | Check | How |
+|---|---|---|
+| 1 | **What is unusual** | The anomaly group: its members, what started first, how they are tied. |
+| 2 | **The last release** | A release that started serving in the two hours before. It is **validated** when the unusual calls run on it and normal ones don't, or when the suspect line first failed on it. It is only **inconclusive** when it served the same calls fine for a while before the trouble began (at least 20 calls, failing at less than half the rate). |
+| 3 | **Failing vs OK calls** | What the unusual calls share that normal calls of the same routes don't: release, instance, environment, tenant, user. |
+| 4 | **The database** | Per request, before vs during: query time, calls per request (an N+1), connection-pool waits. For apps that call SQL Server in these routes: its waits per minute, blocking chains and deadlocks. Another app's SQL Server is never blamed. |
+| 5 | **Outbound services** | Per host the routes call: share of failed calls and time per call, before vs during. A host is flagged when it fails at least 10 points more and twice as often, or is twice as slow and at least 50 ms more per call. |
+| 6 | **The suspect** | For failures: the first frame of *your own* code (not `node_modules`) in the errors of the failing calls, with its source lines, the error, and when and on which release errors first went through it. **High** confidence when at least 60% of the failing calls (and at least 5) throw from it. For a slowdown: the step that added the most time per request. |
+
+"Before" is the hour before the anomaly began (at least 15 minutes, at most an hour, as long as the anomaly).
+
+## Hypotheses
+
+| Hypothesis | Validated when |
+|---|---|
+| A release | check 2 |
+| More traffic | calls per minute at least doubled (and at least one more per minute) |
+| An outbound service | check 5 flagged a host |
+| The database | check 4 found something |
+| One tenant, user or instance | check 3 found one that (almost) only the unusual calls have |
+| The code | check 6 found a high-confidence suspect |
+
+Each one is **validated**, **ruled out** (shown, because it saves you checking it) or **inconclusive**, and cites the facts it rests on (E1, E2…, listed under *Evidence*).
+
+The verdict on top names the most likely cause: for a traffic anomaly, traffic first; otherwise a release, then an outbound service, the database, one tenant/user/instance. It then names the suspect line. The investigation is **Explained** when the suspect is high confidence, **Partly explained** when there is a cause or a likely suspect, and **Not explained yet** otherwise.
+
+## Handing it to an AI agent
+
+**Copy investigation for AI** copies Markdown with:
+
+- the verdict;
+- each hypothesis and its state;
+- the suspect, with its source lines (the failing line marked `▶`) and the error;
+- every fact, with links into Obzerver;
+- how to continue with the MCP server.
+
+Paste it into Claude Code, Cursor or any coding agent working in the app's repository. The `get_investigation` MCP tool returns the same Markdown, so an agent connected to Obzerver can fetch it itself.
+
+## Limits
+
+- **It needs an anomaly.** Errors that don't make a route unusual (a steady trickle) have no investigation; open the error group.
+- **The suspect needs errors with stack frames.** For OpenTelemetry apps, that means exceptions recorded with their stack.
+- **Only captured outbound calls count** (HTTP, gRPC); a dependency called through an uninstrumented client is invisible to check 5.
+- **Correlation, not proof.** It says what changed together with the trouble and where the failing calls throw. Read the line before changing it.

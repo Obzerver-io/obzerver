@@ -124,32 +124,37 @@ export function FixesCard({ fp }: { fp: string }) {
 
 // ---------------------------------------------------------------- evidence of an anomaly group
 
-interface Evidence {
+export interface Evidence {
   window: { from: number; to: number; before: { from: number; to: number } };
   standsOut: { anomaly: number; title: string; result: StandsOut; facts?: string[] }[];
   steps: { anomaly: number; route: string; service: string; requests: { before: number; during: number }; changes: { name: string; kind: string; addedMs: number; before: { msPerCall: number; perRequest: number }; during: { msPerCall: number; perRequest: number }; fact?: string }[] }[];
   facts: { id: string; kind: string; text: string; link?: string }[];
 }
 
-const KIND_TITLE: Record<string, string> = { link: 'How they are tied', step: 'What got slower, per request', stands_out: 'What stands out', release: 'Releases and database upgrades around it', new_error: 'New errors around it', sample: 'Requests to open' };
+const KIND_TITLE: Record<string, string> = { link: 'How they are tied', step: 'What got slower, per request', stands_out: 'What stands out', release: 'Releases and database upgrades around it', new_error: 'New errors around it', sample: 'Requests to open', database: 'The database', dependency: 'Outbound services', load: 'Traffic', suspect: 'The suspect' };
 const fmt = (v: number) => (v >= 1000 ? `${Math.round(v / 100) / 10} s` : `${v >= 10 ? Math.round(v) : Math.round(v * 10) / 10} ms`);
 
 /** The evidence for one anomaly group, as numbered facts, with what changed per step and what stands out. */
 export function EvidencePanel({ groupId }: { groupId: number }) {
-  const nav = useNavigate();
-  const link = useLinkQS();
   const { data, error } = useApi<Evidence>(`/api/anomalies/groups/${groupId}/evidence`, [groupId]);
   if (error) return <div className="px-4 py-3 text-[12.5px] text-mute">Couldn't load the evidence.</div>;
   if (!data) return <div className="px-4 py-4"><Spinner /></div>;
+  return <EvidenceView groupId={groupId} data={data} />;
+}
+
+/** 0.26.0: the same, from an evidence bundle already loaded (the investigation's, whose hypotheses cite its facts). */
+export function EvidenceView({ groupId, data, ask = true }: { groupId: number; data: Evidence; ask?: boolean }) {
+  const nav = useNavigate();
+  const link = useLinkQS();
   const kinds = [...new Set(data.facts.map((f) => f.kind))].filter((k) => k !== 'step' && k !== 'stands_out');
   return (
     <div className="px-4 py-3.5 flex flex-col gap-4 bg-[#14141a]">
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-[12.5px] font-semibold">Evidence</span>
         <span className="text-[11.5px] text-mute">{data.facts.length} facts from the data, compared with the {Math.round((data.window.before.to - data.window.before.from) / 60000)} minutes before it began</span>
-        <button type="button" className="btn btn-primary ml-auto h-7 text-[12px]" onClick={() => askObzeri(`Investigate anomaly group ${groupId}: what changed, which facts support it, and what should I check first?`)}>
+        {ask && <button type="button" className="btn btn-primary ml-auto h-7 text-[12px]" onClick={() => askObzeri(`Investigate anomaly group ${groupId}: what changed, which facts support it, and what should I check first?`)}>
           <Sparkles size={13} />Explain with Ask Obzeri
-        </button>
+        </button>}
       </div>
       {data.steps.map((s) => (
         <div key={`${s.service}:${s.route}`}>

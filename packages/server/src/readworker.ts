@@ -7,6 +7,7 @@ import * as history from './history.js';
 import * as anomalies from './anomalies.js';
 import * as correlate from './correlate.js';
 import * as investigate from './investigate.js';
+import * as investigation from './investigation.js';
 import * as dbservers from './dbservers.js';
 import * as mssql from './mssql.js';
 import * as mssqldeadlock from './mssqldeadlock.js';
@@ -17,7 +18,7 @@ import { pruneSpanTrees } from './usage.js';
 export interface Job { id: number; file: string; module: keyof typeof MODULES; fn: string; args: unknown[] }
 export type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string; stack?: string };
 
-const MODULES = { queries, simple, history, anomalies, correlate, investigate, dbservers, mssql, mssqldeadlock, llm, maintenance: { retention, pruneSpanTrees } } as const;
+const MODULES = { queries, simple, history, anomalies, correlate, investigate, investigation, dbservers, mssql, mssqldeadlock, llm, maintenance: { retention, pruneSpanTrees } } as const;
 const open = new Map<string, Db>();
 const dbFor = (file: string): Db => {
   let d = open.get(file);

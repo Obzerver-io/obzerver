@@ -1066,6 +1066,21 @@ const asLogged = (user: string | null, fallback: string): string => (user && use
 
 export function seedConfig(db: Db): void {
   setSetting(db, 'demo_ingest_key', DEMO_INGEST_KEY);
+  // 0.26.0: the coupon bug of 1.5.0 as the detector reports it (the demo has no last week of checkouts for it to compare
+  // with): POST /checkout failing about four times as often from the moment 1.5.0 started serving. Its investigation
+  // finds the release and the line in CheckoutService.applyCoupon.
+  const rel = db.get<{ t: number | null }>("SELECT MIN(ts) t FROM traces WHERE service = 'shop-api' AND name = 'POST /checkout' AND version = '1.5.0'")?.t;
+  if (rel && !db.get("SELECT 1 FROM anomalies WHERE signal = 'errors' AND name = 'POST /checkout'")) {
+    const rate = (from: number, to: number) => db.get<{ n: number; f: number | null }>("SELECT COUNT(*) n, SUM(failed) f FROM traces WHERE service = 'shop-api' AND name = 'POST /checkout' AND ts >= ? AND ts < ?", from, to)!;
+    const b = rate(rel - 3 * 3600e3, rel), d = rate(rel, rel + 3600e3);
+    const pctOf = (x: { n: number; f: number | null }) => Math.round(((x.f ?? 0) / Math.max(1, x.n)) * 10000) / 100;
+    const expected = pctOf(b), value = pctOf(d);
+    const started = rel + 4 * 60000;
+    const id = Number(db.run(`INSERT INTO anomalies(key, signal, target, service, name, direction, state, started, opened, last_eval, breaches, normals, value, peak, expected, low, high, basis, samples, calls, version, detail)
+      VALUES(?, 'errors', 'http', 'shop-api', 'POST /checkout', 'up', 'open', ?, ?, ?, 6, 0, ?, ?, ?, 0, ?, 'day', 6, ?, '1.5.0', ?)`,
+      'errors\u001fhttp\u001fshop-api\u001fPOST /checkout\u001fup', started, started + 15 * 60000, Date.now(), value, Math.max(value, value * 1.2), expected, Math.max(1, expected * 2), d.n, JSON.stringify({ failed: d.f ?? 0 })).lastId);
+    db.run('UPDATE anomalies SET group_id = ? WHERE id = ?', id, id);
+  }
   // A rule of the shop's own: national ids in logs, and voucher codes masked as [VOUCHER].
   if (!Object.keys(projectRules(db).signals).length) saveProjectRules(db, { signals: { logs: { keys: ['nationalId'], patterns: [{ name: 'voucher', pattern: 'VCH-[A-Z0-9]{8}' }] } } });
   // 0.25.4: 30 days of what was taken out before storage, in the apps and at the collector (the OpenTelemetry worker).

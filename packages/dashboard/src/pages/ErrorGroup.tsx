@@ -1,5 +1,5 @@
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { ClipboardPlus, CheckCircle2, EyeOff, RotateCcw } from 'lucide-react';
+import { ClipboardPlus, CheckCircle2, EyeOff, RotateCcw, Microscope } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time, enc } from '../lib/format';
@@ -14,6 +14,8 @@ export default function ErrorGroup() {
   const link = useLinkQS();
   const nav = useNavigate();
   const { data, error, reload } = useApi<any>(`/api/errors/${fp}${win.q()}`, [win.tick]);
+  // 0.26.0: the anomaly on this error's route, if there is one, to investigate.
+  const { data: inv } = useApi<{ group: { groupId: number; open: boolean } | null }>(`/api/errors/${fp}/investigation`, [fp]);
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
   const g = data.group;
@@ -36,6 +38,7 @@ export default function ErrorGroup() {
           <div className="text-mute mt-1 text-[12px]">{g.service} · {g.operation ? <OpName name={g.operation} /> : 'no operation'} · fingerprint <span className="mono">{g.fingerprint}</span></div>
         </div>
         <div className="flex gap-2 shrink-0">
+          {inv?.group && <button className="btn btn-primary" onClick={() => nav(link(`/investigations/${inv.group!.groupId}`))}><Microscope size={13} />Investigate</button>}
           {data.issues[0] ? <button className="btn" onClick={() => nav(link(`/issues/${data.issues[0].id}`))}>Issue #{data.issues[0].id}</button> : <button className="btn" onClick={createIssue}><ClipboardPlus size={13} />Create issue</button>}
           {g.status === 'open' ? (<>
             <button className="btn" onClick={() => setStatus('resolved')}><CheckCircle2 size={13} />Resolve</button>

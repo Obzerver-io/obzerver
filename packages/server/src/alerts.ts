@@ -6,6 +6,7 @@ import { describeLeak, type SecretGroupEvent } from './secrets.js';
 import type { Db, Row } from './db.js';
 import type { NewErrorGroup } from './ingest.js';
 import { view as anomalyView, type Transition as AnomalyTransition } from './anomalies.js';
+import { investigation } from './investigation.js';
 import { alertEmail, parseRecipients, sendMail } from './mailer.js';
 import { BURN_ALERTS, burnRate, toSlo, type BurnSpeed } from './slos.js';
 
@@ -433,12 +434,14 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
       if (t.kind === 'opened' && others.some((o) => o.opened != null && o.ended == null && (o.opened < a.opened || (o.opened === a.opened && o.id < a.id)))) continue;
       // Part of the group is still unusual, or closes after it (or with it, and is newer): that one says it's over.
       if (t.kind === 'closed' && others.some((o) => o.ended == null || o.ended > (a.ended ?? 0) || (o.ended === a.ended && o.id > a.id))) continue;
-      const link = publicUrl ? withProject(`${publicUrl}/anomalies?id=${a.id}`) : null;
+      // 0.26.0: an opening links to its investigation and says what it found; a closing to the anomaly.
+      const inv = t.kind === 'opened' ? (() => { try { return investigation(db, gid, now); } catch { return null; } })() : null;
+      const link = publicUrl ? withProject(inv ? `${publicUrl}/investigations/${gid}` : `${publicUrl}/anomalies?id=${a.id}`) : null;
       const state = t.kind === 'opened' ? 'firing' : 'resolved';
       const size = others.length + 1;
       const since = Math.min(a.opened, ...others.map((o) => o.opened ?? o.started));
       const msg = t.kind === 'opened'
-        ? `${a.title} (${a.service}): ${a.summary}. Compared with ${a.basisText}.`
+        ? `${a.title} (${a.service}): ${a.summary}. Compared with ${a.basisText}.${inv && inv.state !== 'unexplained' ? ` Investigation: ${inv.summary}` : ''}`
         : size > 1
           ? `Back to normal: all ${size} anomalies that happened together in ${[...new Set([a.service, ...others.map((o) => o.service)])].join(', ')}, after ${Math.max(1, Math.round(((a.ended ?? now) - since) / 60000))} min.`
           : `Back to normal: ${a.title.charAt(0).toLowerCase()}${a.title.slice(1)} (${a.service}), after ${Math.max(1, Math.round(((a.ended ?? now) - a.opened) / 60000))} min.`;

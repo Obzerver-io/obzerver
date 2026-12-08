@@ -35,7 +35,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | ![Queries: Prisma calls, and SQL labelled with its ORM](docs/screenshots/queries.png) | ![A Prisma call in a loop, with the SQL it runs](docs/screenshots/query-prisma.png) |
 | ![Who called a route: its tenants and users](docs/screenshots/who-called.png) | ![Errors: handled and unhandled over time, status-code filters and search](docs/screenshots/errors.png) |
 | ![Anomalies found without rules: each against its own hour and weekday](docs/screenshots/anomalies.png) | ![A route's 429s: who is rate-limited, and whether it looks like abuse](docs/screenshots/rate-limited.png) |
-| ![An anomaly group's evidence: what got slower per request, how it is tied, releases around it](docs/screenshots/anomaly-evidence.png) | ![An error: what stands out in its failing calls, and whether a release fixed it](docs/screenshots/error-stands-out.png) |
+| ![An incident investigation: the verdict, six checks and the hypotheses, validated or ruled out](docs/screenshots/investigation.png) | ![An error: what stands out in its failing calls, and whether a release fixed it](docs/screenshots/error-stands-out.png) |
 | ![SQL Server: who blocks whom right now, each session tied to its request](docs/screenshots/sqlserver.png) | ![SQL Server: what the server waits on, by kind and by wait type](docs/screenshots/sqlserver-waits.png) |
 | ![An SLO on LLM calls: Claude answers that succeed and start within 1.5 s](docs/screenshots/slo-llm.png) | ![An LLM cost-spike alert: an hour against the twelve before it](docs/screenshots/alerts-llm.png) |
 | ![Spend: LLM cost per tenant, user, route or job, against this month's budget](docs/screenshots/llm-spend.png) | ![Usage: LLM spend this month, the forecast, tenants and users against their budgets](docs/screenshots/usage-llm-spend.png) |
@@ -59,7 +59,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **GraphQL** | A second tab under Requests. Each GraphQL request is named after its **operation** (`QUERY GetOrders`, `MUTATION PlaceOrder`; anonymous ones by their root fields) instead of `POST /graphql`, with a span for the operation and one per resolver, nested by field, so a field resolver that runs once per item shows up as `Order.items ×19`. A resolver that throws **fails the request even though HTTP says 200**; client errors (bad input, unauthenticated, not found) are recorded as handled. Works with Apollo Server, Mercurius, graphql-yoga and graphql-http, with no setup. |
 | **gRPC** | A third tab under Requests. Every method an app serves with `@grpc/grpc-js` is a request named `GRPC package.Service/Method`, in all four call styles (unary, server, client and bidirectional streaming), with the **gRPC status code** by name and messages counted each way. Codes like `NOT_FOUND`, `INVALID_ARGUMENT` and `ALREADY_EXISTS` are rejections; `UNAVAILABLE`, `INTERNAL`, `DEADLINE_EXCEEDED` and the like are failures (the HTTP equivalents gRPC's gateway uses). Outbound gRPC calls are traced like outbound HTTP, with the trace carried in the call's metadata, so a call between two apps is one trace. The client's own interceptors keep working. OpenTelemetry gRPC spans land in the same tab. |
 | **Tracing** | Waterfall of middleware, handlers, instrumented class methods, database calls (Prisma, `pg`, postgres.js, `mysql2`, **SQL Server** (`mssql`, `tedious`), SQLite, Turso, Neon, PlanetScale, MongoDB, `ioredis`), and outbound `http`/`https`/`fetch` calls. Shows **own time vs total time** and collapses repeated spans (N+1). **Distributed tracing** via W3C `traceparent`, merged across services into one waterfall. |
-| **Anomalies** | Found **without rules**. Each minute, the last 15 minutes of every route, job, SQL statement and connection pool are compared with what is normal for them **at this hour on this weekday** (median ± 3 MADs over past weeks, past days on a new install). Latency is judged against hours of **similar traffic**, so a slow peak hour is normal. Signals: slower, more failures, traffic up or down, **429s**, **query regressions**, **connection-pool waits**, and each app's CPU, event loop and memory. An anomaly opens after 3 minutes and closes after 5 normal ones. Anomalies that **start together** and are tied (the same app, a route running the query that regressed or waiting on the saturated pool, an app calling another) are **grouped**, with what started first and a timeline; app **CPU, event loop delay and memory** are watched too, and an alert goes out once per group. **Investigate** opens a group's evidence: what got slower per request (each step's time before vs during), **what stands out** in the slow or failing calls (a release, instance, environment, tenant, user or route), the releases around it, new errors and requests to open, as numbered facts that **Ask Obzeri** explains, citing them. Detection and investigation stay apart: an anomaly says *what* is unusual, its evidence points to *why*. On its own page, above the route or query it concerns, on the Overview, and in **plain words with what to do** in Simple mode; an *Anomalies* alert rule (in-app by default) notifies Slack, email or a webhook. |
+| **Anomalies** | Found **without rules**. Each minute, the last 15 minutes of every route, job, SQL statement and connection pool are compared with what is normal for them **at this hour on this weekday** (median ± 3 MADs over past weeks, past days on a new install). Latency is judged against hours of **similar traffic**, so a slow peak hour is normal. Signals: slower, more failures, traffic up or down, **429s**, **query regressions**, **connection-pool waits**, and each app's CPU, event loop and memory. An anomaly opens after 3 minutes and closes after 5 normal ones. Anomalies that **start together** and are tied (the same app, a route running the query that regressed or waiting on the saturated pool, an app calling another) are **grouped**, with what started first and a timeline; app **CPU, event loop delay and memory** are watched too, and an alert goes out once per group. **Investigate** opens the group's **incident investigation** (0.26.0): six checks computed from the data (what is unusual, the last release, failing vs OK calls, the database, outbound services, the suspect line of your code), hypotheses each **validated, ruled out or inconclusive**, and one sentence with the most likely cause; [docs/investigation.md](docs/investigation.md). Under it, the evidence: what got slower per request (each step's time before vs during), **what stands out** in the slow or failing calls (a release, instance, environment, tenant, user or route), the releases around it, new errors and requests to open, as numbered facts that **Ask Obzeri** explains, citing them. Detection and investigation stay apart: an anomaly says *what* is unusual, its evidence points to *why*. On its own page, above the route or query it concerns, on the Overview, and in **plain words with what to do** in Simple mode; an *Anomalies* alert rule (in-app by default) notifies Slack, email or a webhook. |
 | **Errors** | Unhandled vs handled (a 4xx from your code is your API working) on a chart with the error rate and its change since the last period, filters by status code (400 … 429, 5xx) and search; grouped into defects by class and stack shape, **failing source lines inline**, first/last seen, the release that introduced it, affected users, resolve/ignore/reopen. **What stands out**: the failing calls compared with the completed calls of the same routes, by release, instance, environment, tenant, user and route, with what was checked and didn't stand out. **Did a release fix this?**: each later release judged on its own requests to the routes the error failed on (*Fixed*, *Rarer*, *Still happening*, *Too early to tell*), shown on the error, as a tag in the list and as a badge in Simple mode. |
 | **Logs** | `console`, pino, Winston and `obzerver.log()`, with no setup, each tied to the trace that wrote it. Shown on the execution timeline, with search, level filters and live tail. |
 | **Jobs** | **Automatic** for BullMQ workers, `node-cron` and `cron` (no code changes): every run is a job with its own trace, failures, queue wait and attempt number. Anything else: wrap it once with `obzerver.job()`. |
@@ -82,7 +82,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **History & baselines** | Every hour, raw telemetry is rolled up into compact summaries kept for **13 months** (raw data is kept for days). From them Obzerver knows **what is normal for each route, job, database and host at this hour of the week**: charts show the normal range, routes and executions say "usually 180 ms at this hour", anomaly alerts stop firing on the daily 09:00 rush, and the assistant and MCP clients get `get_baseline` and `get_history` ("which version was most stable this month?"). |
 | **Secret leaks** | When a password, token, API key, private key or card number reaches a log line or an error message (or, since 0.23.2, is sent to an LLM in a prompt), it is **redacted before it leaves your process** (and again on the server, as a safety net). Obzerver then raises a **critical alert and issue** naming the place in your code: service, route or job, and logger. The value is never stored. |
 | **Usage & plans** | Metered in **Observability Events**, the same way as NestJS Observe: one per request, job run, error, log entry or own-code span; database and outbound-HTTP spans don't count. A **Usage** page shows the month against the plan's allowance, by day, project and app, with a projection. Plans (Self-hosted, Free, Pro, Scale, Enterprise) set the allowance, the retention window and which features are on, and what happens past the allowance: Free reduces detail in stages and then refuses, paid plans run overage within **spend controls** (spike protection, a monthly overage budget, pause/resume). Up to five **quota-notification thresholds** email you. The default plan, Self-hosted, limits nothing. |
-| **MCP server** | Read-only, 38 tools (`get_health`, `get_usage`, `get_overview`, `llm_usage`, `list_secret_leaks`, `get_baseline`, `get_history`, `list_databases`, `sqlserver_blocking`, `sqlserver_deadlocks`, `sqlserver_waits`, `list_anomalies`, `investigate_anomaly`, `what_stands_out`, `did_release_fix`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
+| **MCP server** | Read-only, 39 tools (`get_health`, `get_usage`, `get_overview`, `llm_usage`, `list_secret_leaks`, `get_baseline`, `get_history`, `list_databases`, `sqlserver_blocking`, `sqlserver_deadlocks`, `sqlserver_waits`, `list_anomalies`, `get_investigation`, `investigate_anomaly`, `what_stands_out`, `did_release_fix`, `list_operations`, `get_execution`, `get_trace`, `list_error_groups`, `get_release_verdict`, `verify_fix`, `list_slos`, `get_status_pages`, …) so Claude Code, Cursor and similar clients can query your telemetry. |
 
 ## Quick start
 
@@ -240,7 +240,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.25.4`), the minor line (`0.25`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.0`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -258,7 +258,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.25.4`.
+- **Pinning a version:** `OBZERVER_VERSION=0.26.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -479,6 +479,28 @@ Raw telemetry is kept for `OBZERVER_RETENTION_DAYS` (7). So that Obzerver doesn'
 - **Changes on the Overview** (the ↑/↓ on each number) compare with **the same window on earlier weeks** (or days), not with the previous window, which may predate your data. Hover a change to see what it is compared with.
 - **Settings → Long-term history** shows the period, size and progress. The demo (`--seed`) fills 8 weeks so baselines show right away.
 
+### Incident investigation (0.26.0)
+
+When something becomes unusual, Obzerver doesn't stop at "checkout errors are up". **Investigate** on an anomaly (or an error group on the same route) runs six checks, all computed from the data, in well under a second, with no AI needed:
+
+1. **What is unusual**: the anomaly group, and how its members are tied.
+2. **The last release**: one that started serving shortly before, and whether the trouble came with it (a release that served the same calls fine for a while first is not blamed).
+3. **Failing vs OK calls**: what the unusual calls share that normal ones don't: a release, instance, environment, tenant, user.
+4. **The database**: queries and pool waits per request, before vs during; SQL Server waits, blocking and deadlocks, only for apps that call that server.
+5. **Outbound services**: per host, failures and time per call, before vs during.
+6. **The suspect**: the line of your own code the failing calls throw from (with its source, the error and the release it first failed on), or for a slowdown, the step that added the most time.
+
+They feed hypotheses: a release, more traffic, an outbound service, the database, one tenant/user/instance, the code. Each is **validated, ruled out or inconclusive**, citing numbered facts (E1, E2…). What's ruled out is shown too, since "the database was fine" saves as much time as the answer. On top: one sentence with the most likely cause.
+
+![The investigation of the demo's 1.5.0 coupon bug](docs/screenshots/investigation.png)
+
+![The suspect: the line, its source, the error](docs/screenshots/investigation-suspect.png)
+
+- **Copy investigation for AI** puts it all on the clipboard as Markdown, for Claude Code, Cursor or any coding agent. The `get_investigation` MCP tool returns the same.
+- Anomaly alerts link to the investigation and include its verdict.
+
+Details: [docs/investigation.md](docs/investigation.md).
+
 ### Ask Obzeri
 
 A chat panel for investigating with the same tools the MCP server gives coding agents, without setting up MCP. Open it from **Ask Obzeri** next to *Live* in the top bar, or press **⌘I / Ctrl+I**.
@@ -644,7 +666,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.25.4`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

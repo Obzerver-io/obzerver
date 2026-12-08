@@ -226,7 +226,7 @@ export function anomalyStandsOutById(db: Db, id: number, now = Date.now()): Stan
 
 // ---------------------------------------------------------------- the evidence bundle
 
-export interface Fact { id: string; kind: 'stands_out' | 'step' | 'release' | 'new_error' | 'sample' | 'link'; text: string; link?: string }
+export interface Fact { id: string; kind: 'stands_out' | 'step' | 'release' | 'new_error' | 'sample' | 'link' | 'database' | 'dependency' | 'load' | 'suspect'; text: string; link?: string }
 export interface StepChange { name: string; kind: string; before: { msPerCall: number; perRequest: number }; during: { msPerCall: number; perRequest: number }; addedMs: number }
 export interface Evidence {
   group: AnomalyGroup; window: { from: number; to: number; before: { from: number; to: number } };

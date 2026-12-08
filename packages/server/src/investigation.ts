@@ -1,0 +1,374 @@
+// 0.26.0: the incident investigation. From the evidence bundle of an anomaly group (investigate.ts) to a verdict a
+// person can act on, in six checks, all computed from the data (no AI needed, nothing guessed):
+//   1. What is unusual: the anomaly group (anomalies.ts, correlate.ts).
+//   2. The last release: which release started serving around it, and whether the unusual calls share it.
+//   3. Failing vs OK calls: what the unusual calls share that normal ones don't (route, tenant, instance, user).
+//   4. The database: slower queries and pool waits per request, SQL Server waits, blocking and deadlocks, before vs during.
+//   5. Outbound services: per host, failures and time per call, before vs during.
+//   6. The suspect: the line of the app's own code that the failing calls go through and OK ones don't, or the step
+//      that got slower.
+// Each check feeds hypotheses (release, load, dependency, database, data, code), each validated, ruled out or
+// inconclusive, citing the numbered facts (E1, E2…). Ruled-out ones are shown too: "the database was normal" saves
+// as much time as the answer.
+import type { Db } from './db.js';
+import { evidence, type Evidence, type Fact } from './investigate.js';
+
+const r1 = (v: number) => Math.round(v * 10) / 10;
+const pct = (v: number) => `${Math.round(v * 100)}%`;
+const fmtMs = (v: number) => (v >= 1000 ? `${Math.round(v / 100) / 10} s` : `${v >= 10 ? Math.round(v) : r1(v)} ms`);
+const ago = (ms: number) => { const m = Math.round(Math.abs(ms) / 60000); return m < 1 ? 'less than a minute' : m < 120 ? `${m} min` : `${Math.round(m / 60)} h`; };
+
+export type HypothesisKind = 'release' | 'load' | 'dependency' | 'database' | 'data' | 'code';
+export type HypothesisState = 'validated' | 'invalidated' | 'inconclusive';
+export interface Hypothesis { kind: HypothesisKind; title: string; state: HypothesisState; why: string; facts: string[] }
+
+export interface DependencyCheck {
+  host: string; service: string;
+  calls: { before: number; during: number };
+  failed: { before: number; during: number };
+  msPerCall: { before: number; during: number };
+  changed: boolean; fact?: string;
+}
+export interface DatabaseCheck {
+  /** Per SQL Server the app's monitoring collects from: wait time per minute, before vs during, and the top wait. */
+  servers: Array<{ id: string; name: string; waitMsPerMin: { before: number; during: number }; topWait: string | null; changed: boolean; fact?: string }>;
+  blocking: Array<{ server: string; ts: number; blocked: number; waitMaxMs: number; statement: string | null; fact: string }>;
+  deadlocks: Array<{ server: string; ts: number; title: string | null; fact: string }>;
+  /** Database steps that got slower per request (from the evidence's step changes). */
+  slowerSteps: Array<{ route: string; name: string; kind: string; addedMs: number; fact?: string }>;
+  hasData: boolean;
+}
+export interface Suspect {
+  kind: 'frame' | 'step';
+  /** frame: a line of the app's own code; step: a span name (query, outbound call, method) that got slower. */
+  fn: string | null; file: string | null; line: number | null;
+  context: { start: number; lines: string[] } | null;
+  step: { route: string; name: string; kind: string; addedMs: number } | null;
+  error: { class: string | null; message: string | null; fingerprint: string } | null;
+  /** How many failing calls go through it, and how many OK calls of the same routes did (frames: failing only). */
+  failing: { n: number; of: number };
+  /** When the app's errors first went through this line, and on which release. */
+  firstSeen: number | null; firstVersion: string | null;
+  confidence: 'high' | 'medium' | 'low';
+  why: string; fact: string;
+}
+export interface Check { step: 1 | 2 | 3 | 4 | 5 | 6; label: string; state: 'found' | 'clear' | 'no_data'; text: string; facts: string[] }
+export interface Investigation {
+  groupId: number; title: string; computed: number;
+  /** One sentence: the most likely cause, or what is known so far. */
+  summary: string;
+  state: 'explained' | 'partly' | 'unexplained';
+  checks: Check[]; hypotheses: Hypothesis[];
+  dependencies: DependencyCheck[]; database: DatabaseCheck; suspect: Suspect | null;
+  load: { perMin: { before: number; during: number } } | null;
+  evidence: Evidence;
+}
+
+type Win = { from: number; to: number };
+const inList = (xs: string[]) => xs.map(() => '?').join(', ');
+
+/** The routes and jobs of the group, with their services: what "the unusual calls" are. */
+function routesOf(ev: Evidence): Array<{ service: string; name: string; signal: string }> {
+  const out: Array<{ service: string; name: string; signal: string }> = [];
+  for (const m of ev.group.members) {
+    if (m.target !== 'http' && m.target !== 'job') continue;
+    if (!out.some((r) => r.service === m.service && r.name === m.name)) out.push({ service: m.service, name: m.name, signal: m.signal });
+  }
+  return out;
+}
+
+function loadCheck(db: Db, routes: ReturnType<typeof routesOf>, w: Win, before: Win) {
+  if (!routes.length) return null;
+  // An open anomaly runs to now; when the data stops earlier (a quiet app, a demo), per minute counts end with it.
+  const last = Math.max(...routes.map((r) => db.get<{ t: number | null }>('SELECT MAX(ts) t FROM traces WHERE service = ? AND name = ? AND ts >= ? AND ts <= ?', r.service, r.name, w.from, w.to)!.t ?? w.from));
+  w = { from: w.from, to: Math.max(w.from + 60000, Math.min(w.to, last)) };
+  const count = (x: Win) => routes.reduce((a, r) => a + db.get<{ n: number }>('SELECT COUNT(*) n FROM traces WHERE service = ? AND name = ? AND ts >= ? AND ts <= ?', r.service, r.name, x.from, x.to)!.n, 0);
+  const mins = (x: Win) => Math.max(1, (x.to - x.from) / 60000);
+  return { perMin: { before: r1(count(before) / mins(before)), during: r1(count(w) / mins(w)) } };
+}
+
+function dependencyChecks(db: Db, routes: ReturnType<typeof routesOf>, w: Win, before: Win): DependencyCheck[] {
+  if (!routes.length) return [];
+  const per = (x: Win) => {
+    const m = new Map<string, { service: string; calls: number; failed: number; ms: number }>();
+    for (const r of routes) {
+      for (const row of db.all<{ host: string; calls: number; failed: number; ms: number }>(
+        `SELECT s.host, SUM(MAX(s."count", 1)) calls, SUM(s.error) failed, SUM(s.duration) ms FROM spans s JOIN traces t ON t.id = s.trace_row
+         WHERE t.service = ? AND t.name = ? AND t.ts >= ? AND t.ts <= ? AND s.kind = 'http' AND s.host IS NOT NULL GROUP BY s.host`, r.service, r.name, x.from, x.to)) {
+        const k = `${r.service}\u001f${row.host}`;
+        const cur = m.get(k) ?? { service: r.service, calls: 0, failed: 0, ms: 0 };
+        cur.calls += row.calls; cur.failed += row.failed; cur.ms += row.ms; m.set(k, cur);
+      }
+    }
+    return m;
+  };
+  const b = per(before), d = per(w);
+  const out: DependencyCheck[] = [];
+  for (const [k, cur] of d) {
+    const host = k.split('\u001f')[1];
+    const old = b.get(k) ?? { service: cur.service, calls: 0, failed: 0, ms: 0 };
+    const fb = old.calls ? old.failed / old.calls : 0, fd = cur.calls ? cur.failed / cur.calls : 0;
+    const mb = old.calls ? old.ms / old.calls : 0, md = cur.calls ? cur.ms / cur.calls : 0;
+    // Changed: failing noticeably more (at least 3 calls, 10 points and twice as often), or twice as slow and 50 ms more per call.
+    const moreFailures = cur.failed >= 3 && fd - fb >= 0.1 && fd >= 2 * fb;
+    const slower = cur.calls >= 3 && old.calls >= 3 && md >= 2 * mb && md - mb >= 50;
+    out.push({ host, service: cur.service, calls: { before: old.calls, during: cur.calls }, failed: { before: r1(fb * 100) / 100, during: r1(fd * 100) / 100 },
+      msPerCall: { before: r1(mb), during: r1(md) }, changed: moreFailures || slower });
+  }
+  out.sort((x, y) => Number(y.changed) - Number(x.changed) || y.calls.during - x.calls.during);
+  return out.slice(0, 8);
+}
+
+function databaseCheck(db: Db, ev: Evidence, routes: ReturnType<typeof routesOf>, w: Win, before: Win): DatabaseCheck {
+  const slowerSteps: DatabaseCheck['slowerSteps'] = [];
+  for (const s of ev.steps) for (const c of s.changes) if (c.kind === 'db' || c.kind === 'orm' || c.kind === 'pool') slowerSteps.push({ route: s.route, name: c.name, kind: c.kind, addedMs: c.addedMs, fact: c.fact });
+  const servers: DatabaseCheck['servers'] = [];
+  let names = new Map<string, string>();
+  // SQL Server's own view (waits, blocking, deadlocks) only counts for apps that call SQL Server in these routes.
+  const usesMssql = routes.some((r) => !!db.get("SELECT 1 FROM spans s JOIN traces t ON t.id = s.trace_row WHERE t.service = ? AND t.name = ? AND t.ts >= ? AND t.ts <= ? AND s.system = 'mssql' LIMIT 1", r.service, r.name, before.from, w.to));
+  if (usesMssql) try { names = new Map(db.all<{ id: string; name: string }>('SELECT id, name FROM mssql_servers').map((r) => [r.id, r.name])); } catch { /* no SQL Server monitoring */ }
+  for (const [id, name] of names) {
+    const sum = (x: Win) => db.get<{ ms: number | null; n: number }>("SELECT SUM(wait_ms) ms, COUNT(DISTINCT ts) n FROM mssql_waits WHERE server = ? AND ts >= ? AND ts <= ? AND wait_type != ''", id, x.from, x.to)!;
+    const sb = sum(before), sd = sum(w);
+    if (!sb.n && !sd.n) continue;
+    const mins = (x: Win) => Math.max(1, (x.to - x.from) / 60000);
+    const b = (sb.ms ?? 0) / mins(before), d = (sd.ms ?? 0) / mins(w);
+    const top = db.get<{ wait_type: string }>("SELECT wait_type FROM mssql_waits WHERE server = ? AND ts >= ? AND ts <= ? AND wait_type != '' GROUP BY wait_type ORDER BY SUM(wait_ms) DESC LIMIT 1", id, w.from, w.to);
+    servers.push({ id, name, waitMsPerMin: { before: Math.round(b), during: Math.round(d) }, topWait: top?.wait_type ?? null, changed: d >= 2 * b && d - b >= 1000 });
+  }
+  const blocking: DatabaseCheck['blocking'] = [];
+  const deadlocks: DatabaseCheck['deadlocks'] = [];
+  if (names.size) {
+    for (const r of db.all<{ server: string; ts: number; blocked_max: number; wait_max_ms: number; head_statement: string | null }>(
+      'SELECT server, ts, blocked_max, wait_max_ms, head_statement FROM mssql_blocking WHERE ts <= ? AND COALESCE(ended, last_seen) >= ? ORDER BY wait_max_ms DESC LIMIT 3', w.to, w.from))
+      blocking.push({ server: names.get(r.server) ?? r.server, ts: r.ts, blocked: r.blocked_max, waitMaxMs: r.wait_max_ms, statement: r.head_statement, fact: '' });
+    for (const r of db.all<{ server: string; ts: number; title: string | null }>('SELECT server, ts, title FROM mssql_deadlocks WHERE ts >= ? AND ts <= ? ORDER BY ts LIMIT 3', w.from, w.to))
+      deadlocks.push({ server: names.get(r.server) ?? r.server, ts: r.ts, title: r.title, fact: '' });
+  }
+  const anyDbSpans = ev.steps.length > 0 || !!db.get("SELECT 1 FROM spans WHERE kind IN ('db', 'orm', 'pool') AND ts >= ? AND ts <= ? LIMIT 1", w.from, w.to);
+  return { servers, blocking, deadlocks, slowerSteps, hasData: anyDbSpans || servers.length > 0 };
+}
+
+interface FrameRow { trace_id: string | null; fingerprint: string; class: string | null; message: string | null; frames: string | null; ts: number; version: string | null }
+type Frame = { fn?: string; rel?: string; file?: string; line?: number; inApp?: boolean; context?: { start: number; lines: string[] } };
+const firstOwnFrame = (frames: string | null): Frame | null => {
+  try { const fs = JSON.parse(frames ?? '[]') as Frame[]; return fs.find((f) => f.inApp && (f.rel || f.file)) ?? null; } catch { return null; }
+};
+const frameKey = (f: Frame) => `${f.rel ?? f.file}:${f.line ?? 0}`;
+
+/** The line of the app's own code the failing calls of the group's routes go through most. */
+function frameSuspect(db: Db, routes: ReturnType<typeof routesOf>, w: Win): Omit<Suspect, 'fact'> | null {
+  const failing = routes.flatMap((r) => db.all<{ trace_id: string }>('SELECT trace_id FROM traces WHERE service = ? AND name = ? AND failed = 1 AND ts >= ? AND ts <= ? LIMIT 2000', r.service, r.name, w.from, w.to));
+  if (failing.length < 3) return null;
+  const ids = [...new Set(failing.map((t) => t.trace_id))];
+  const counts = new Map<string, { frame: Frame; row: FrameRow; traces: Set<string> }>();
+  for (let i = 0; i < ids.length; i += 400) {
+    const chunk = ids.slice(i, i + 400);
+    for (const e of db.all<FrameRow>(`SELECT trace_id, fingerprint, class, message, frames, ts, version FROM errors WHERE trace_id IN (${inList(chunk)})`, ...chunk)) {
+      const f = firstOwnFrame(e.frames);
+      if (!f || !e.trace_id) continue;
+      const k = frameKey(f);
+      const cur = counts.get(k) ?? { frame: f, row: e, traces: new Set<string>() };
+      cur.traces.add(e.trace_id);
+      if (!cur.frame.context && f.context) cur.frame = f;
+      counts.set(k, cur);
+    }
+  }
+  const top = [...counts.values()].sort((a, b) => b.traces.size - a.traces.size)[0];
+  if (!top) return null;
+  const n = top.traces.size, of = ids.length, share = n / of;
+  // When the app's errors first went through this line (any error), and on which release.
+  let firstSeen: number | null = null, firstVersion: string | null = null;
+  const like = `%"line":${top.frame.line ?? 0},%`;
+  const rel = top.frame.rel ?? top.frame.file ?? '';
+  const first = db.get<{ ts: number; version: string | null; frames: string }>(
+    'SELECT ts, version, frames FROM errors WHERE frames LIKE ? AND frames LIKE ? ORDER BY ts LIMIT 1', `%${rel.replace(/[%_]/g, '')}%`, like);
+  if (first && firstOwnFrame(first.frames) && frameKey(firstOwnFrame(first.frames)!) === frameKey(top.frame)) { firstSeen = first.ts; firstVersion = first.version; }
+  const newHere = firstSeen != null && firstSeen >= w.from - 2 * 3600e3;
+  const confidence: Suspect['confidence'] = share >= 0.6 && n >= 5 ? 'high' : share >= 0.3 && n >= 3 ? 'medium' : 'low';
+  const why = `${n} of ${of} failing calls (${pct(share)}) threw from here${newHere ? `, and the app's errors first went through this line ${ago(w.from - firstSeen!)} ${firstSeen! <= w.from ? 'before' : 'after'} this began${firstVersion ? `, on ${firstVersion}` : ''}` : firstSeen ? `; errors have gone through it since before this began` : ''}`;
+  return {
+    kind: 'frame', fn: top.frame.fn ?? null, file: rel || null, line: top.frame.line ?? null, context: top.frame.context ?? null, step: null,
+    error: { class: top.row.class, message: top.row.message, fingerprint: top.row.fingerprint },
+    failing: { n, of }, firstSeen, firstVersion, confidence: newHere || confidence !== 'high' ? confidence : 'medium', why,
+  };
+}
+
+/** For a slowdown: the step that added the most time per request. */
+function stepSuspect(ev: Evidence): Omit<Suspect, 'fact'> | null {
+  let best: { route: string; c: Evidence['steps'][number]['changes'][number] } | null = null;
+  for (const s of ev.steps) for (const c of s.changes) if (!best || c.addedMs > best.c.addedMs) best = { route: s.route, c };
+  if (!best) return null;
+  const c = best.c;
+  const perReqBefore = c.before.msPerCall * c.before.perRequest, perReqDuring = c.during.msPerCall * c.during.perRequest;
+  const share = perReqDuring ? c.addedMs / Math.max(perReqDuring, 1) : 0;
+  const confidence: Suspect['confidence'] = c.addedMs >= 100 && share >= 0.5 ? 'high' : c.addedMs >= 20 ? 'medium' : 'low';
+  const calls = c.during.perRequest > c.before.perRequest * 1.5 && c.during.perRequest >= 2 ? `, ${c.before.perRequest} → ${c.during.perRequest} calls per request` : '';
+  return {
+    kind: 'step', fn: null, file: null, line: null, context: null, error: null,
+    step: { route: best.route, name: c.name, kind: c.kind, addedMs: c.addedMs },
+    failing: { n: 0, of: 0 }, firstSeen: null, firstVersion: null, confidence,
+    why: `"${c.name}" (${c.kind}) adds ${fmtMs(c.addedMs)} to each ${best.route} request: ${fmtMs(perReqBefore)} → ${fmtMs(perReqDuring)}${calls}`,
+  };
+}
+
+// Per database (each project has its own, and group ids repeat across them), for 30 s: the page and the AI read it together.
+const caches = new WeakMap<Db, Map<number, { at: number; inv: Investigation }>>();
+
+export function investigation(db: Db, groupId: number, now = Date.now()): Investigation | null {
+  let cache = caches.get(db);
+  if (!cache) caches.set(db, (cache = new Map()));
+  const hit = cache.get(groupId);
+  if (hit && now >= hit.at && now - hit.at < 30_000) return hit.inv;
+  const ev = evidence(db, groupId, now);
+  if (!ev) return null;
+  const inv = build(db, ev, now);
+  cache.set(groupId, { at: now, inv });
+  if (cache.size > 200) cache.delete(cache.keys().next().value!);
+  return inv;
+}
+
+function build(db: Db, ev: Evidence, now: number): Investigation {
+  const w = { from: ev.window.from, to: ev.window.to };
+  const before = ev.window.before;
+  const routes = routesOf(ev);
+  const facts = ev.facts;
+  const fact = (kind: Fact['kind'], text: string, link?: string) => { const id = `E${facts.length + 1}`; facts.push({ id, kind, text, ...(link ? { link } : {}) }); return id; };
+  const factsOf = (kind: Fact['kind']) => facts.filter((f) => f.kind === kind).map((f) => f.id);
+  const failingGroup = ev.group.members.some((m) => m.signal === 'errors');
+
+  // 4. The database.
+  const database = databaseCheck(db, ev, routes, w, before);
+  for (const s of database.servers.filter((x) => x.changed))
+    s.fact = fact('database', `${s.name}: SQL Server waits ${fmtMs(s.waitMsPerMin.during)} per minute during it, ${fmtMs(s.waitMsPerMin.before)} before${s.topWait ? ` (mostly ${s.topWait})` : ''}`, `/sqlserver?server=${encodeURIComponent(s.id)}&tab=waits`);
+  for (const b of database.blocking)
+    b.fact = fact('database', `${b.server}: a blocking chain held up ${b.blocked} session${b.blocked === 1 ? '' : 's'} for up to ${fmtMs(b.waitMaxMs)}${b.statement ? ` behind "${b.statement.slice(0, 90)}"` : ''}`, '/sqlserver?tab=blocking');
+  for (const d of database.deadlocks) d.fact = fact('database', `${d.server}: a deadlock${d.title ? ` (${d.title})` : ''} ${ago(d.ts - w.from)} after this began`, '/sqlserver?tab=deadlocks');
+
+  // 5. Outbound services.
+  const dependencies = dependencyChecks(db, routes, w, before);
+  for (const d of dependencies.filter((x) => x.changed)) {
+    const fails = d.failed.during > d.failed.before + 0.05 ? `${pct(d.failed.during)} of calls failed (${pct(d.failed.before)} before)` : '';
+    const slow = d.msPerCall.during >= 2 * d.msPerCall.before && d.msPerCall.before > 0 ? `${fmtMs(d.msPerCall.during)} per call (${fmtMs(d.msPerCall.before)} before)` : '';
+    d.fact = fact('dependency', `${d.service} → ${d.host}: ${[fails, slow].filter(Boolean).join(', ')}, ${d.calls.during} calls`);
+  }
+
+  // Load.
+  const load = loadCheck(db, routes, w, before);
+  let loadFact: string | undefined;
+  if (load && load.perMin.during >= 2 * load.perMin.before && load.perMin.during - load.perMin.before >= 1) loadFact = fact('load', `${routes.map((r) => r.name).join(', ')}: ${load.perMin.during} calls per minute during it, ${load.perMin.before} before`);
+
+  // 6. The suspect.
+  const s0 = (failingGroup ? frameSuspect(db, routes, w) : null) ?? stepSuspect(ev) ?? (failingGroup ? null : frameSuspect(db, routes, w));
+  let suspect: Suspect | null = null;
+  if (s0) {
+    const where = s0.kind === 'frame' ? `${s0.file}:${s0.line}${s0.fn ? ` (${s0.fn})` : ''}` : `"${s0.step!.name}" in ${s0.step!.route}`;
+    const m = s0.step ? ev.group.members.find((x) => x.name === s0.step!.route && (x.target === 'http' || x.target === 'job')) : undefined;
+    const link = s0.error ? `/errors/${s0.error.fingerprint}` : m ? `/operations/${m.target}/${encodeURIComponent(m.service)}/${encodeURIComponent(m.name)}` : undefined;
+    suspect = { ...s0, fact: fact('suspect', `Suspect: ${where}. ${s0.why}`, link) };
+  }
+
+  // Hypotheses.
+  const hyps: Hypothesis[] = [];
+  const versionFinding = ev.standsOut.flatMap((s) => s.result.findings.map((f, i) => ({ f, id: s.facts[i] }))).find((x) => x.f.dimension === 'version');
+  const releaseIds = factsOf('release');
+  const recentRelease = ev.releases.filter((r) => r.first <= w.from + 5 * 60000 && r.first >= w.from - 2 * 3600e3).sort((a, b) => b.first - a.first)[0];
+  // A release that served these routes fine for a while before the trouble began didn't start it (a partner, data or load did).
+  const ranFine = recentRelease ? (() => {
+    let n = 0, f = 0;
+    for (const r of routes) { const x = db.get<{ n: number; f: number | null }>('SELECT COUNT(*) n, SUM(failed) f FROM traces WHERE service = ? AND name = ? AND version = ? AND ts >= ? AND ts < ?', r.service, r.name, recentRelease.version, recentRelease.first, w.from)!; n += x.n; f += x.f ?? 0; }
+    const during = routes.reduce((a, r) => { const x = db.get<{ n: number; f: number | null }>('SELECT COUNT(*) n, SUM(failed) f FROM traces WHERE service = ? AND name = ? AND ts >= ? AND ts <= ?', r.service, r.name, w.from, w.to)!; return { n: a.n + x.n, f: a.f + (x.f ?? 0) }; }, { n: 0, f: 0 });
+    const shareBefore = n ? f / n : 0, shareDuring = during.n ? during.f / during.n : 0;
+    return failingGroup && n >= 20 && shareBefore < shareDuring / 2 ? { n, minutes: Math.round((w.from - recentRelease.first) / 60000) } : null;
+  })() : null;
+  if (versionFinding && versionFinding.f.strength === 'strong' && !ranFine) hyps.push({ kind: 'release', title: `The release ${versionFinding.f.value}`, state: 'validated', why: `The unusual calls run on ${versionFinding.f.value} and the normal ones mostly don't.`, facts: [versionFinding.id, ...releaseIds].filter(Boolean) });
+  else if (recentRelease && ranFine) hyps.push({ kind: 'release', title: `The release ${recentRelease.version}`, state: 'inconclusive', why: `${recentRelease.service} ${recentRelease.version} served these calls fine for ${ranFine.minutes} min (${ranFine.n} calls) before this began.`, facts: releaseIds });
+  else if (recentRelease && suspect?.firstVersion === recentRelease.version) hyps.push({ kind: 'release', title: `The release ${recentRelease.version}`, state: 'validated', why: `${recentRelease.service} ${recentRelease.version} started serving ${ago(w.from - recentRelease.first)} before this began, and the suspect line first failed on it.`, facts: [...releaseIds, suspect.fact] });
+  else if (recentRelease) hyps.push({ kind: 'release', title: `The release ${recentRelease.version}`, state: 'inconclusive', why: `${recentRelease.service} ${recentRelease.version} started serving ${ago(w.from - recentRelease.first)} before this began, but the unusual calls aren't tied to it more than normal ones.`, facts: releaseIds });
+  else hyps.push({ kind: 'release', title: 'A release', state: 'invalidated', why: 'No release started serving in the two hours before this began.', facts: [] });
+
+  if (load) hyps.push(loadFact ? { kind: 'load', title: 'More traffic', state: 'validated', why: `Calls per minute went from ${load.perMin.before} to ${load.perMin.during}.`, facts: [loadFact] }
+    : { kind: 'load', title: 'More traffic', state: 'invalidated', why: `Traffic ${load.perMin.during < load.perMin.before * 0.67 ? 'went down' : 'was about the same'} (${load.perMin.before} → ${load.perMin.during} calls per minute).`, facts: [] });
+
+  const changedDeps = dependencies.filter((d) => d.changed);
+  if (changedDeps.length) hyps.push({ kind: 'dependency', title: `An outbound service: ${changedDeps.map((d) => d.host).join(', ')}`, state: 'validated', why: `${changedDeps.length === 1 ? 'It' : 'They'} failed more or got slower during it.`, facts: changedDeps.map((d) => d.fact!) });
+  else if (dependencies.length) hyps.push({ kind: 'dependency', title: 'An outbound service', state: 'invalidated', why: `${dependencies.map((d) => d.host).slice(0, 4).join(', ')} answered as usual.`, facts: [] });
+  else hyps.push({ kind: 'dependency', title: 'An outbound service', state: 'inconclusive', why: 'These calls make no outbound calls that were captured.', facts: [] });
+
+  const dbFacts = [...database.slowerSteps.map((s) => s.fact), ...database.servers.map((s) => s.fact), ...database.blocking.map((b) => b.fact), ...database.deadlocks.map((d) => d.fact)].filter((x): x is string => !!x);
+  if (dbFacts.length) hyps.push({ kind: 'database', title: 'The database', state: 'validated', why: [database.slowerSteps.length ? 'queries or pool waits take more time per request' : '', database.servers.some((s) => s.changed) ? 'SQL Server waited more' : '', database.blocking.length ? 'sessions were blocked' : '', database.deadlocks.length ? 'deadlocks' : ''].filter(Boolean).join('; ').replace(/^./, (c) => c.toUpperCase()) + '.', facts: dbFacts });
+  else if (database.hasData) hyps.push({ kind: 'database', title: 'The database', state: 'invalidated', why: `Queries took the same time per request${database.servers.length ? ', and SQL Server waits were normal' : ''}.`, facts: [] });
+  else hyps.push({ kind: 'database', title: 'The database', state: 'inconclusive', why: 'These calls make no database calls that were captured.', facts: [] });
+
+  const dataFinding = ev.standsOut.flatMap((s) => s.result.findings.map((f, i) => ({ f, id: s.facts[i] }))).find((x) => ['tenant', 'user', 'instance', 'env'].includes(x.f.dimension) && x.f.strength === 'strong');
+  if (dataFinding) hyps.push({ kind: 'data', title: `One ${dataFinding.f.label.toLowerCase()}: ${dataFinding.f.value}`, state: 'validated', why: `${pct(dataFinding.f.issue.n / Math.max(1, dataFinding.f.issue.of))} of the unusual calls are for it, ${pct(dataFinding.f.comparison.n / Math.max(1, dataFinding.f.comparison.of))} of the normal ones.`, facts: [dataFinding.id] });
+  else if (ev.standsOut.length) hyps.push({ kind: 'data', title: 'One tenant, user or instance', state: 'invalidated', why: 'The unusual calls are spread like the normal ones.', facts: [] });
+
+  // A slower query, pool wait or outbound call is the database's or the dependency's hypothesis, not the code's.
+  const codeSuspect = suspect && (suspect.kind === 'frame' || !['db', 'orm', 'pool', 'http'].includes(suspect.step!.kind));
+  if (suspect && codeSuspect) hyps.push({ kind: 'code', title: suspect.kind === 'frame' ? `${suspect.file}:${suspect.line}` : `"${suspect.step!.name}"`, state: suspect.confidence === 'high' ? 'validated' : 'inconclusive', why: suspect.why + '.', facts: [suspect.fact] });
+
+  // The six checks, as the page lists them.
+  const standsIds = ev.standsOut.flatMap((s) => s.facts);
+  const checks: Check[] = [
+    { step: 1, label: 'What is unusual', state: 'found', text: ev.group.plain || ev.group.title, facts: factsOf('link') },
+    { step: 2, label: 'The last release', state: hyps[0].state === 'invalidated' ? 'clear' : 'found', text: hyps[0].why, facts: hyps[0].facts },
+    { step: 3, label: 'Failing vs OK calls', state: standsIds.length ? 'found' : ev.standsOut.length || routes.length ? 'clear' : 'no_data',
+      text: ev.standsOut.find((s) => s.result.plain)?.result.plain ?? (standsIds.length ? `${standsIds.length} differences between the unusual calls and normal ones.` : 'The unusual calls look like normal ones: same releases, instances, tenants and users.'), facts: standsIds },
+    { step: 4, label: 'The database', state: dbFacts.length ? 'found' : database.hasData ? 'clear' : 'no_data', text: hyps.find((h) => h.kind === 'database')!.why, facts: dbFacts },
+    { step: 5, label: 'Outbound services', state: changedDeps.length ? 'found' : dependencies.length ? 'clear' : 'no_data', text: hyps.find((h) => h.kind === 'dependency')!.why, facts: changedDeps.map((d) => d.fact!) },
+    { step: 6, label: 'The suspect', state: suspect ? 'found' : 'no_data', text: suspect ? suspect.why + '.' : 'No line or step stands out in the failing or slow calls.', facts: suspect ? [suspect.fact] : [] },
+  ];
+
+  const validated = hyps.filter((h) => h.state === 'validated');
+  const title = ev.group.title;
+  // A traffic anomaly is explained by traffic first; otherwise what changed (a release), then what the app depends on.
+  const order: HypothesisKind[] = ev.group.members.some((m) => m.signal === 'traffic') ? ['load', 'data', 'release', 'dependency', 'database', 'code'] : ['release', 'dependency', 'database', 'data', 'load', 'code'];
+  const cause = validated.filter((h) => h.kind !== 'code').sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))[0];
+  const where = suspect && suspect.confidence !== 'low' ? (suspect.kind === 'frame' ? ` The failing calls throw from ${suspect.file}:${suspect.line}${suspect.fn ? ` (${suspect.fn})` : ''}.` : ` ${suspect.why}.`) : '';
+  const summary = cause ? `Most likely ${cause.title.charAt(0).toLowerCase() + cause.title.slice(1)}: ${cause.why.charAt(0).toLowerCase() + cause.why.slice(1)}${where}`
+    : suspect && suspect.confidence === 'high' ? `No outside cause found.${where}` : `No cause found yet: ${hyps.filter((h) => h.state === 'invalidated').map((h) => h.title.toLowerCase()).join(', ') || 'nothing'} ruled out.${where}`;
+  const state: Investigation['state'] = suspect && suspect.confidence === 'high' && (cause || !failingGroup || suspect.kind === 'frame') ? 'explained' : cause || (suspect && suspect.confidence !== 'low') ? 'partly' : 'unexplained';
+
+  return { groupId: ev.group.id, title, computed: now, summary, state, checks, hypotheses: hyps, dependencies, database, suspect, load, evidence: ev };
+}
+
+/** The anomaly group on an error group's route (open first, then the latest of the last 24 hours), to investigate it. */
+export function groupForError(db: Db, fp: string, now = Date.now()): { groupId: number; open: boolean } | null {
+  const e = db.get<{ service: string; operation: string | null }>('SELECT service, operation FROM error_groups WHERE fingerprint = ?', fp);
+  if (!e?.operation) return null;
+  const r = db.get<{ g: number; open: number }>(
+    `SELECT COALESCE(group_id, id) g, state = 'open' open FROM anomalies WHERE service = ? AND name = ? AND target IN ('http', 'job') AND state != 'pending' AND started >= ?
+     ORDER BY state = 'open' DESC, started DESC LIMIT 1`, e.service, e.operation, now - 86400e3);
+  return r ? { groupId: r.g, open: !!r.open } : null;
+}
+
+// ---------------------------------------------------------------- for an AI agent
+
+/** The investigation as Markdown, for "Copy investigation for AI" and the MCP tool: everything an agent needs to continue. */
+export function investigationMarkdown(inv: Investigation, base = ''): string {
+  const L: string[] = [];
+  const at = (ms: number) => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  L.push(`# Investigation: ${inv.title}`, '', `${at(inv.evidence.window.from)} → ${inv.evidence.window.to >= inv.computed - 60000 ? 'now (still open)' : at(inv.evidence.window.to)}`, '', `**${inv.summary}**`, '');
+  L.push('## Hypotheses', '');
+  const mark = { validated: '✅ validated', invalidated: '❌ ruled out', inconclusive: '❔ inconclusive' };
+  for (const h of inv.hypotheses) L.push(`- **${h.title}**: ${mark[h.state]}. ${h.why}${h.facts.length ? ` [${h.facts.join(', ')}]` : ''}`);
+  if (inv.suspect) {
+    const s = inv.suspect;
+    L.push('', '## Suspect', '');
+    if (s.kind === 'frame') {
+      L.push(`\`${s.file}:${s.line}\`${s.fn ? ` in \`${s.fn}\`` : ''} (${s.confidence} confidence). ${s.why}.`);
+      if (s.error) L.push('', `Error: \`${s.error.class ?? 'Error'}: ${String(s.error.message ?? '').slice(0, 200)}\``);
+      if (s.context) {
+        L.push('', '```ts');
+        s.context.lines.forEach((ln, i) => L.push(`${String(s.context!.start + i).padStart(4)}${s.context!.start + i === s.line ? ' ▶' : '  '} ${ln}`));
+        L.push('```');
+      }
+    } else L.push(`${s.why} (${s.confidence} confidence).`);
+  }
+  L.push('', '## Facts', '');
+  for (const f of inv.evidence.facts) L.push(`- ${f.id}: ${f.text}${f.link ? ` (${base}${f.link})` : ''}`);
+  L.push('', '## Continue', '', `The Obzerver MCP server has the data: \`get_investigation\` with groupId ${inv.groupId}, \`get_trace\` for the sample traces, \`get_error\` for the error group.`,
+    'Confirm the cause from the facts before changing code, and say which facts the change addresses.');
+  return L.join('\n');
+}

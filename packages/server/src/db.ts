@@ -317,6 +317,9 @@ export class Db {
     }
     if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
     this.raw = new DatabaseSync(file);
+    // Before anything else: switching to WAL needs a lock, and another connection (a previous server's checkpoint
+    // thread finishing, a backup) may hold it for a moment. Without this the open fails at once with "database is locked".
+    this.raw.exec('PRAGMA busy_timeout = 10000;');
     this.raw.exec(SCHEMA);
     this.migrate();
     if (file !== ':memory:') {

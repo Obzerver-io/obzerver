@@ -19,6 +19,7 @@ import Traces from './pages/Traces';
 import Errors from './pages/Errors';
 import Secrets from './pages/Secrets';
 import ErrorGroup from './pages/ErrorGroup';
+import InvestigationPage from './pages/Investigation';
 import Logs from './pages/Logs';
 import UsagePage from './pages/Usage';
 import { FeatureGate } from './components/Plan';
@@ -125,6 +126,7 @@ function App() {
             <Route path="traces/:traceId" element={<TraceRedirect />} />
             <Route path="map" element={<ServiceMap />} />
             <Route path="anomalies" element={<Anomalies />} />
+            <Route path="investigations/:id" element={<InvestigationPage />} />
             <Route path="errors" element={<Errors />} />
             <Route path="secrets" element={<Secrets />} />
             <Route path="errors/:fp" element={<ErrorGroup />} />

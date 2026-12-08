@@ -1,13 +1,12 @@
 // Anomalies found without rules (server: anomalies.ts): a row for the feed, and a banner for the page of the
 // thing that is unusual (a route, a job, a query).
-import { useState, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Microscope, Activity, Cpu, Database, Gauge, Hourglass, MemoryStick, Radar, Timer, TrendingDown, TrendingUp, Turtle } from 'lucide-react';
+import { ChevronRight, Microscope, Activity, Cpu, Database, Gauge, Hourglass, MemoryStick, Radar, Timer, TrendingDown, TrendingUp, Turtle } from 'lucide-react';
 import { useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { ms, num } from '../lib/format';
 import { Ago, StateTag } from './ui';
-import { EvidencePanel } from './Investigate';
 
 export interface Anomaly {
   id: number; signal: 'latency' | 'errors' | 'traffic' | 'rate_limited' | 'query_latency' | 'pool_wait' | 'cpu' | 'event_loop' | 'memory'; label: string; unit: string;
@@ -116,13 +115,14 @@ const lagText = (ms: number) => (ms < 60000 ? 'same minute' : ms < 3600e3 ? `+${
 
 /** Several anomalies that became unusual together: what started first, the order, and what ties each to the others. */
 export function AnomalyGroupCard({ g, focus }: { g: AnomalyGroup; focus?: number | null }) {
-  const [open, setOpen] = useState(false);
+  const nav = useNavigate();
+  const qs = useLinkQS();
+  // 0.26.0: the investigation page (six checks, hypotheses, the suspect), instead of the evidence inline.
   const investigate = (
     <div className="border-t border-line">
-      <button type="button" onClick={() => setOpen((x) => !x)} className="w-full flex items-center gap-2 px-4 py-2.5 text-[12.5px] text-ink2 hover:text-ink hover:bg-[#1b1b23]">
-        <Microscope size={13} />{open ? 'Hide the evidence' : 'Investigate: the evidence for why'}{open ? <ChevronDown size={13} className="ml-auto" /> : <ChevronRight size={13} className="ml-auto" />}
+      <button type="button" onClick={() => nav(qs(`/investigations/${g.id}`))} className="w-full flex items-center gap-2 px-4 py-2.5 text-[12.5px] text-ink2 hover:text-ink hover:bg-[#1b1b23]">
+        <Microscope size={13} />Investigate: six checks, the likely cause and the suspect line<ChevronRight size={13} className="ml-auto" />
       </button>
-      {open && <EvidencePanel groupId={g.id} />}
     </div>
   );
   if (g.members.length === 1) return <section className="card overflow-hidden"><AnomalyRow a={g.members[0]} highlight={g.members[0].id === focus} />{investigate}</section>;

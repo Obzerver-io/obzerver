@@ -2,6 +2,35 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.26.0
+
+Incident investigation: from "checkout errors are up" to the release, the line and what was ruled out.
+
+### Added
+- **Investigate** on an anomaly opens its **incident investigation** (`/investigations/:id`). Six checks, computed from the data with no AI and in well under a second:
+  1. What is unusual.
+  2. The last release.
+  3. Failing vs OK calls.
+  4. The database.
+  5. Outbound services.
+  6. The suspect.
+- **Hypotheses**: a release, more traffic, an outbound service, the database, one tenant/user/instance, the code. Each is validated, ruled out or inconclusive, and cites numbered facts. Ruled-out ones are shown. On top, one sentence with the most likely cause.
+- **The suspect**: the line of the app's own code the failing calls throw from, with its source (the line highlighted), the error, the share of failing calls and the release it first failed on. For a slowdown, the step that added the most time per request.
+- **The database check** covers queries and pool waits per request, plus SQL Server waits, blocking and deadlocks. SQL Server only counts for apps that call it in these routes.
+- **The outbound services check** gives failures and time per call per host, before vs during.
+- **Release check rule**: a release that served the same calls fine before the trouble began is only inconclusive.
+- **Copy investigation for AI**: the investigation as Markdown for a coding agent. The `get_investigation` MCP tool returns the same.
+- **Investigate** on an error group, when an anomaly on its route opened in the last 24 hours.
+- Anomaly alerts link to the investigation and end with its verdict.
+- The demo has the 1.5.0 coupon bug as an anomaly; its investigation finds the release and `CheckoutService.applyCoupon`.
+- `docs/investigation.md`.
+
+### Changed
+- *Investigate* on an anomaly opens the investigation page instead of the evidence inline; the evidence is at its bottom.
+
+### Fixed
+- Opening a database another connection briefly held (a restarted server's checkpoint still finishing) could fail at once with "database is locked": the busy timeout is now set before switching to WAL.
+
 ## v0.25.4
 
 Redaction before storage: on by default, per signal, and with no debugging cost.

@@ -20,6 +20,7 @@ import { createIngest, type Ingest } from './ingest.js';
 import * as A from './anomalies.js';
 import * as C from './correlate.js';
 import * as I from './investigate.js';
+import * as INV from './investigation.js';
 import * as DS from './dbservers.js';
 import * as MS from './mssql.js';
 import * as DL from './mssqldeadlock.js';
@@ -320,7 +321,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, dbservers: DS, mssql: MS, mssqldeadlock: DL, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, investigation: INV, dbservers: DS, mssql: MS, mssqldeadlock: DL, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
   const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
     reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
 
@@ -685,6 +686,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/anomalies/groups', async (req) => await read('correlate', 'anomalyGroups', w(req.query), { state: req.query.state }));
   // Investigation: evidence for an anomaly group, what stands out, and whether a release fixed an error.
   app.get<{ Params: { id: string } }>('/api/anomalies/groups/:id/evidence', async (req, reply) => await read('investigate', 'evidence', Number(req.params.id)) ?? notFound(reply));
+  // 0.26.0: the incident investigation of an anomaly group: six checks, hypotheses, the suspect, and the Markdown an
+  // AI agent continues from ("Copy investigation for AI").
+  app.get<{ Params: { id: string } }>('/api/anomalies/groups/:id/investigation', async (req, reply) => {
+    const inv = await read<INV.Investigation | null>('investigation', 'investigation', Number(req.params.id));
+    if (!inv) return reply.code(404).send({ error: 'No such anomaly group' });
+    return { ...inv, markdown: INV.investigationMarkdown(inv, originOf(req, config.publicUrl) ?? '') };
+  });
+  app.get<{ Params: { fp: string } }>('/api/errors/:fp/investigation', async (req) => ({ group: await read('investigation', 'groupForError', req.params.fp) }));
   app.get<{ Params: { id: string } }>('/api/anomalies/:id/standsout', async (req, reply) => await read('investigate', 'anomalyStandsOutById', Number(req.params.id)) ?? notFound(reply));
   app.get<WQ & { Params: { fp: string } }>('/api/errors/:fp/standsout', async (req, reply) => await read('investigate', 'errorStandsOut', w(req.query), req.params.fp) ?? notFound(reply));
   app.get<{ Params: { fp: string } }>('/api/errors/:fp/fixes', async (req) => await read('investigate', 'releaseFixes', req.params.fp));

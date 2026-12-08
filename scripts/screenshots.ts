@@ -165,10 +165,22 @@ async function main() {
     const pool = page.locator('section.card', { hasText: 'Calls are waiting for a free database connection' });
     const grouped = pool.filter({ hasText: 'things unusual together' });
     const card = (await grouped.count()) ? grouped.first() : pool.first();
+    // 0.26.0: Investigate opens the investigation page; its evidence is at the bottom.
     await card.getByRole('button', { name: /Investigate/ }).click();
+    await page.waitForURL(/\/investigations\//);
     await wait(1500);
-    await card.evaluate((el: DomEl) => el.scrollIntoView({ block: 'start' }));
+    await page.getByText('Evidence', { exact: true }).first().evaluate((el: DomEl) => el.scrollIntoView({ block: 'start' }));
   });
+  // 0.26.0: the incident investigation of the 1.5.0 coupon bug: the verdict, six checks, hypotheses; then the suspect line.
+  const groups = await (await fetch(`${BASE}/api/anomalies/groups?from=${Date.now() - 86400e3}&to=${Date.now()}`)).json() as Array<{ id: number; members: Array<{ signal: string; name: string }> }>;
+  const coupon = groups.find((g) => g.members.some((m) => m.signal === 'errors' && m.name === 'POST /checkout'));
+  if (coupon) {
+    await shot('investigation', `/investigations/${coupon.id}?range=24h`);
+    await shot('investigation-suspect', `/investigations/${coupon.id}?range=24h`, async () => {
+      await page.locator('#suspect').evaluate((el: DomEl) => el.scrollIntoView({ block: 'center' }));
+      await wait(300);
+    });
+  }
   await shot('error-stands-out', '/errors/a1c0ffee00000001?range=24h', async () => {
     // The page scrolls inside its main area: centring "What stands out" keeps the chart above and the fixes below.
     await page.getByText('What stands out').first().evaluate((el: DomEl) => {
