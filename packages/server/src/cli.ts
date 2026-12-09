@@ -36,7 +36,9 @@ Usage:
                                             create a key and print it (only shown once)
   obzerver keys revoke <id> [--project <slug>]
   obzerver mcp-token [--project <slug>]     replace a project's MCP token and print the new one
-  obzerver password [--set <password>]      set a new dashboard password (a generated one by default)
+  obzerver password [--set <password>]      set a new dashboard password (a generated one by default; before the first account)
+  obzerver users                            list the accounts
+  obzerver users reset <email>              print a link to set a new password (when someone is locked out)
   obzerver projects                         list projects
   obzerver version
 
@@ -135,7 +137,25 @@ if (cmd === 'mcp-token') {
   await done();
 }
 
+// 0.27.0: the people who sign in, and a way back in for anyone locked out (the server's owner runs this on the server).
+if (cmd === 'users') {
+  const sub = args[1];
+  const base = srv.config.publicUrl || `http://localhost:${srv.config.port}`;
+  if (sub === 'reset') {
+    const email = args[2];
+    const u = email ? srv.accounts.byEmail(email) : null;
+    if (!u) { console.error(email ? `No account for ${email}. \`obzerver users\` lists them.` : 'Usage: obzerver users reset <email>'); await done(1); }
+    console.log(`Link to set a new password for ${u!.email} (works once, for 24 hours):\n\n  ${base}/reset/${srv.accounts.resetLink(u!.id, null)}\n`);
+    await done();
+  }
+  const users = srv.accounts.list();
+  if (!users.length) console.log('No accounts yet: the first person to open the dashboard creates the owner account.');
+  for (const u of users) console.log(`${u.email.padEnd(32)} ${u.name.padEnd(24)} ${u.role}${u.disabled ? ' (disabled)' : ''}${u.lastLogin ? `  last sign-in ${new Date(u.lastLogin).toISOString().slice(0, 16).replace('T', ' ')}` : ''}`);
+  await done();
+}
+
 if (cmd === 'password') {
+  if (srv.accounts.count() > 0) { console.error('People sign in with their own accounts now. For a way back in: obzerver users reset <email>'); await done(1); }
   const pw = flagStr('set') ?? newPassword();
   if (pw.length < 8) { console.error('Use at least 8 characters.'); await done(1); }
   setSetting(srv.projects.root, 'password_hash', hashSecret(pw));
@@ -162,7 +182,9 @@ await srv.listen();
 if (flag('seed')) await seed();
 const url = srv.config.publicUrl || `http://localhost:${srv.config.port}`;
 const first = srv.projects.firstSecrets('default');
-const pw = srv.generatedPassword
+const pw = srv.accounts.count() > 0
+  ? `Sign in with your account (${srv.accounts.count()} account${srv.accounts.count() === 1 ? '' : 's'}; locked out? obzerver users reset <email>).${process.env.OBZERVER_PASSWORD ? '\n  OBZERVER_PASSWORD is no longer used for signing in now that accounts exist.' : ''}`
+  : srv.generatedPassword
   ? `Dashboard password  ${srv.generatedPassword}
   (generated and shown once; set your own with OBZERVER_PASSWORD, or run \`obzerver password\`)`
   : srv.passwordSource === 'none'

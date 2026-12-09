@@ -2,7 +2,7 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn } from 'lucide-react';
+import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
@@ -10,6 +10,7 @@ import { EnvPicker, useAppsInEnv } from './EnvPicker';
 import { ScopePicker } from './Scope';
 import { AppFrameworks, webFrameworkText } from './Frameworks';
 import { UsageBanner, pctText } from './Plan';
+import { useAuth, signOut, initials } from '../lib/auth';
 import type { PlanFeature } from '../lib/ctx';
 import { useEffect, useId, useState } from 'react';
 import { Input, Select } from './form';
@@ -303,6 +304,8 @@ function AdvancedLayout() {
           <NavLink to={link('/settings')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
             <Settings size={15} /> Settings
           </NavLink>
+          {/* 0.27.0: who is signed in. */}
+          <AccountChip />
         </div>
       </aside>
       <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen ? 480 : 0 }}>
@@ -380,5 +383,25 @@ function ConnectButton({ noApps, compact, tall }: { noApps: boolean; compact: bo
     <NavLink to={link('/setup')} className={({ isActive }) => `btn ${noApps ? 'btn-primary' : ''} ${isActive ? 'btn-on' : ''} ${tall ? 'h-8' : ''} ${compact ? 'px-2' : ''}`} title="Connect an app" aria-label="Connect an app">
       <Plug size={13} />{!compact && 'Connect an app'}
     </NavLink>
+  );
+}
+
+/** 0.27.0: the signed-in account at the bottom of the sidebar: your account page, and signing out. */
+function AccountChip() {
+  const { auth } = useAuth();
+  const link = useLinkQS();
+  const u = auth?.user;
+  if (!u) return null;
+  return (
+    <div className="flex items-center gap-1 mt-1 pt-2 border-t border-line">
+      <NavLink to={link('/account')} title="Your account" className={({ isActive }) => `flex-1 min-w-0 flex items-center gap-2.5 h-[34px] px-2 rounded-md ${isActive ? 'bg-[#1d1d27]' : 'hover:bg-[#16161e]'}`}>
+        <span className="w-[22px] h-[22px] rounded-full grid place-items-center text-[10.5px] font-semibold bg-[rgba(255,61,127,.15)] text-brand shrink-0">{initials(u.name)}</span>
+        <span className="min-w-0 flex flex-col leading-tight">
+          <span className="text-[12.5px] text-ink truncate">{u.name}</span>
+          <span className="text-[11px] text-mute truncate">{u.email}</span>
+        </span>
+      </NavLink>
+      <button className="btn btn-ghost h-8 px-2 shrink-0" title="Sign out" aria-label="Sign out" onClick={signOut}><LogOut size={14} /></button>
+    </div>
   );
 }

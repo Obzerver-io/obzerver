@@ -41,6 +41,7 @@ import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule, simpleRelea
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
+import { Accounts, AccountError, type User } from './accounts.js';
 import { AiMeter, type AiLimits } from './aiusage.js';
 import { IngestQueue } from './ingestqueue.js';
 import { Reader } from './reader.js';
@@ -124,6 +125,8 @@ export interface ObzerverServer {
   alerts: Alerts;
   /** 0.25.4: redaction before storage (rules, pseudonym secrets for search). */
   redaction: Redaction;
+  /** 0.27.0: the people who sign in. */
+  accounts: Accounts;
   /** Ingest into the default project. */
   ingest: Ingest;
   projects: Projects;
@@ -339,15 +342,27 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   }
   const passwordSource: ObzerverServer['passwordSource'] = config.password ? 'env' : storedHash ? 'stored' : 'none';
   const pwHash = config.password ? hashSecret(config.password) : storedHash;
-  const authOn = !!pwHash;
+  // 0.27.0: accounts. Until the first one exists, the dashboard password (if any) is how people sign in; from then on,
+  // only accounts are: the password can then still prove who may create the owner, nothing more.
+  const accounts = new Accounts(root);
+  const legacyOn = !!pwHash;
+  const authOn = (): boolean => legacyOn || accounts.count() > 0;
   const sign = (exp: number | string): string => `${exp}.${crypto.createHmac('sha256', secret + (pwHash ?? '')).update(String(exp)).digest('hex')}`;
-  const validSession = (cookie: string | undefined): boolean => {
-    const m = cookie ? /(?:^|;\s*)obz_session=([^;]+)/.exec(cookie) : null;
-    if (!m) return false;
-    const [exp] = m[1].split('.');
+  const cookieToken = (cookie: string | undefined): string | null => (cookie ? /(?:^|;\s*)obz_session=([^;]+)/.exec(cookie)?.[1] ?? null : null);
+  const validLegacy = (t: string | null): boolean => {
+    if (!t || !legacyOn) return false;
+    const [exp] = t.split('.');
     const expected = sign(exp);
-    return Number(exp) > Date.now() && m[1].length === expected.length && crypto.timingSafeEqual(Buffer.from(m[1]), Buffer.from(expected));
+    return Number(exp) > Date.now() && t.length === expected.length && crypto.timingSafeEqual(Buffer.from(t), Buffer.from(expected));
   };
+  /** Who a request is: a signed-in user, the legacy password session (before the first account), or nobody. */
+  const whoIs = (req: FastifyRequest): { user: User; sessionId: string } | { legacy: true } | null => {
+    const t = cookieToken(req.headers.cookie);
+    if (accounts.count() > 0) return accounts.session(t);
+    return validLegacy(t) ? { legacy: true } : null;
+  };
+  const userOf = (req: FastifyRequest): User | null => (req as FastifyRequest & { obzUser?: User }).obzUser ?? null;
+  const sessionCookie = (t: string, maxAge: number) => `obz_session=${t}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAge}${config.publicUrl?.startsWith('https:') ? '; Secure' : ''}`;
 
   // Rate limits: password guesses per address, wrong keys per address, and requests per key.
   const limits = {
@@ -367,7 +382,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const lastUsed = new Map<string, number>();
 
   // Read keys: GET-only access to one project's data, never to settings, keys, projects or alert channels.
-  const READ_KEY_DENIED = ['/api/settings', '/api/projects', '/api/simple/alerts', '/api/alerts', '/api/ai'];
+  const READ_KEY_DENIED = ['/api/settings', '/api/projects', '/api/simple/alerts', '/api/alerts', '/api/ai', '/api/account', '/api/team'];
   const bearerOf = (req: FastifyRequest) => (req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
 
   app.addHook('onRequest', async (req, reply) => {
@@ -390,7 +405,10 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       (req as FastifyRequest & { keyProject?: string }).keyProject = k.slug;
       return;
     }
-    if (authOn && !validSession(req.headers.cookie)) return reply.code(401).send({ error: 'unauthorized' });
+    if (!authOn()) return;
+    const who = whoIs(req);
+    if (!who) return reply.code(401).send({ error: 'unauthorized' });
+    if ('user' in who) Object.assign(req, { obzUser: who.user, obzSession: who.sessionId });
   });
 
   // Plan features: Logs and Alerts need Pro, SLOs need Scale (Self-hosted has everything).
@@ -458,20 +476,173 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
 
-  app.get('/api/auth', async (req) => ({ required: authOn, ok: !authOn || validSession(req.headers.cookie) }));
-  app.post<{ Body: { password?: string } }>('/api/auth/login', async (req, reply) => {
+  // ---------------------------------------------------------------- 0.27.0: sign-in, first account, links
+  const publicUser = (u: User) => ({ id: u.id, email: u.email, name: u.name, role: u.role });
+  const mailReady = () => !!mailConfig(root).url;
+  const linkTo = (req: FastifyRequest, path: string) => `${originOf(req, config.publicUrl) ?? ''}${path}`;
+  const accountError = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof AccountError) return reply.code(e.status).send({ error: e.message });
+    throw e;
+  };
+  const signIn = (req: FastifyRequest, reply: FastifyReply, u: User) => {
+    const s = accounts.startSession(u.id, { userAgent: String(req.headers['user-agent'] || ''), ip: req.ip });
+    reply.header('set-cookie', sessionCookie(s.token, s.maxAge));
+  };
+  /** Email a link when SMTP is set up; the link is returned either way, to pass on by hand. */
+  const mailLink = async (to: string, subject: string, text: string, link: string): Promise<boolean> => {
+    if (!mailReady()) return false;
+    try {
+      await sendMail(root, { to: [to], subject, text: `${text}\n\n${link}\n`, html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p><p><a href="${link}">${link}</a></p>` });
+      return true;
+    } catch { return false; }
+  };
+
+  app.get('/api/auth', async (req) => {
+    const who = whoIs(req);
+    const users = accounts.count();
+    return {
+      required: authOn(), ok: !authOn() || !!who,
+      // No account yet: the first one is created by whoever is here (and on a server with a dashboard password, knows it).
+      setup: users === 0, legacy: legacyOn && users === 0,
+      user: who && 'user' in who ? publicUser(who.user) : null,
+    };
+  });
+  app.post<{ Body: { email?: string; password?: string } }>('/api/auth/login', async (req, reply) => {
     const wait = limits.login.peek(req.ip);
     if (wait) return tooMany(reply, wait);
-    const given = Buffer.from(hashSecret(String(req.body?.password || '')));
-    if (!authOn || crypto.timingSafeEqual(given, Buffer.from(pwHash!))) {
+    const password = String(req.body?.password || '');
+    if (accounts.count() > 0) {
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const byEmail = limits.login.peek(`email:${email}`);
+      if (byEmail) return tooMany(reply, byEmail);
+      const u = accounts.check(email, password);
+      if (u) { limits.login.reset(req.ip); limits.login.reset(`email:${email}`); signIn(req, reply, u); return { ok: true, user: publicUser(u) }; }
+      limits.login.take(req.ip); limits.login.take(`email:${email}`);
+      return reply.code(401).send({ ok: false, error: 'Wrong email or password' });
+    }
+    const given = Buffer.from(hashSecret(password));
+    if (!legacyOn || crypto.timingSafeEqual(given, Buffer.from(pwHash!))) {
       limits.login.reset(req.ip);
-      reply.header('set-cookie', `obz_session=${sign(Date.now() + 30 * 86400e3)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 86400}`);
+      reply.header('set-cookie', sessionCookie(sign(Date.now() + 30 * 86400e3), 30 * 86400));
       return { ok: true };
     }
     limits.login.take(req.ip);
     return reply.code(401).send({ ok: false, error: 'Wrong password' });
   });
-  app.post('/api/auth/logout', async (_req, reply) => { reply.header('set-cookie', 'obz_session=; Path=/; Max-Age=0'); return { ok: true }; });
+  app.post<{ Body: { email?: string; name?: string; password?: string; currentPassword?: string } }>('/api/auth/setup', async (req, reply) => {
+    if (accounts.count() > 0) return reply.code(409).send({ error: 'The first account already exists. Sign in, or ask an owner for an invite.' });
+    if (legacyOn && !validLegacy(cookieToken(req.headers.cookie))) {
+      const wait = limits.login.peek(req.ip);
+      if (wait) return tooMany(reply, wait);
+      const given = Buffer.from(hashSecret(String(req.body?.currentPassword || '')));
+      if (!crypto.timingSafeEqual(given, Buffer.from(pwHash!))) { limits.login.take(req.ip); return reply.code(401).send({ error: 'Enter the current dashboard password to create the first account.' }); }
+    }
+    try {
+      const u = accounts.create(String(req.body?.email || ''), String(req.body?.name || ''), String(req.body?.password || ''), 'owner');
+      signIn(req, reply, u);
+      return { ok: true, user: publicUser(u) };
+    } catch (e) { return accountError(reply, e); }
+  });
+  app.post('/api/auth/logout', async (req, reply) => {
+    accounts.endSession(cookieToken(req.headers.cookie));
+    reply.header('set-cookie', 'obz_session=; Path=/; Max-Age=0');
+    return { ok: true };
+  });
+  // Invite and reset links: what they are (nothing used up by looking), then using them.
+  app.get<{ Params: { kind: string; token: string } }>('/api/auth/link/:kind/:token', async (req, reply) => {
+    const kind = req.params.kind === 'reset' ? 'reset' : req.params.kind === 'invite' ? 'invite' : null;
+    const l = kind ? accounts.peek(kind, req.params.token) : null;
+    return l ? { kind, email: l.email } : reply.code(410).send({ error: `This ${kind ?? ''} link has expired or was already used. Ask for a new one.`.replace('  ', ' ') });
+  });
+  app.post<{ Params: { token: string }; Body: { name?: string; password?: string } }>('/api/auth/invite/:token', async (req, reply) => {
+    try {
+      const u = accounts.acceptInvite(req.params.token, String(req.body?.name || ''), String(req.body?.password || ''));
+      signIn(req, reply, u);
+      return { ok: true, user: publicUser(u) };
+    } catch (e) { return accountError(reply, e); }
+  });
+  app.post<{ Params: { token: string }; Body: { password?: string } }>('/api/auth/reset/:token', async (req, reply) => {
+    try {
+      const u = accounts.reset(req.params.token, String(req.body?.password || ''));
+      signIn(req, reply, u);
+      return { ok: true, user: publicUser(u) };
+    } catch (e) { return accountError(reply, e); }
+  });
+
+  // ---------------------------------------------------------------- your account
+  const needUser = (req: FastifyRequest, reply: FastifyReply): User | null => {
+    const u = userOf(req);
+    if (!u) { reply.code(403).send({ error: accounts.count() ? 'Sign in with your account.' : 'Create the first account first (Settings → Team).' }); return null; }
+    return u;
+  };
+  app.get('/api/account', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    return { user: publicUser(u), sessions: accounts.sessions(u.id, (req as FastifyRequest & { obzSession?: string }).obzSession ?? null) };
+  });
+  app.post<{ Body: { current?: string; next?: string } }>('/api/account/password', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    if (!accounts.check(u.email, String(req.body?.current || ''))) return reply.code(401).send({ error: 'Your current password is not right.' });
+    try {
+      accounts.setPassword(u.id, String(req.body?.next || ''));
+      // Every other device signs in again with the new password.
+      const signedOut = accounts.revokeOthers(u.id, (req as FastifyRequest & { obzSession?: string }).obzSession ?? '');
+      return { ok: true, signedOut };
+    } catch (e) { return accountError(reply, e); }
+  });
+  app.delete<{ Params: { id: string } }>('/api/account/sessions/:id', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    return accounts.revoke(u.id, req.params.id) ? { ok: true } : reply.code(404).send({ error: 'No such session' });
+  });
+  app.post('/api/account/sessions/revoke-others', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    return { ok: true, signedOut: accounts.revokeOthers(u.id, (req as FastifyRequest & { obzSession?: string }).obzSession ?? '') };
+  });
+
+  // ---------------------------------------------------------------- the team (owners)
+  const needOwner = (req: FastifyRequest, reply: FastifyReply): User | null => {
+    const u = needUser(req, reply); if (!u) return null;
+    if (u.role !== 'owner') { reply.code(403).send({ error: 'Only an owner can manage the team.' }); return null; }
+    return u;
+  };
+  app.get('/api/team', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    return { users: accounts.list(), invites: u.role === 'owner' ? accounts.invites() : [], emailReady: mailReady(), canManage: u.role === 'owner', you: u.id };
+  });
+  app.post<{ Body: { email?: string } }>('/api/team/invites', async (req, reply) => {
+    const u = needOwner(req, reply); if (!u) return;
+    try {
+      const { token, invite } = accounts.invite(String(req.body?.email || ''), 'member', u.id);
+      const link = linkTo(req, `/invite/${token}`);
+      const emailed = await mailLink(invite.email, `${u.name} invited you to Obzerver`, `${u.name} invited you to Obzerver. Create your account with this link (it works once, for 7 days):`, link);
+      return { ok: true, invite, link, emailed };
+    } catch (e) { return accountError(reply, e); }
+  });
+  app.delete<{ Params: { id: string } }>('/api/team/invites/:id', async (req, reply) => {
+    if (!needOwner(req, reply)) return;
+    return accounts.cancelInvite(Number(req.params.id)) ? { ok: true } : reply.code(404).send({ error: 'No such invite' });
+  });
+  app.post<{ Params: { id: string } }>('/api/team/:id/reset', async (req, reply) => {
+    const u = needOwner(req, reply); if (!u) return;
+    try {
+      const target = accounts.get(Number(req.params.id));
+      const link = linkTo(req, `/reset/${accounts.resetLink(Number(req.params.id), u.id)}`);
+      const emailed = target ? await mailLink(target.email, 'Set a new Obzerver password', `${u.name} sent you a link to set a new password for Obzerver (it works once, for 24 hours):`, link) : false;
+      return { ok: true, link, emailed };
+    } catch (e) { return accountError(reply, e); }
+  });
+  app.post<{ Params: { id: string }; Body: { disabled?: boolean; role?: string } }>('/api/team/:id', async (req, reply) => {
+    const u = needOwner(req, reply); if (!u) return;
+    const id = Number(req.params.id);
+    try {
+      if (typeof req.body?.disabled === 'boolean') accounts.setDisabled(id, req.body.disabled);
+      if (req.body?.role === 'owner' || req.body?.role === 'member') accounts.setRole(id, req.body.role);
+      return { ok: true, user: accounts.get(id) };
+    } catch (e) { return accountError(reply, e); }
+  });
+  app.delete<{ Params: { id: string } }>('/api/team/:id', async (req, reply) => {
+    if (!needOwner(req, reply)) return;
+    try { accounts.remove(Number(req.params.id)); return { ok: true }; } catch (e) { return accountError(reply, e); }
+  });
 
   // ---------------------------------------------------------------- ingest
   type IngestReq = FastifyRequest & { ingestKey?: KeyMatch | null };
@@ -967,7 +1138,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       retentionDays: usage.retentionDays(config.retentionDays),
       history: historyInfo(db, historyCfg()),
       email: (() => { const m = mailConfig(root); return { configured: !!m.url, source: m.source, smtp: maskSmtpUrl(m.url), from: m.from }; })(),
-      passwordProtected: authOn,
+      passwordProtected: authOn(),
+      accounts: accounts.count(),
       passwordSource,
       openIngest: config.openIngest,
     };
@@ -1080,8 +1252,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (!question) return reply.code(400).send({ error: 'Ask a question' });
     if (question.length > 4000) return reply.code(400).send({ error: 'Keep the question under 4,000 characters' });
     // Who is asking, for the per-hour limit: the signed-in browser's session, or its address without a password.
-    const session = /(?:^|;\s*)obz_session=([^;]+)/.exec(req.headers.cookie || '')?.[1];
-    const block = aiMeter.check(session ? `s:${crypto.createHash('sha256').update(session).digest('hex').slice(0, 24)}` : `ip:${req.ip}`);
+    const session = cookieToken(req.headers.cookie);
+    const asker = userOf(req);
+    const block = aiMeter.check(asker ? `u:${asker.id}` : session ? `s:${crypto.createHash('sha256').update(session).digest('hex').slice(0, 24)}` : `ip:${req.ip}`);
     if (block) {
       if (block.retryAfter) reply.header('retry-after', String(block.retryAfter));
       return reply.code(block.status).send({ error: block.error, limit: block.kind });
@@ -1150,7 +1323,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db: root, config, alerts, ingest, redaction, projects, usage, aiMeter, ingestQueue, sqlserver, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
+    app, db: root, config, alerts, ingest, redaction, accounts, projects, usage, aiMeter, ingestQueue, sqlserver, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');

@@ -12,6 +12,7 @@ import { Link } from 'react-router-dom';
 export { SetupSnippets } from './Setup';
 
 import { RedactionCard } from '../components/RedactionCard';
+import { TeamCard } from '../components/TeamCard';
 
 export default function SettingsPage() {
   const link = useLinkQS();
@@ -25,6 +26,8 @@ export default function SettingsPage() {
     <div className="flex flex-col gap-4">
       <PageHeader icon={<SettingsIcon size={18} className="text-brand" />} title="Settings" sub={`Collector at ${serverOrigin(data.endpoint)} · data kept for ${data.retentionDays} days${data.passwordProtected ? ' · dashboard password protected' : ''}`}
         right={<Link to={link('/projects')} className="text-[12px] text-ink2 hover:text-ink">Settings for project <b className="text-ink">{project?.name ?? '…'}</b></Link>} />
+      {/* 0.27.0: who signs in. */}
+      <TeamCard />
       <KeysCard keys={data.keys} endpoint={serverOrigin(data.endpoint)} ingestRate={data.ingestRate} reload={reload} />
       <Link to={link('/setup')} className="-mt-2 self-start text-[12.5px] link inline-flex items-center gap-1.5"><Plug size={13} />How do I connect an app? Setup for Node.js, Python, .NET, Java, Go and Next.js →</Link>
       {data.history && (

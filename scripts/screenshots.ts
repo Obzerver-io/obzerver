@@ -352,6 +352,30 @@ async function main() {
     await wait(300);
   });
 
+  // 0.27.0: accounts. The owner is created here (from now on everything needs signing in), a colleague joins by invite,
+  // another invite waits; then Team, your account, and the sign-in page a signed-out browser gets.
+  // Back to the demo's own plan (the Usage shots above switched to Free), so these pages look like every other one.
+  await fetch(`${BASE}/api/usage`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plan: 'self-hosted' }) });
+  const post = (url: string, data: Json) => page.request.post(BASE + url, { data });
+  await post('/api/auth/setup', { name: 'Dana Levi', email: 'dana@acme.io', password: 'correct horse battery' });
+  const inv = await (await post('/api/team/invites', { email: 'yossi@acme.io' })).json() as { link: string };
+  const guest = await browser.newContext();
+  await guest.request.post(`${BASE}/api/auth/invite/${inv.link.split('/invite/')[1]}`, { data: { name: 'Yossi Cohen', password: 'harbor lantern eleven' } });
+  await guest.close();
+  await post('/api/team/invites', { email: 'noa@acme.io' });
+  await shot('team', '/settings?mode=advanced', async () => {
+    await page.locator('#team').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+    await page.mouse.wheel(0, -16);
+    await wait(300);
+  });
+  await shot('account', '/account?mode=advanced');
+  const out2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await out2.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+  await wait(800);
+  console.log(`  sign-in.png ${await keep(path.join(out, 'sign-in.png'), await out2.screenshot())}`);
+  await out2.goto(`${BASE}/invite/not-a-real-token`, { waitUntil: 'networkidle' });
+  await out2.close();
+
   await browser.close();
   stop();
   fs.rmSync(dir, { recursive: true, force: true });

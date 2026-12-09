@@ -240,7 +240,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.4`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.27.0`), the minor line (`0.27`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -248,7 +248,7 @@ docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   ghcr.io/kfiross/obzerver:0.20
 ```
 
-Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. Set a new password with `docker exec obzerver node dist/cli.js password`.
+Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. The first person to open the dashboard uses it to create the **owner account** (0.27.0); from then on everyone signs in with their own account. Locked out: `docker exec obzerver node dist/cli.js users reset <email>` prints a link to set a new password.
 
 Or with compose, without cloning anything (settings via env or a `.env` file next to it):
 
@@ -258,7 +258,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.26.4`.
+- **Pinning a version:** `OBZERVER_VERSION=0.27.0`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -333,7 +333,7 @@ GraphQL: every GraphQL server for Express and Fastify runs operations through gr
 | `PORT` | `4319` | |
 | `OBZERVER_DB` | `./.obzerver/obzerver.db` (`/data/obzerver.db` in Docker) | SQLite file |
 | `HOST` | `0.0.0.0` | Listen address. On `127.0.0.1`/`localhost` the dashboard needs no password |
-| `OBZERVER_PASSWORD` | generated | Dashboard and API password (session cookie). Unset: `obzerver start` generates one, prints it once and keeps its hash; `obzerver password` sets a new one. `off` leaves the dashboard open |
+| `OBZERVER_PASSWORD` | generated | The dashboard password **until the first account exists** (0.27.0): it signs people in, and proves who may create the owner account. Unset: `obzerver start` generates one, prints it once and keeps its hash; `obzerver password` sets a new one. `off` leaves the dashboard open until someone creates an account. Once accounts exist, it signs nobody in |
 | `OBZERVER_INGEST_RATE` | `20` | Telemetry requests per second per ingest key (bursts up to 10× that); `0` turns it off. An SDK that hits it waits for `Retry-After` and keeps its data |
 | `OBZERVER_INGEST_QUEUE` | `100` | Batches waiting to be written before new ones get *busy, retry later* (`429` + `Retry-After`, sent before the body is read). The SDK keeps the batch and sends it again, so nothing is lost and the server doesn't run out of memory |
 | `OBZERVER_SHED_LAG_MS` | `500` | Same, when the event loop falls this far behind (p99 over the last half second) |
@@ -361,11 +361,28 @@ GraphQL: every GraphQL server for Express and Fastify runs operations through gr
 | `OBZERVER_TICKET_SYNC_SECONDS` | `120` | How often linked tickets are polled for status |
 | `OBZERVER_MSSQL` | — | SQL Server servers to collect blocking and wait stats from, in the default project: `mssql://login:password@host:1433/master?trustServerCertificate=true&name=sql-prod-1` or an ADO.NET string, several one per line or separated by ` \| `. More can be added in the dashboard. See [docs/sqlserver.md](docs/sqlserver.md) |
 
-CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys [--project]`, `obzerver keys create [--kind ingest|read] [--name] [--env production] [--days 90] [--project]`, `obzerver keys revoke <id>`, `obzerver mcp-token [--project]`, `obzerver password [--set <password>]`, `obzerver projects`, `obzerver version`.
+CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys [--project]`, `obzerver keys create [--kind ingest|read] [--name] [--env production] [--days 90] [--project]`, `obzerver keys revoke <id>`, `obzerver mcp-token [--project]`, `obzerver password [--set <password>]`, `obzerver users`, `obzerver users reset <email>`, `obzerver projects`, `obzerver version`.
+
+### Accounts and the team (0.27.0)
+
+Everyone signs in with their own account. The first one, the **owner**, is created when the dashboard is first opened; on a server that had a dashboard password, only by someone who knows it. From then on the shared password signs nobody in.
+
+- **Settings → Team:** invite people by email (a link, emailed when SMTP is set up), send a reset link to anyone locked out, make someone owner, disable or remove an account. Owners manage the team; everyone else is a member. Roles per project come in 0.27.1.
+- **Your account** (bottom of the sidebar): your password, and every device signed in, with *Sign out everywhere else*.
+- **Locked out of the server itself:** `obzerver users reset <email>` prints a link to set a new password.
+
+![Settings → Team](docs/screenshots/team.png)
+
+Details: [docs/accounts.md](docs/accounts.md).
 
 ### Security and API keys
 
-- **No open dashboard by default.** `obzerver start` (and the Docker image) without `OBZERVER_PASSWORD` generates a password, prints it once and stores only its hash. Listening on localhost needs none, and `OBZERVER_PASSWORD=off` opts out explicitly. Changing the password signs every session out.
+- **No open dashboard by default.** `obzerver start` (and the Docker image) without `OBZERVER_PASSWORD` generates a password, prints it once and stores only its hash. Listening on localhost needs none, and `OBZERVER_PASSWORD=off` opts out explicitly.
+- **Accounts (0.27.0).** Everyone signs in with their own email and password ([docs/accounts.md](docs/accounts.md)):
+  - Passwords are hashed with scrypt. Sessions are random tokens of which only a hash is stored, so a copy of the database signs nobody in.
+  - Every device is listed on **Your account**, and can be signed out. A new password signs out every other device.
+  - Invites and password resets are single-use links (7 days, 24 hours), emailed when SMTP is set up and always shown to whoever made them.
+  - Wrong passwords are slowed down per address and per account.
 - **Keys and tokens are stored as SHA-256 hashes** and shown once, when created. The dashboard and `obzerver keys` show the first characters (`obz_live_Ab12Cd…`). A lost key can't be recovered: rotate it. Databases from before 0.11 are converted on start, and their existing keys keep working.
 - **Two kinds of keys**, per project, in **Settings → API keys** or with `obzerver keys create`:
   - **Ingest keys** (`obz_live_…`) only send telemetry. They can be **limited to one environment**: a `production` key refuses an app reporting `staging` (`OBZERVER_ENV`, else `NODE_ENV`), so a leaked staging key can't write into production data.
@@ -685,7 +702,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.4`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.27.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

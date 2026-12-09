@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/server",
-  "version": "0.26.4",
+  "version": "0.27.0",
   "description": "Obzerver collector, API, alerting, MCP server and dashboard",
   "repository": {
     "type": "git",
@@ -25,12 +25,12 @@
   ],
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b . --force",
-    "test": "node --test --test-force-exit test/server.test.ts test/trackers.test.ts test/projects.test.ts test/ai.test.ts test/history.test.ts test/runtime.test.ts test/secrets.test.ts test/redaction.test.ts test/simple.test.ts test/security.test.ts test/environments.test.ts test/usage.test.ts test/aiusage.test.ts test/gemini.test.ts test/errorspage.test.ts test/anomalies.test.ts test/ratelimit.test.ts test/correlate.test.ts test/investigate.test.ts test/investigation.test.ts test/injection.test.ts test/secret-line.test.ts test/dbversions.test.ts test/graphql.test.ts test/ingestqueue.test.ts test/readpath.test.ts test/otlp.test.ts test/mssql.test.ts test/mssqldeadlock.test.ts test/llm.test.ts",
+    "test": "node --test --test-force-exit test/server.test.ts test/trackers.test.ts test/projects.test.ts test/ai.test.ts test/history.test.ts test/runtime.test.ts test/secrets.test.ts test/redaction.test.ts test/simple.test.ts test/security.test.ts test/environments.test.ts test/usage.test.ts test/aiusage.test.ts test/gemini.test.ts test/errorspage.test.ts test/anomalies.test.ts test/ratelimit.test.ts test/correlate.test.ts test/investigate.test.ts test/investigation.test.ts test/injection.test.ts test/secret-line.test.ts test/accounts.test.ts test/dbversions.test.ts test/graphql.test.ts test/ingestqueue.test.ts test/readpath.test.ts test/otlp.test.ts test/mssql.test.ts test/mssqldeadlock.test.ts test/llm.test.ts",
     "prepublishOnly": "npm --prefix ../dashboard run build && npm run build && npm test"
   },
   "dependencies": {
     "@fastify/static": "^8.1.0",
-    "@obzerver/node": "^0.26.4",
+    "@obzerver/node": "^0.27.0",
     "fastify": "^5.2.0",
     "nodemailer": "^7.0.13",
     "tedious": "^20.4.3"

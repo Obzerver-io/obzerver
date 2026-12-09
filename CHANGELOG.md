@@ -2,6 +2,35 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.27.0
+
+Accounts: everyone signs in with their own.
+
+### Added
+- **Accounts** instead of one shared dashboard password: email and password, hashed with scrypt.
+- **The first account is the owner.**
+  - On a server with a dashboard password: created by someone who knows it (a session already signed in with it counts).
+  - On an open one: from Settings → Team.
+  - Once it exists, the dashboard password signs nobody in.
+- **Settings → Team** (owners):
+  - **Invite** by email: a single-use link for 7 days, emailed when SMTP is set up and always shown to copy.
+  - **Reset link** for someone locked out: single use, 24 hours, and it signs all their devices out.
+  - **Make owner or member.**
+  - **Disable or remove** an account (signed out at once). The only owner can't be demoted, disabled or removed.
+- **Your account** (from the name at the bottom of the sidebar):
+  - Change your password; it signs out your other devices.
+  - Every device signed in (browser, address, last used), with **Sign out everywhere else**.
+- **Sessions:** random tokens in an HttpOnly cookie (`Secure` behind https), stored only as a hash. They last 30 days from last use and end on the server when you sign out.
+- **Rate limits** on wrong passwords, per address and per account. An unknown email and a wrong password get the same answer.
+- **CLI:** `obzerver users`, and `obzerver users reset <email>` for a link when nobody can sign in.
+- **API:** `/api/auth/*`, `/api/account/*`, `/api/team/*`. Read keys can't reach your account or the team.
+- `docs/accounts.md`.
+
+### Changed
+- **Ask Obzeri's hourly limit** is per account.
+- **`obzerver password`** only works before the first account exists.
+- **Startup message:** the server says when `OBZERVER_PASSWORD` is no longer used.
+
 ## v0.26.4
 
 Secret leaks point at the line that writes them.

@@ -7,7 +7,10 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Navigate, useParams, useSearchParams } from 'react-router-dom';
 import { WindowProvider } from './lib/ctx';
 import { ModeProvider, useMode } from './lib/mode';
-import { Layout, Logo, Wordmark } from './components/Layout';
+import { Layout } from './components/Layout';
+import { SignIn, FirstAccount, LinkPage } from './components/AuthPages';
+import { AuthProvider, type AuthState } from './lib/auth';
+import AccountPage from './pages/Account';
 import { api } from './lib/api';
 import { Spinner } from './components/ui';
 import Overview from './pages/Overview';
@@ -69,29 +72,6 @@ function TraceRedirect() {
   return <Navigate to={`/executions/${id}${window.location.search}`} replace />;
 }
 
-function Login({ onDone }: { onDone: () => void }) {
-  const [pw, setPw] = useState('');
-  const [err, setErr] = useState('');
-  return (
-    <div className="h-full overflow-y-auto flex flex-col items-center justify-center gap-10 px-6 py-10">
-      {/* The brand banner (docs/brand/obzerver-banner.png) at half size, drawn live so it stays sharp. */}
-      <div className="flex flex-col items-center gap-6 text-center">
-        <div className="flex items-center gap-[18px] max-[480px]:scale-[0.72]"><Logo size={88} /><Wordmark size={64} /></div>
-        <p className="m-0 text-[15px] text-[#a3a3b8]">Know your app is healthy. Zero-config observability for Express and Fastify.</p>
-      </div>
-      <form className="card p-5 w-full max-w-[340px] flex flex-col gap-3" onSubmit={async (e) => {
-        e.preventDefault();
-        try { await api('/api/auth/login', { method: 'POST', json: { password: pw } }); onDone(); } catch (e) { setErr((e as Error).message || 'Wrong password'); }
-      }}>
-        <label className="text-[12.5px] text-ink2" htmlFor="obz-password">Dashboard password</label>
-        <Input id="obz-password" type="password" autoFocus className="input h-9" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} />
-        {err && <div className="text-[#ff8a8a] text-[12px]">{err}</div>}
-        <button className="btn btn-primary justify-center h-9">Sign in</button>
-      </form>
-    </div>
-  );
-}
-
 /** Switching project remounts every page, so nothing from the previous project lingers in state. */
 function ProjectScope({ children }: { children: ReactNode }) {
   const [sp] = useSearchParams();
@@ -99,17 +79,24 @@ function ProjectScope({ children }: { children: ReactNode }) {
 }
 
 function App() {
-  const [auth, setAuth] = useState<'loading' | 'ok' | 'login'>('loading');
-  const check = () => api<{ required: boolean; ok: boolean }>('/api/auth').then((a) => setAuth(a.ok ? 'ok' : 'login')).catch(() => setAuth('ok'));
+  // 0.27.0: who is signed in. Invite and reset links open before (and without) signing in.
+  const [auth, setAuth] = useState<AuthState | null | 'loading'>('loading');
+  const check = () => api<AuthState>('/api/auth').then(setAuth).catch(() => setAuth(null));
   useEffect(() => {
     check();
-    const h = () => setAuth('login');
+    const h = () => setAuth((a) => (a && a !== 'loading' ? { ...a, ok: false } : a));
     window.addEventListener('obz:unauthorized', h);
     return () => window.removeEventListener('obz:unauthorized', h);
   }, []);
+  const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+  const link = /^\/(invite|reset)\/([^/]+)\/?$/.exec(window.location.pathname.slice(base.length));
+  if (link) return <LinkPage kind={link[1] as 'invite' | 'reset'} token={decodeURIComponent(link[2])} />;
   if (auth === 'loading') return <Spinner />;
-  if (auth === 'login') return <Login onDone={() => setAuth('ok')} />;
+  // A server that had a dashboard password and no account yet: whoever knows the password creates the owner.
+  if (auth && auth.setup && auth.legacy) return <FirstAccount needsPassword={!auth.ok} onDone={check} />;
+  if (auth && !auth.ok) return <SignIn accounts={!auth.setup} onDone={check} />;
   return (
+    <AuthProvider auth={auth} refresh={check}>
     <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "") || undefined}>
       <ProjectScope>
       <WindowProvider>
@@ -134,6 +121,7 @@ function App() {
             <Route path="services" element={<Services />} />
             <Route path="integrations" element={<Integrations />} />
             <Route path="projects" element={<Projects />} />
+            <Route path="account" element={<AccountPage />} />
             <Route path="integrations/:id" element={<Integrations />} />
             <Route path="functions" element={<Navigate to={`/services${window.location.search}`} replace />} />
             <Route path="queries" element={<Queries />} />
@@ -161,6 +149,7 @@ function App() {
       </WindowProvider>
       </ProjectScope>
     </BrowserRouter>
+    </AuthProvider>
   );
 }
 

@@ -1,3 +1,4 @@
+import { TeamCard } from '../../components/TeamCard';
 import { useNavigate } from 'react-router-dom';
 import { Settings as SettingsIcon, Boxes, Sparkles, Smile, SlidersHorizontal, Lock, Clock, ChevronRight, CircleCheck, Plug } from 'lucide-react';
 import { useApi } from '../../lib/api';
@@ -25,6 +26,8 @@ export default function SimpleSettings() {
         <h1 className="text-[24px] font-semibold tracking-tight flex items-center gap-2.5"><SettingsIcon size={22} className="text-brand" />Settings</h1>
         <p className="text-ink2 mt-1 text-[14px]">Connect your app, choose how the dashboard looks, and turn on the assistant.</p>
       </div>
+      {/* 0.27.0: who signs in. */}
+      <TeamCard />
       <div className="grid grid-cols-1 @4xl:grid-cols-5 gap-5 items-start">
         <div className="@4xl:col-span-3 flex flex-col gap-5">
           <Question title="Your apps" n={apps.length}>
