@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Bell, Plus, Trash2, Send, Play, ChevronDown, X } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { Can } from '../lib/auth';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { time, num } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Modal, Field, Ago } from '../components/ui';
@@ -59,7 +60,7 @@ export default function Alerts() {
       <PageHeader icon={<Bell size={18} className="text-brand" />} title="Alerts" sub="Thresholds or anomaly detection against the metric's recent baseline. Evaluated every 30 seconds."
         right={<>
           <button className="btn" onClick={async () => { await api('/api/alerts/evaluate', { method: 'POST' }); reload(); }}><Play size={13} />Evaluate now</button>
-          <button className="btn btn-primary" onClick={() => setEdit({ name: '', type: 'error_rate', params: { mode: 'threshold', threshold: 5, windowMin: 10, minRequests: 20 }, channels: [{ type: 'inapp' }], enabled: true, create_issue: false })}><Plus size={14} />New rule</button>
+          <Can perm="alerts.manage"><button className="btn btn-primary" onClick={() => setEdit({ name: '', type: 'error_rate', params: { mode: 'threshold', threshold: 5, windowMin: 10, minRequests: 20 }, channels: [{ type: 'inapp' }], enabled: true, create_issue: false })}><Plus size={14} />New rule</button></Can>
         </>} />
       <Card pad={false} title="Rules">
         <DataTable rows={rules.data.rules} rowKey={(r) => r.id!}
@@ -73,12 +74,12 @@ export default function Alerts() {
             { key: 'c', label: 'Channels', render: (r) => <div className="flex gap-1">{r.channels.map((c: any, i: number) => <span key={i} className="pill">{c.type}</span>)}{r.create_issue && <span className="pill">issue</span>}</div> },
             { key: 'ch', label: 'Last change', num: true, render: (r) => <span className="text-mute"><Ago ts={r.last_change} /></span> },
             { key: 'a', label: '', render: (r) => (
-              <div className="flex justify-end gap-1">
+              <Can perm="alerts.manage"><div className="flex justify-end gap-1">
                 <button className="btn btn-ghost h-7 px-2" title="Send test notification" onClick={async () => { const res = await api<any>(`/api/alerts/${r.id}/test`, { method: 'POST' }); alertResult(res.deliveries); }}><Send size={13} /></button>
                 {r.type !== 'slo_burn' && (
                   <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (await confirmDelete(r.name)) { await api(`/api/alerts/${r.id}`, { method: 'DELETE' }); reload(); } }}><Trash2 size={13} /></button>
                 )}
-              </div>
+              </div></Can>
             ) },
           ]} />
       </Card>

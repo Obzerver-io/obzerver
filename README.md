@@ -363,17 +363,20 @@ GraphQL: every GraphQL server for Express and Fastify runs operations through gr
 
 CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys [--project]`, `obzerver keys create [--kind ingest|read] [--name] [--env production] [--days 90] [--project]`, `obzerver keys revoke <id>`, `obzerver mcp-token [--project]`, `obzerver password [--set <password>]`, `obzerver users`, `obzerver users reset <email>`, `obzerver projects`, `obzerver version`.
 
-### Accounts and the team (0.27.0)
+### Accounts, the team and roles (0.27.0, 0.27.1)
 
 Everyone signs in with their own account. The first one, the **owner**, is created when the dashboard is first opened; on a server that had a dashboard password, only by someone who knows it. From then on the shared password signs nobody in.
 
-- **Settings → Team:** invite people by email (a link, emailed when SMTP is set up), send a reset link to anyone locked out, make someone owner, disable or remove an account. Owners manage the team; everyone else is a member. Roles per project come in 0.27.1.
+- **Settings → Team:** invite people by email with a role (a link, emailed when SMTP is set up), send a reset link to anyone locked out, change roles, disable or remove an account.
+- **Roles (0.27.1):** **owner** (everything, every project, and projects themselves), **admin** (plus keys, settings and the team), **member** (triage, alerts and SLOs, Ask Obzeri) and **viewer** (sees everything, changes nothing). Anyone but an owner can have a different role in one project, including no access. Every API route that changes something is checked against its permission.
 - **Your account** (bottom of the sidebar): your password, and every device signed in, with *Sign out everywhere else*.
 - **Locked out of the server itself:** `obzerver users reset <email>` prints a link to set a new password.
 
 ![Settings → Team](docs/screenshots/team.png)
 
 Details: [docs/accounts.md](docs/accounts.md).
+
+**Email for invites and resets:** Integrations → Email takes any SMTP server, with the settings for Resend, Postmark, Amazon SES and Gmail filled in by one click, and a test send.
 
 ### Security and API keys
 
@@ -383,6 +386,7 @@ Details: [docs/accounts.md](docs/accounts.md).
   - Every device is listed on **Your account**, and can be signed out. A new password signs out every other device.
   - Invites and password resets are single-use links (7 days, 24 hours), emailed when SMTP is set up and always shown to whoever made them.
   - Wrong passwords are slowed down per address and per account.
+  - **Roles (0.27.1)** decide what each person can change, per project; the server checks every request ([docs/accounts.md#roles-0271](docs/accounts.md#roles-0271)).
 - **Keys and tokens are stored as SHA-256 hashes** and shown once, when created. The dashboard and `obzerver keys` show the first characters (`obz_live_Ab12Cd…`). A lost key can't be recovered: rotate it. Databases from before 0.11 are converted on start, and their existing keys keep working.
 - **Two kinds of keys**, per project, in **Settings → API keys** or with `obzerver keys create`:
   - **Ingest keys** (`obz_live_…`) only send telemetry. They can be **limited to one environment**: a `production` key refuses an app reporting `staging` (`OBZERVER_ENV`, else `NODE_ENV`), so a leaked staging key can't write into production data.
@@ -437,13 +441,13 @@ Sensitive data is taken out **before it is stored**, in the app and again at the
 
 - Secrets become `[REDACTED]`; card numbers, IBANs and SSNs become `[CARD]`, `[IBAN]`, `[SSN]`.
 - Emails, phone numbers and IPs become **pseudonyms**, `[EMAIL:7f3a9c21]`: the same token for the same value everywhere, so a customer can still be followed, and **searching by the real email finds them**. The value is never stored.
-- Your own fields and patterns: the `redaction` option in the app, or **Settings → Redaction** for every app (OpenTelemetry ones included), with 30 days of what was taken out.
+- Your own fields and patterns: the `redaction` option in the app, or **Settings → Data and privacy → Redaction** for every app (OpenTelemetry ones included), with 30 days of what was taken out.
 
 Details: [docs/redaction.md](docs/redaction.md).
 
 ![Logs searched by a customer's real email, finding the pseudonyms logged instead](docs/screenshots/logs-pseudonym-search.png)
 
-![Settings → Redaction: rules per signal, and what was taken out in the last 30 days](docs/screenshots/settings-redaction.png)
+![Settings → Data and privacy → Redaction: rules per signal, and what was taken out in the last 30 days](docs/screenshots/settings-redaction.png)
 
 ### Secret leaks (logs, errors, LLM prompts)
 
@@ -497,7 +501,7 @@ Raw telemetry is kept for `OBZERVER_RETENTION_DAYS` (7). So that Obzerver doesn'
 - **Size**: roughly 0.3–1 MB per service per day while hourly, depending on how many routes and statements it has. After 90 days, about 1/20 of that.
 - **Any time window.** Pick a custom window (or *30d*) from the calendar button in the top bar. When a window reaches past the raw data, **Overview, Requests, Jobs and route pages** are answered from the roll-ups, plus raw data for the newest hour. A note says so. Executions, traces, logs and users exist only for the raw-data period.
 - **Changes on the Overview** (the ↑/↓ on each number) compare with **the same window on earlier weeks** (or days), not with the previous window, which may predate your data. Hover a change to see what it is compared with.
-- **Settings → Long-term history** shows the period, size and progress. The demo (`--seed`) fills 8 weeks so baselines show right away.
+- **Settings → Data and privacy → Long-term history** shows the period, size and progress. The demo (`--seed`) fills 8 weeks so baselines show right away.
 
 ### Incident investigation (0.26.0)
 

@@ -2,7 +2,7 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut } from 'lucide-react';
+import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut, Eye } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
@@ -10,7 +10,7 @@ import { EnvPicker, useAppsInEnv } from './EnvPicker';
 import { ScopePicker } from './Scope';
 import { AppFrameworks, webFrameworkText } from './Frameworks';
 import { UsageBanner, pctText } from './Plan';
-import { useAuth, signOut, initials } from '../lib/auth';
+import { useAuth, signOut, initials, useRole } from '../lib/auth';
 import type { PlanFeature } from '../lib/ctx';
 import { useEffect, useId, useState } from 'react';
 import { Input, Select } from './form';
@@ -235,6 +235,7 @@ function SimpleLayout() {
           <NavLink to={link('/settings')} className="btn btn-ghost h-8 px-2" title="Settings" aria-label="Settings"><Settings size={14} /></NavLink>
         </header>
         <UsageBanner />
+        <ViewerBanner />
         <main className="flex-1 overflow-y-auto @container">
           <div className="max-w-[1240px] mx-auto px-6 py-6"><Outlet /></div>
         </main>
@@ -355,6 +356,7 @@ function AdvancedLayout() {
           </div>
         </header>
         <UsageBanner />
+        <ViewerBanner />
         <main className="flex-1 overflow-y-auto @container">
           <div className="max-w-[1500px] mx-auto px-5 py-5"><Outlet /></div>
         </main>
@@ -402,6 +404,18 @@ function AccountChip() {
         </span>
       </NavLink>
       <button className="btn btn-ghost h-8 px-2 shrink-0" title="Sign out" aria-label="Sign out" onClick={signOut}><LogOut size={14} /></button>
+    </div>
+  );
+}
+
+/** 0.27.1: a viewer sees everything and changes nothing; say so once, at the top, instead of leaving buttons to fail. */
+function ViewerBanner() {
+  const role = useRole();
+  if (role !== 'viewer') return null;
+  return (
+    <div className="flex items-center gap-2 px-5 h-8 text-[12px] border-b border-line bg-[#12121a] text-ink2">
+      <Eye size={13} className="text-mute" />
+      <span>You are a <b className="font-medium text-ink">viewer</b> in this project: you can see everything, and changes are off. An admin can change your role.</span>
     </div>
   );
 }

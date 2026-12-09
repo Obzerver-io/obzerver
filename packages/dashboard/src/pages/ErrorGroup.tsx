@@ -1,6 +1,7 @@
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ClipboardPlus, CheckCircle2, EyeOff, RotateCcw, Microscope } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { Can } from '../lib/auth';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time, enc } from '../lib/format';
 import { Card, Spinner, ErrorBox, DataTable, Stat, StateTag, Empty, OpName, Ago } from '../components/ui';
@@ -39,11 +40,11 @@ export default function ErrorGroup() {
         </div>
         <div className="flex gap-2 shrink-0">
           {inv?.group && <button className="btn btn-primary" onClick={() => nav(link(`/investigations/${inv.group!.groupId}`))}><Microscope size={13} />Investigate</button>}
-          {data.issues[0] ? <button className="btn" onClick={() => nav(link(`/issues/${data.issues[0].id}`))}>Issue #{data.issues[0].id}</button> : <button className="btn" onClick={createIssue}><ClipboardPlus size={13} />Create issue</button>}
-          {g.status === 'open' ? (<>
+          {data.issues[0] ? <button className="btn" onClick={() => nav(link(`/issues/${data.issues[0].id}`))}>Issue #{data.issues[0].id}</button> : <Can perm="data.triage"><button className="btn" onClick={createIssue}><ClipboardPlus size={13} />Create issue</button></Can>}
+          <Can perm="data.triage">{g.status === 'open' ? (<>
             <button className="btn" onClick={() => setStatus('resolved')}><CheckCircle2 size={13} />Resolve</button>
             <button className="btn btn-ghost" onClick={() => setStatus('ignored')}><EyeOff size={13} />Ignore</button>
-          </>) : <button className="btn" onClick={() => setStatus('open')}><RotateCcw size={13} />Reopen</button>}
+          </>) : <button className="btn" onClick={() => setStatus('open')}><RotateCcw size={13} />Reopen</button>}</Can>
         </div>
       </div>
       <div className="grid grid-cols-2 @3xl:grid-cols-5 gap-3">

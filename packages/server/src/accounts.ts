@@ -6,12 +6,14 @@
 //     configured; otherwise (and always) the link is shown to whoever created it, to pass on.
 //   - The first account (the owner) is created by whoever opens a fresh server; on a server that had a dashboard password,
 //     only by someone who knows it. From then on that password no longer signs anyone in.
-// Roles: 'owner' manages the team; everyone else is a 'member' until roles arrive in 0.27.1.
+// Roles (0.27.1): an account-wide role (owner, or the default for every project), and optionally a different one per
+// project (see permissions.ts).
 import crypto from 'node:crypto';
 import type { Db } from './db.js';
+import { isProjectRole, type ProjectRole, type Role } from './permissions.js';
 
-export type Role = 'owner' | 'member';
-export interface User { id: number; email: string; name: string; role: Role; created: number; lastLogin: number | null; disabled: boolean }
+export type { Role, ProjectRole };
+export interface User { id: number; email: string; name: string; role: Role; created: number; lastLogin: number | null; disabled: boolean; projects: Record<string, ProjectRole> }
 export interface SessionInfo { id: string; created: number; lastSeen: number; expires: number; userAgent: string | null; ip: string | null; current: boolean }
 export interface Invite { id: number; email: string; role: Role; created: number; expires: number; createdBy: string | null }
 
@@ -30,6 +32,9 @@ CREATE TABLE IF NOT EXISTS user_sessions (
   expires INTEGER NOT NULL, user_agent TEXT, ip TEXT
 );
 CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions(user_id);
+CREATE TABLE IF NOT EXISTS project_roles (
+  user_id INTEGER NOT NULL, project TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (user_id, project)
+);
 CREATE TABLE IF NOT EXISTS user_tokens (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, email TEXT, user_id INTEGER, role TEXT,
   created INTEGER NOT NULL, expires INTEGER NOT NULL, used INTEGER, created_by INTEGER
@@ -68,15 +73,38 @@ const emailOk = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length 
 export class AccountError extends Error { constructor(message: string, public status = 400) { super(message); } }
 
 type Row = { id: number; email: string; name: string; pw_hash: string; role: Role; created: number; last_login: number | null; disabled: number };
-const toUser = (r: Row): User => ({ id: r.id, email: r.email, name: r.name, role: r.role, created: r.created, lastLogin: r.last_login, disabled: !!r.disabled });
 
 export class Accounts {
   constructor(private db: Db) { db.exec(ACCOUNTS_SCHEMA); }
 
+  private toUser(r: Row): User {
+    const projects: Record<string, ProjectRole> = {};
+    // Owners have every project; a per-project role left from before they became owner is kept but unused.
+    if (r.role !== 'owner') for (const p of this.db.all<{ project: string; role: string }>('SELECT project, role FROM project_roles WHERE user_id = ?', r.id)) if (isProjectRole(p.role)) projects[p.project] = p.role;
+    return { id: r.id, email: r.email, name: r.name, role: r.role, created: r.created, lastLogin: r.last_login, disabled: !!r.disabled, projects };
+  }
+
+  /** The role someone has in a project: owner everywhere; else the project's own role, else their default. */
+  roleIn(u: Pick<User, 'role' | 'projects'>, project: string): Role | ProjectRole {
+    return u.role === 'owner' ? 'owner' : u.projects[project] ?? u.role;
+  }
+
+  /** A different role in one project than the default (null: back to the default). */
+  setProjectRole(userId: number, project: string, role: ProjectRole | null): void {
+    const u = this.get(userId);
+    if (!u) throw new AccountError('No such account.', 404);
+    if (u.role === 'owner') throw new AccountError('Owners have every project. Change their role first.', 409);
+    if (role === null || role === u.role) this.db.run('DELETE FROM project_roles WHERE user_id = ? AND project = ?', userId, project);
+    else this.db.run('INSERT INTO project_roles(user_id, project, role) VALUES(?, ?, ?) ON CONFLICT(user_id, project) DO UPDATE SET role = excluded.role', userId, project, role);
+  }
+
+  /** A deleted project takes its roles with it. */
+  dropProject(project: string): void { this.db.run('DELETE FROM project_roles WHERE project = ?', project); }
+
   count(): number { return this.db.get<{ n: number }>('SELECT COUNT(*) n FROM users')!.n; }
-  list(): User[] { return this.db.all<Row>('SELECT * FROM users ORDER BY role = \'owner\' DESC, name COLLATE NOCASE').map(toUser); }
-  get(id: number): User | null { const r = this.db.get<Row>('SELECT * FROM users WHERE id = ?', id); return r ? toUser(r) : null; }
-  byEmail(email: string): User | null { const r = this.db.get<Row>('SELECT * FROM users WHERE email = ?', email.trim()); return r ? toUser(r) : null; }
+  list(): User[] { return this.db.all<Row>("SELECT * FROM users ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'member' THEN 2 ELSE 3 END, name COLLATE NOCASE").map((r) => this.toUser(r)); }
+  get(id: number): User | null { const r = this.db.get<Row>('SELECT * FROM users WHERE id = ?', id); return r ? this.toUser(r) : null; }
+  byEmail(email: string): User | null { const r = this.db.get<Row>('SELECT * FROM users WHERE email = ?', email.trim()); return r ? this.toUser(r) : null; }
 
   create(email: string, name: string, password: string, role: Role, now = Date.now()): User {
     email = email.trim(); name = name.trim();
@@ -93,7 +121,7 @@ export class Accounts {
   check(email: string, password: string): User | null {
     const r = this.db.get<Row>('SELECT * FROM users WHERE email = ?', email.trim());
     const ok = verifyPassword(password, r?.pw_hash ?? DUMMY);
-    return r && ok && !r.disabled ? toUser(r) : null;
+    return r && ok && !r.disabled ? this.toUser(r) : null;
   }
 
   setPassword(userId: number, password: string): void {
@@ -125,6 +153,7 @@ export class Accounts {
     if (u.role === 'owner' && this.owners() <= 1) throw new AccountError('This is the only owner: make someone else owner first.', 409);
     this.revokeAll(userId);
     this.db.run("DELETE FROM user_tokens WHERE user_id = ? AND kind = 'reset'", userId);
+    this.db.run('DELETE FROM project_roles WHERE user_id = ?', userId);
     this.db.run('DELETE FROM users WHERE id = ?', userId);
   }
 

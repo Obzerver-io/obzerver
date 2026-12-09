@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert, Lock, Sparkles } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { Can } from '../lib/auth';
 import { useLinkQS } from '../lib/ctx';
 import { ms, time, enc, bytes, num } from '../lib/format';
 import { JsonTree, parseJson } from '../components/JsonTree';
@@ -78,7 +79,7 @@ export default function Execution() {
           {data.issue ? (
             <button className="btn" onClick={() => nav(link(`/issues/${data.issue.id}`))}><ExternalLink size={13} />Issue #{data.issue.id}</button>
           ) : (e.failed || err) && (
-            <button className="btn" disabled={creating} onClick={createIssue}><ClipboardPlus size={13} />Create issue</button>
+            <Can perm="data.triage"><button className="btn" disabled={creating} onClick={createIssue}><ClipboardPlus size={13} />Create issue</button></Can>
           )}
         </div>
       </div>

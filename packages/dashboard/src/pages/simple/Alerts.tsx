@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bell, BellRing, CircleCheck, Mail, Slack, MonitorSmartphone, Send, ExternalLink, ShieldAlert, ChevronRight } from 'lucide-react';
 import { api, useApi } from '../../lib/api';
+import { Can, RoleNote } from '../../lib/auth';
 import { useWin } from '../../lib/ctx';
 import { useOpenAdvanced } from '../../lib/mode';
 import { Spinner, ErrorBox } from '../../components/ui';
@@ -128,7 +129,7 @@ function Channels({ data, onSave }: { data: SimpleAlerts; onSave: (c: { email: s
           <a className="text-[11.5px] link inline-flex items-center gap-1 self-start" href="https://api.slack.com/messaging/webhooks" target="_blank" rel="noreferrer">How to get a Slack webhook<ExternalLink size={11} /></a>
         </label>
         <div className="flex items-center gap-2">
-          <button className="btn btn-primary h-9" disabled={!dirty}>Save</button>
+          <Can perm="alerts.manage" fallback={<RoleNote perm="alerts.manage" what="changing alerts" />}><button className="btn btn-primary h-9" disabled={!dirty}>Save</button></Can>
           <button type="button" className="btn h-9" disabled={!any || dirty} title={dirty ? 'Save first' : undefined} onClick={async () => {
             setMsg(null);
             try {

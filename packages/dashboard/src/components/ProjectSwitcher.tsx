@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Check, ChevronsUpDown, FolderKanban, Plus } from 'lucide-react';
 import { useApi } from '../lib/api';
+import { useCan } from '../lib/auth';
 
 export interface ProjectInfo { slug: string; name: string; isDefault: boolean; apps: number; lastSeen: number | null }
 
@@ -21,6 +22,7 @@ export function ProjectSwitcher() {
   const current = sp.get('project') || 'default';
   const { data } = useApi<ProjectInfo[]>('/api/projects', [current]);
   const [open, setOpen] = useState(false);
+  const manage = useCan()('projects.manage');
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const close = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
@@ -50,8 +52,8 @@ export function ProjectSwitcher() {
             </button>
           ))}
           <div className="border-t border-line my-1" />
-          <button onClick={() => go(`${projectHref(current, '/projects', sp)}${current === 'default' && !sp.get('range') ? '?' : '&'}new=1`)} className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[#1d1d27] text-[12.8px]"><Plus size={13} className="ml-0.5" />New project</button>
-          <button onClick={() => go(projectHref(current, '/projects', sp))} className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[#1d1d27] text-[12.8px] text-ink2"><span className="w-3.5" />Manage projects</button>
+          {manage && <button onClick={() => go(`${projectHref(current, '/projects', sp)}${current === 'default' && !sp.get('range') ? '?' : '&'}new=1`)} className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[#1d1d27] text-[12.8px]"><Plus size={13} className="ml-0.5" />New project</button>}
+          <button onClick={() => go(projectHref(current, '/projects', sp))} className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[#1d1d27] text-[12.8px] text-ink2"><span className="w-3.5" />{manage ? 'Manage projects' : 'All projects'}</button>
         </div>
       )}
     </div>

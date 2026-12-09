@@ -2,6 +2,32 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.27.1
+
+Roles: owner, admin, member and viewer, per project.
+
+### Added
+- **Four roles:**
+  - **Owner:** everything, in every project, including projects and other owners.
+  - **Admin:** everything in the project, plus API keys and the MCP token, settings, status pages and the team. Admins can't change owners or make one.
+  - **Member:** triage (errors, leaks, issues, tickets, incident updates), alert rules and SLOs, Ask Obzeri.
+  - **Viewer:** sees everything, changes nothing, and can't ask Obzeri.
+- **A different role in one project**, including **no access** (the project is hidden and refused). Settings → Team → the Projects column.
+- **Invite with a role.**
+- **Permissions under the roles:** every API route that changes something names the permission it needs (`permissions.ts`), and the server won't start with one that doesn't. Plus can later offer custom roles on the same checks.
+- **The dashboard follows the role:**
+  - What a role can't do is hidden or locked, with what it would take.
+  - Viewers get a banner saying so.
+  - A refused request says the role and what it takes: `Your role (viewer) can't do this: it takes a member or above.`
+- **Email presets:** Integrations → Email fills in the SMTP settings for Resend, Postmark, Amazon SES or Gmail. The test email goes to you by default. The card now says it is also used for invites and reset links.
+- `GET /api/auth` returns your per-project roles and what each role may do. New endpoint: `PUT /api/team/:id/projects`.
+
+### Changed
+- **Members can no longer do everything.** Existing members keep the member role: they can't manage keys or settings any more. Make them admins where they should.
+- **Settings is split into tabs** (Team, API keys, Data and privacy, Integrations, and LLM calls once a project makes them) instead of one long page. Each tab has its own address (`/settings?tab=keys`), and old links to a card still open the right tab.
+- **Settings → Team:** a role picker replaces *Make owner / member*; a legend of what each role does is under the list.
+- **Projects:** only owners create, rename and delete them.
+
 ## v0.27.0
 
 Accounts: everyone signs in with their own.

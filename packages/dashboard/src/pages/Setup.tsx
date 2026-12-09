@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Plug, KeyRound, CircleCheck, Loader2, BookOpen, Sparkles } from 'lucide-react';
 import { NewKeyBanner, type KeyInfo } from '../components/Keys';
 import { api, useApi, serverOrigin } from '../lib/api';
+import { Can } from '../lib/auth';
 import { useLinkQS } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Seg, Ago } from '../components/ui';
 
@@ -195,7 +196,7 @@ export function SetupSnippets({ initial = 'node', initialFramework, title = 'Con
           <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink2">
             <KeyRound size={14} className="text-mute" />
             {existing ? <>Use your ingest key (starts with <span className="mono">{existing.prefix}…</span>), or</> : <>You need an ingest key:</>}
-            <button className="btn h-7" onClick={async () => { setFresh(await api('/api/keys', { method: 'POST', json: { name: 'setup', kind: 'ingest' } })); reload(); }}>Create a new key</button>
+            <Can perm="keys.manage"><button className="btn h-7" onClick={async () => { setFresh(await api('/api/keys', { method: 'POST', json: { name: 'setup', kind: 'ingest' } })); reload(); }}>Create a new key</button></Can>
           </div>
         )}
         {fresh && <NewKeyBanner k={fresh} endpoint={endpoint} />}

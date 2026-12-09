@@ -64,7 +64,7 @@ export function LlmBudgetCard() {
   );
   return (
     <Card title={<span id="llm-budget" className="inline-flex items-center gap-1.5 scroll-mt-20"><Wallet size={14} className="text-[#2bb3c0]" />LLM spend</span>}
-      sub={`What your apps' LLM calls cost in ${monthName} (UTC), in this project, priced as in Settings → LLM prices. Not part of the events above.`}>
+      sub={`What your apps' LLM calls cost in ${monthName} (UTC), in this project, priced as in Settings → LLM calls → LLM prices. Not part of the events above.`}>
       <div className="flex flex-col gap-4">
         <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-2">
           {[

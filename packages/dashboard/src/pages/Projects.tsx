@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FolderKanban, Plus, Pencil, Trash2, ArrowRight } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { useCan } from '../lib/auth';
 
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Modal, Field, CopyButton, StateTag, Ago } from '../components/ui';
 import { projectHref, type ProjectInfo } from '../components/ProjectSwitcher';
@@ -16,6 +17,8 @@ export default function Projects() {
   const [created, setCreated] = useState<(ProjectInfo & { ingestKey: string }) | null>(null);
   const [renaming, setRenaming] = useState<ProjectInfo | null>(null);
   const current = sp.get('project') || 'default';
+  // 0.27.1: only owners create, rename and delete projects.
+  const manage = useCan()('projects.manage');
   const closeNew = () => { setCreating(false); if (sp.get('new')) { const n = new URLSearchParams(sp); n.delete('new'); setSp(n, { replace: true }); } };
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
@@ -23,7 +26,7 @@ export default function Projects() {
     <div className="flex flex-col gap-4">
       <PageHeader icon={<FolderKanban size={18} className="text-brand" />} title="Projects"
         sub="Each project has its own apps, ingest keys, alerts, SLOs, issues, status pages, integrations and MCP token. Nothing is shared between projects."
-        right={<button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={14} />New project</button>} />
+        right={manage && <button className="btn btn-primary" onClick={() => setCreating(true)}><Plus size={14} />New project</button>} />
       <Card pad={false}>
         <DataTable rows={data} cols={[
           { key: 'n', label: 'Project', render: (p: ProjectInfo) => (
@@ -38,8 +41,8 @@ export default function Projects() {
           { key: 'x', label: '', render: (p: ProjectInfo) => (
             <div className="flex justify-end gap-1">
               {p.slug !== current && <button className="btn h-7" onClick={() => nav(projectHref(p.slug, '/', sp))}>Open<ArrowRight size={12} /></button>}
-              <button className="btn btn-ghost h-7 px-2" title="Rename" onClick={() => setRenaming(p)}><Pencil size={13} /></button>
-              {!p.isDefault && <button className="btn btn-ghost h-7 px-2 text-[#ff8a8a]" title="Delete" onClick={async () => {
+              {manage && <button className="btn btn-ghost h-7 px-2" title="Rename" onClick={() => setRenaming(p)}><Pencil size={13} /></button>}
+              {manage && !p.isDefault && <button className="btn btn-ghost h-7 px-2 text-[#ff8a8a]" title="Delete" onClick={async () => {
                 if (!(await confirmTyped(`Delete "${p.name}"? All of its data goes with it: apps, alerts, issues, status pages and keys. This cannot be undone.`, p.slug, { confirmLabel: 'Delete project' }))) return;
                 await api(`/api/projects/${p.slug}`, { method: 'DELETE' });
                 if (p.slug === current) nav(projectHref('default', '/projects', sp)); else reload();
@@ -47,7 +50,7 @@ export default function Projects() {
             </div>) },
         ]} />
       </Card>
-      {creating && <NewProject onClose={closeNew} onCreated={(p) => { closeNew(); setCreated(p); reload(); }} />}
+      {creating && manage && <NewProject onClose={closeNew} onCreated={(p) => { closeNew(); setCreated(p); reload(); }} />}
       {created && <Created project={created} onClose={() => setCreated(null)} onOpen={() => { setCreated(null); nav(projectHref(created.slug, '/setup', sp)); }} />}
       {renaming && <Rename project={renaming} onClose={() => setRenaming(null)} onSaved={() => { setRenaming(null); reload(); }} />}
     </div>

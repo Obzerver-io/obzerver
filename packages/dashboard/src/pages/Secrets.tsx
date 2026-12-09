@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck, ExternalLink, FileCode2 } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { Can } from '../lib/auth';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, StateTag, OpName, HoverTip, Ago } from '../components/ui';
@@ -52,9 +53,9 @@ export default function Secrets() {
                 <div className="flex flex-col items-start gap-1.5">
                   <div className="text-mute">Status</div>
                   <div className="flex gap-1.5">
-                    {detail.data.status !== 'resolved' && <button className="btn h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'resolved')}><ShieldCheck size={13} />Mark fixed</button>}
+                    <Can perm="data.triage">{detail.data.status !== 'resolved' && <button className="btn h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'resolved')}><ShieldCheck size={13} />Mark fixed</button>}
                     {detail.data.status === 'open' && <button className="btn btn-ghost h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'ignored')}>Ignore</button>}
-                    {detail.data.status !== 'open' && <button className="btn btn-ghost h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'open')}>Reopen</button>}
+                    {detail.data.status !== 'open' && <button className="btn btn-ghost h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'open')}>Reopen</button>}</Can>
                     {detail.data.issueId && <button className="btn btn-ghost h-7" onClick={() => nav(link(`/issues/${detail.data.issueId}`))}><ExternalLink size={12} />Issue #{detail.data.issueId}</button>}
                   </div>
                 </div>

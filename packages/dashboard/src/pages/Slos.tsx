@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { Target, Plus, Pencil, Trash2, AlertTriangle } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { Can } from '../lib/auth';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, pct, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, Empty, StateTag, Modal, Field, KV, Seg, OpName, DataTable, Ago } from '../components/ui';
@@ -59,7 +60,7 @@ export default function Slos() {
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Target size={18} className="text-brand" />} title="SLOs"
         sub="Service level objectives on real traffic: the share of good requests or job runs over a rolling window, the error budget left, and burn-rate alerts that fire before the budget runs out."
-        right={<button className="btn btn-primary" onClick={() => setEdit({ target: 99.5, windowDays: 7, kind: 'http', channels: [{ type: 'inapp' }] })}><Plus size={14} />New SLO</button>} />
+        right={<Can perm="alerts.manage"><button className="btn btn-primary" onClick={() => setEdit({ target: 99.5, windowDays: 7, kind: 'http', channels: [{ type: 'inapp' }] })}><Plus size={14} />New SLO</button></Can>} />
       {data.length === 0 ? (
         <Card><Empty title="No SLOs yet" icon={<Target size={22} />}>An SLO says how reliable something must be, e.g. 99.5% of checkout requests succeed over 7 days. Obzerver tracks the error budget and alerts on fast and slow burn.</Empty></Card>
       ) : (
@@ -98,8 +99,8 @@ function SloView({ id, onEdit, onDeleted }: { id: number; onEdit: (s: Slo) => vo
     <div className="flex flex-col gap-3 min-w-0">
       <Card title={<span className="flex items-center gap-2">{s.name}<StateTag kind={STATE[data.state].kind}>{STATE[data.state].label}</StateTag></span>}
         right={<div className="flex gap-1">
-          <button className="btn h-7" onClick={() => onEdit(s)}><Pencil size={13} />Edit</button>
-          <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (await confirm(`Delete SLO "${s.name}" and its burn alerts?`)) { await api(`/api/slos/${s.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button>
+          <Can perm="alerts.manage"><button className="btn h-7" onClick={() => onEdit(s)}><Pencil size={13} />Edit</button>
+          <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (await confirm(`Delete SLO "${s.name}" and its burn alerts?`)) { await api(`/api/slos/${s.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button></Can>
         </div>}>
         <div className="flex flex-col gap-3">
           {s.description && <div className="text-ink2">{s.description}</div>}

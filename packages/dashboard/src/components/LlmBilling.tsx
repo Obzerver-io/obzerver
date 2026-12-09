@@ -58,7 +58,7 @@ function SourceRow({ p, s, onChange }: { p: Provider; s: Source; onChange: (n: R
   );
 }
 
-/** Settings → LLM billing. */
+/** Settings → LLM calls → LLM billing. */
 export function LlmBillingCard() {
   const s = useApi<Record<Provider, Source>>('/api/llm/billing');
   const [syncing, setSyncing] = useState(false);
@@ -109,7 +109,7 @@ export function ReconcileCard() {
           <div className="num text-[16px]" style={{ color: Math.abs(pct ?? 0) < 5 ? '#5fd38a' : '#ffb38a' }}>{d.totals.gap >= 0 ? '+' : '−'}{usd(Math.abs(d.totals.gap))}{pct != null ? <span className="text-[12px]"> ({pct >= 0 ? '+' : ''}{Math.round(pct)}%)</span> : null}</div></div>
         <div className="flex-1 min-w-[260px] text-ink2 self-center flex flex-col gap-1">
           {d.other.map((o) => <div key={o.provider + o.kind}>· {usd(o.amount)} of <b className="text-ink">{KIND[o.kind] ?? o.kind}</b> ({o.provider === 'anthropic' ? 'Anthropic' : 'OpenAI'}): not tokens, so not in estimates.</div>)}
-          {notSeen.length > 0 && <div>· {usd(notSeen.reduce((a, x) => a + x.billed, 0))} for {notSeen.map((x) => <span key={x.model} className="mono">{x.model} </span>)}which no app here reported: another app on the same key? Narrow it to workspaces or projects in Settings → LLM billing.</div>}
+          {notSeen.length > 0 && <div>· {usd(notSeen.reduce((a, x) => a + x.billed, 0))} for {notSeen.map((x) => <span key={x.model} className="mono">{x.model} </span>)}which no app here reported: another app on the same key? Narrow it to workspaces or projects in Settings → LLM calls → LLM billing.</div>}
           {d.tiers.filter((t) => t.tier !== 'standard').map((t) => <div key={t.provider + t.tier}>· {usd(t.amount)} on the <b className="text-ink">{t.tier}</b> tier ({t.provider === 'anthropic' ? 'Anthropic' : 'OpenAI'}), priced differently from list.</div>)}
         </div>
       </div>

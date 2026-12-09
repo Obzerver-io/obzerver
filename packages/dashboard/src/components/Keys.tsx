@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { KeyRound, Plus, Trash2, RotateCw, TriangleAlert, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { useCan, RoleNote } from '../lib/auth';
 import { time } from '../lib/format';
 import { Card, CopyButton, DataTable, Seg, Ago } from './ui';
 import { Input, Select } from './form';
@@ -35,6 +36,7 @@ export function NewKeyBanner({ k, endpoint, onClose }: { k: { key: string; info:
 const EXPIRY = [{ id: '', label: 'Never expires' }, { id: '30', label: '30 days' }, { id: '90', label: '90 days' }, { id: '365', label: '1 year' }];
 
 export function KeysCard({ keys, endpoint, ingestRate, reload }: { keys: KeyInfo[]; endpoint: string; ingestRate?: number; reload: () => void }) {
+  const manage = useCan()('keys.manage');
   const [kind, setKind] = useState<'ingest' | 'read'>('ingest');
   const [name, setName] = useState('');
   const [env, setEnv] = useState('');
@@ -52,14 +54,14 @@ export function KeysCard({ keys, endpoint, ingestRate, reload }: { keys: KeyInfo
     <Card title={<span className="inline-flex items-center gap-2"><KeyRound size={14} />API keys</span>}
       sub={`Ingest keys send telemetry (optionally only for one environment); read keys let scripts and CI read the API. Each key is shown once and stored as a hash.${ingestRate ? ` Up to ${ingestRate} requests/s per ingest key.` : ''}`} pad={false}>
       <div className="px-4 pt-3 flex flex-col gap-3">
-        <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void create(); }}>
+        {!manage ? <RoleNote perm="keys.manage" what="creating, rotating and revoking keys" /> : <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); void create(); }}>
           <Seg value={kind} onChange={setKind} options={[{ id: 'ingest', label: 'Ingest' }, { id: 'read', label: 'Read' }]} />
           <Input className="input h-7 w-36" placeholder={kind === 'read' ? 'Name, e.g. ci' : 'Name, e.g. prod api'} value={name} onChange={(e) => setName(e.target.value)} />
           {kind === 'ingest' && <Input className="input h-7 w-40" placeholder="Any environment" title="Only accept telemetry from apps reporting this environment (OBZERVER_ENV or NODE_ENV)" value={env} onChange={(e) => setEnv(e.target.value)} />}
           <Select className="select h-7" value={days} onChange={(e) => setDays(e.target.value)} aria-label="Expiry">{EXPIRY.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</Select>
           <button className="btn btn-primary h-7"><Plus size={13} />Create key</button>
           {err && <span className="text-[12px] text-[#ff8a8a]">{err}</span>}
-        </form>
+        </form>}
         {fresh && <NewKeyBanner k={fresh} endpoint={endpoint} onClose={() => setFresh(null)} />}
       </div>
       <div className="pt-2">
@@ -70,7 +72,7 @@ export function KeysCard({ keys, endpoint, ingestRate, reload }: { keys: KeyInfo
           { key: 'e', label: 'Environment', render: (k: KeyInfo) => k.kind === 'read' ? <span className="text-mute">—</span> : k.environment ? <span className="mono text-[11.5px]">{k.environment}</span> : <span className="text-mute">any</span> },
           { key: 'x', label: 'Expires', render: (k: KeyInfo) => k.expires ? <span className={k.expired ? 'text-[#ff8a8a]' : 'text-ink2'} title={time(k.expires, true)}>{k.expired ? 'expired' : time(k.expires, true).split(' ')[0]}</span> : <span className="text-mute">never</span> },
           { key: 'u', label: 'Last used', render: (k: KeyInfo) => <span className="text-mute">{k.lastUsed ? <Ago ts={k.lastUsed} /> : 'never'}</span> },
-          { key: 'a', label: '', render: (k: KeyInfo) => k.revoked ? <span className="text-mute">revoked</span> : (
+          { key: 'a', label: '', render: (k: KeyInfo) => k.revoked ? <span className="text-mute">revoked</span> : !manage ? null : (
             <div className="flex justify-end gap-1">
               <button className="btn btn-ghost h-7 px-2" title="Rotate: a new key with the same settings; this one stops working" onClick={async () => {
                 if (!await confirm(`Rotate "${k.name}"? You get a new key, and apps using the old one stop reporting until they get it.`)) return;

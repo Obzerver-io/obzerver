@@ -1,8 +1,9 @@
-// 0.25.4: Settings → Redaction. The project's own rules, applied by the collector before anything is stored (to every
+// 0.25.4: Settings → Data and privacy → Redaction. The project's own rules, applied by the collector before anything is stored (to every
 // app, SDK or OpenTelemetry, from the moment they are saved), and what was taken out in the last 30 days.
 import { useEffect, useState } from 'react';
 import { ShieldCheck, Plus, Trash2, ScrollText, Waypoints, Database, Sparkles, type LucideIcon } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { useCan, RoleNote } from '../lib/auth';
 import { Card, ErrorBox, Spinner } from './ui';
 import { Input } from './form';
 import { num } from '../lib/format';
@@ -18,6 +19,7 @@ const SIGNALS: Array<[Signal, string, string, LucideIcon]> = [
 const KIND: Record<string, string> = { email: 'Emails', phone: 'Phone numbers', card: 'Card numbers', iban: 'IBANs', ssn: 'SSNs', ip: 'IP addresses', secret: 'Secrets' };
 
 export function RedactionCard() {
+  const manage = useCan()('settings.manage');
   const { data, error, reload } = useApi<{ rules: { signals: Partial<Record<Signal, { pii?: boolean; keys?: string[]; patterns?: Array<{ name: string; pattern: string }> }>> }; summary: Array<{ signal: string; kind: string; sdk: number; collector: number }> }>('/api/redaction');
   const [rules, setRules] = useState<Record<Signal, Rule> | null>(null);
   const [tab, setTab] = useState<Signal>(() => { const h = typeof location !== 'undefined' ? location.hash.replace('#redaction-', '') : ''; return (['logs', 'traces', 'sql', 'llm'] as string[]).includes(h) ? (h as Signal) : 'logs'; });
@@ -79,7 +81,7 @@ export function RedactionCard() {
           </div>
         ); })()}
         <div className="flex items-center gap-3">
-          <button className="btn btn-primary h-8" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save all rules'}</button>
+          {manage ? <button className="btn btn-primary h-8" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save all rules'}</button> : <RoleNote perm="settings.manage" what="changing redaction rules" />}
           {msg && <span className={msg.ok ? 'text-good' : 'text-bad'}>{msg.text}</span>}
           <span className="text-mute ml-auto">Apps with the Node.js SDK also take everything out in the app, before sending (<span className="mono">redaction</span> option).</span>
         </div>

@@ -240,25 +240,22 @@ async function main() {
     await page.locator('#llm-budget').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await wait(600);
   });
-  await shot('settings-llm-content', '/settings?mode=advanced', async () => {
+  await shot('settings-llm-content', '/settings?mode=advanced&tab=llm', async () => {
     await page.locator('#llm-content').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'center' }));
     await wait(400);
   });
   // 0.24.1: real costs from the providers' bills (the demo seeds them).
   await shot('llm-reconcile', '/llm/spend?range=7d&mode=advanced');
-  await shot('settings-llm-billing', '/settings?mode=advanced#llm-billing', async () => {
+  await shot('settings-llm-billing', '/settings?mode=advanced&tab=llm#llm-billing', async () => {
     await page.locator('#llm-billing').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
   });
-  await shot('settings-llm-prices', '/settings?mode=advanced#llm-prices', async () => {
+  await shot('settings-llm-prices', '/settings?mode=advanced&tab=llm#llm-prices', async () => {
     await page.locator('#llm-prices').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await wait(400);
   });
   // 0.25.4: Settings → Redaction (the project's rules and what was taken out), and Logs searched by a customer's real
   // email, finding the pseudonyms the app logged instead of it.
-  await shot('settings-redaction', '/settings?mode=advanced#redaction', async () => {
-    await page.locator('#redaction').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
-    await wait(300);
-  });
+  await shot('settings-redaction', '/settings?mode=advanced&tab=data');
   const withUser = await (await fetch(`${BASE}/api/traces?from=${Date.now() - 86400e3}&to=${Date.now()}&q=POST%20%2Fcheckout&limit=50`)).json() as Array<{ user_id: string | null }>;
   const email = withUser.map((t) => t.user_id).find((u) => u && u.includes('@') && !u.startsWith('bot-'));
   if (email) await shot('logs-pseudonym-search', `/logs?range=24h&mode=advanced&q=${encodeURIComponent(email[0].toUpperCase() + email.slice(1))}`);
@@ -334,13 +331,12 @@ async function main() {
   }
   // 0.22.1: connecting an app on its own page, by language and framework.
   await shot('setup', '/setup?mode=advanced');
-  await shot('api-keys', '/settings?mode=advanced', async () => {
+  await shot('api-keys', '/settings?mode=advanced&tab=keys', async () => {
     // An ingest key for production, as someone just created it (the only moment a key is visible).
     await page.locator('input[placeholder="Name, e.g. prod api"]').fill('prod api');
     await page.locator('input[placeholder="Any environment"]').fill('production');
     await page.getByRole('button', { name: 'Create key' }).click();
     await page.locator('text=/Copy “prod api” now/').waitFor();
-    await page.locator('text=API keys').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await wait(300);
   });
   await shot('status-page', '/status/acme');
@@ -352,22 +348,41 @@ async function main() {
     await wait(300);
   });
 
-  // 0.27.0: accounts. The owner is created here (from now on everything needs signing in), a colleague joins by invite,
-  // another invite waits; then Team, your account, and the sign-in page a signed-out browser gets.
+  // 0.27.0: accounts. The owner is created here (from now on everything needs signing in), colleagues join by invite;
+  // then Team, a viewer's view, your account, and the sign-in page a signed-out browser gets.
   // Back to the demo's own plan (the Usage shots above switched to Free), so these pages look like every other one.
   await fetch(`${BASE}/api/usage`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ plan: 'self-hosted' }) });
   const post = (url: string, data: Json) => page.request.post(BASE + url, { data });
   await post('/api/auth/setup', { name: 'Dana Levi', email: 'dana@acme.io', password: 'correct horse battery' });
-  const inv = await (await post('/api/team/invites', { email: 'yossi@acme.io' })).json() as { link: string };
-  const guest = await browser.newContext();
-  await guest.request.post(`${BASE}/api/auth/invite/${inv.link.split('/invite/')[1]}`, { data: { name: 'Yossi Cohen', password: 'harbor lantern eleven' } });
-  await guest.close();
-  await post('/api/team/invites', { email: 'noa@acme.io' });
+  // 0.27.1: one of each role, a different role in the Marketing project, and an invite waiting.
+  const join = async (email: string, name: string, role: string) => {
+    const inv = await (await post('/api/team/invites', { email, role })).json() as { link: string };
+    const guest = await browser.newContext();
+    const r = await guest.request.post(`${BASE}/api/auth/invite/${inv.link.split('/invite/')[1]}`, { data: { name, password: 'harbor lantern eleven' } });
+    const id = ((await r.json()) as { user: { id: number } }).user.id;
+    await guest.close();
+    return id;
+  };
+  await join('noa@acme.io', 'Noa Shapiro', 'admin');
+  const yossi = await join('yossi@acme.io', 'Yossi Cohen', 'member');
+  const vera = await join('vera@acme.io', 'Vera Klein', 'viewer');
+  await page.request.put(`${BASE}/api/team/${yossi}/projects`, { data: { project: 'marketing', role: 'admin' } });
+  await page.request.put(`${BASE}/api/team/${vera}/projects`, { data: { project: 'marketing', role: 'none' } });
+  await post('/api/team/invites', { email: 'eli@acme.io', role: 'member' });
   await shot('team', '/settings?mode=advanced', async () => {
-    await page.locator('#team').evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
-    await page.mouse.wheel(0, -16);
+    await page.getByRole('button', { name: /Admin in Marketing site/ }).click();
     await wait(300);
   });
+  // What a viewer sees: the banner, and keys they can't change.
+  const viewer = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await viewer.request.post(`${BASE}/api/auth/login`, { data: { email: 'vera@acme.io', password: 'harbor lantern eleven' } });
+  const vp = await viewer.newPage();
+  await vp.goto(`${BASE}/settings?mode=advanced&tab=keys`, { waitUntil: 'networkidle' });
+  await wait(1200);
+  await vp.addStyleTag({ content: '[data-version]{display:none!important}' });
+  await wait(300);
+  console.log(`  viewer.png ${await keep(path.join(out, 'viewer.png'), await vp.screenshot())}`);
+  await viewer.close();
   await shot('account', '/account?mode=advanced');
   const out2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await out2.goto(`${BASE}/`, { waitUntil: 'networkidle' });

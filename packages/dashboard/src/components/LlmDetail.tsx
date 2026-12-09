@@ -90,8 +90,8 @@ export function LlmDetail({ a, duration, error }: { a: Record<string, any>; dura
             </div>
           )}
         </div>
-      ) : <div className="text-mute text-[11.5px]">{a.contentDropped === 'failed' ? 'Conversation not kept: this project keeps only failed calls\' conversations (Settings → LLM conversations).'
-        : a.contentDropped === 'none' ? 'Conversation not kept: this project doesn\'t keep LLM conversations (Settings → LLM conversations).'
+      ) : <div className="text-mute text-[11.5px]">{a.contentDropped === 'failed' ? 'Conversation not kept: this project keeps only failed calls\' conversations (Settings → LLM calls → LLM conversations).'
+        : a.contentDropped === 'none' ? 'Conversation not kept: this project doesn\'t keep LLM conversations (Settings → LLM calls → LLM conversations).'
         : 'No prompt or response captured (content capture is off for this app).'}</div>}
     </div>
   );

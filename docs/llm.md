@@ -83,7 +83,7 @@ init({ plugins: [llm({ captureContent: false })] });
 
 or set `OBZERVER_LLM_CONTENT=false`.
 
-The server has its own setting per project, **Settings → LLM conversations**:
+The server has its own setting per project, **Settings → LLM calls → LLM conversations**:
 
 - **Keep every conversation** (the default)
 - **Only failed calls:** enough to debug errors and refusals
@@ -213,7 +213,7 @@ Prices are as of 2026-12-06. They include cache reads, cache writes and the high
 
 A model with no known price shows its tokens with the cost left empty (never $0), and the request's total says how many calls were unpriced.
 
-To add a price, or to override one (for a negotiated rate, or a fine-tuned or self-hosted model), use **Settings → LLM prices**:
+To add a price, or to override one (for a negotiated rate, or a fine-tuned or self-hosted model), use **Settings → LLM calls → LLM prices**:
 
 - The card lists the built-in prices, which you can search, with an **Override** link on each.
 - It lists models called in the last 30 days that have no price, one click from adding one.
@@ -241,7 +241,7 @@ Connect a provider's cost API and Obzerver uses the bill instead:
 - **Anthropic:** an admin key (`sk-ant-admin…`), read through the Usage and Cost API.
 - **OpenAI:** an admin key (`sk-admin-…`), read through the organization costs API.
 
-Add the key in **Settings → LLM billing**, or set `OBZERVER_ANTHROPIC_ADMIN_KEY` / `OBZERVER_OPENAI_ADMIN_KEY` on the server (the default project). To count only some Anthropic workspaces or OpenAI projects, list their ids on the card, or in `OBZERVER_ANTHROPIC_ADMIN_KEY_SCOPE` / `OBZERVER_OPENAI_ADMIN_KEY_SCOPE` (comma-separated). The key is stored on your server, shown masked, and only used to read costs.
+Add the key in **Settings → LLM calls → LLM billing**, or set `OBZERVER_ANTHROPIC_ADMIN_KEY` / `OBZERVER_OPENAI_ADMIN_KEY` on the server (the default project). To count only some Anthropic workspaces or OpenAI projects, list their ids on the card, or in `OBZERVER_ANTHROPIC_ADMIN_KEY_SCOPE` / `OBZERVER_OPENAI_ADMIN_KEY_SCOPE` (comma-separated). The key is stored on your server, shown masked, and only used to read costs.
 
 ![LLM billing in Settings](screenshots/settings-llm-billing.png)
 

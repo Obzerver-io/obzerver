@@ -3,7 +3,7 @@
 //
 // - OpenTelemetry data (any language, no Obzerver SDK) gets the same default rules the SDK applies: secrets masked,
 //   personal data out, emails, phone numbers and IPs as pseudonyms ([EMAIL:7f3a9c21]).
-// - Everything, SDK data included, gets the project's own rules from Settings → Redaction: more fields, more patterns,
+// - Everything, SDK data included, gets the project's own rules from Settings → Data and privacy → Redaction: more fields, more patterns,
 //   per signal, applied from the moment they are saved, without redeploying any app.
 // - Pseudonyms use the same key the SDK uses (derived from the ingest key; see @obzerver/node/pseudonym), kept in
 //   memory only: the database never holds anything that could turn a guessed email into its token.

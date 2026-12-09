@@ -9,6 +9,7 @@ import { useLinkQS, useWin } from '../lib/ctx';
 import { events as fmtTokens } from './Plan';
 import { Markdown } from '../lib/markdown';
 import { Textarea } from './form';
+import { useCan } from '../lib/auth';
 
 // ---------------------------------------------------------------- types (mirror the server's ai.ts)
 
@@ -84,6 +85,8 @@ const save = (turns: Turn[]) => { try { sessionStorage.setItem(storeKey(), JSON.
 // ---------------------------------------------------------------- panel
 
 export function AskPanel({ open, onClose, pending, onPending, simple }: { open: boolean; onClose: () => void; pending?: string | null; onPending?: () => void; simple?: boolean }) {
+  // 0.27.1: viewers can read answers already given here, but asking takes a member or above.
+  const canAsk = useCan()('ask.use');
   const cfg = useApi<{ configured: boolean; provider?: string; model?: string }>(open ? '/api/settings/ai' : null, [open]);
   const [turns, setTurns] = useState<Turn[]>(load);
   const win = useWin();
@@ -159,7 +162,7 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
 
   if (!open) return null;
   const configured = cfg.data?.configured;
-  const blocked = win.meta?.aiBlocked ?? null;
+  const blocked = (canAsk ? null : "Asking Obzeri takes a member role or above in this project. Ask an admin to change your role.") ?? win.meta?.aiBlocked ?? null;
   return (
     <aside className="fixed top-0 right-0 bottom-0 w-[480px] max-w-[100vw] z-40 flex flex-col bg-[#0f0f15] border-l border-line2 shadow-2xl" aria-label="Ask Obzeri">
       <div className="h-[52px] shrink-0 flex items-center gap-2 px-4 border-b border-line">
@@ -198,7 +201,7 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
           {blocked && <div className="mb-2 rounded-lg border border-[#5a4320] bg-[#1d1810] px-3 py-2 text-[12px] text-[#f5c04e]">{blocked}</div>}
           <form className="relative" onSubmit={(e) => { e.preventDefault(); askQuestion(q); }}>
             <Textarea ref={input} dir="auto" rows={Math.min(6, Math.max(2, q.split('\n').length))} className="input w-full resize-none !h-auto py-2 pe-11 leading-snug"
-              placeholder={blocked ? 'Paused: budget used' : 'Ask about errors, latency, releases, jobs…'} disabled={!!blocked} value={q} onChange={(e) => setQ(e.target.value)}
+              placeholder={blocked ? (canAsk ? 'Paused: budget used' : 'Viewers can’t ask') : 'Ask about errors, latency, releases, jobs…'} disabled={!!blocked} value={q} onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); askQuestion(q); } }} />
             {running
               ? <button type="button" className="absolute right-2 bottom-2 btn h-7 w-7 !p-0 justify-center" title="Stop" onClick={() => abort.current?.abort()}><Square size={12} fill="currentColor" /></button>

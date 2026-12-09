@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Radio, Plus, Pencil, Trash2, ExternalLink, Megaphone, X } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { Can } from '../lib/auth';
 import { useWin } from '../lib/ctx';
 import { time, ms, pct } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, Empty, StateTag, Modal, Field, CopyButton, Seg, Ago } from '../components/ui';
@@ -42,7 +43,7 @@ export default function StatusPages() {
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Radio size={18} className="text-brand" />} title="Status pages"
         sub="Public pages for your customers. Each component's status comes from its live traffic, and incidents can be posted by hand or opened automatically during an outage."
-        right={<button className="btn btn-primary" onClick={() => setEdit({ autoIncidents: true, published: true, components: [] })}><Plus size={14} />New status page</button>} />
+        right={<Can perm="status.manage"><button className="btn btn-primary" onClick={() => setEdit({ autoIncidents: true, published: true, components: [] })}><Plus size={14} />New status page</button></Can>} />
       {data.length === 0 ? (
         <Card><Empty title="No status pages yet" icon={<Radio size={22} />}>Create a page, map components like "Checkout" or "API" to your applications and routes, and share the public link.</Empty></Card>
       ) : (
@@ -82,8 +83,8 @@ function PageAdmin({ id, onEdit, onDeleted, onChanged }: { id: number; onEdit: (
         right={<div className="flex gap-1">
           <a className="btn h-7" href={`${import.meta.env.BASE_URL}status/${p.slug}`} target="_blank" rel="noreferrer"><ExternalLink size={13} />Open public page</a>
           <CopyButton text={url} label="Copy link" className="btn h-7" />
-          <button className="btn h-7" onClick={() => onEdit(p)}><Pencil size={13} />Edit</button>
-          <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (await confirm(`Delete status page "${p.title}" and its incidents?`)) { await api(`/api/status-pages/${p.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button>
+          <Can perm="status.manage"><button className="btn h-7" onClick={() => onEdit(p)}><Pencil size={13} />Edit</button>
+          <button className="btn btn-ghost h-7 px-2" title="Delete" onClick={async () => { if (await confirm(`Delete status page "${p.title}" and its incidents?`)) { await api(`/api/status-pages/${p.id}`, { method: 'DELETE' }); onDeleted(); } }}><Trash2 size={13} /></button></Can>
         </div>}>
         <div className="flex flex-wrap gap-x-5 gap-y-1 text-[12.5px] text-ink2">
           <span>{p.published ? 'Public at ' : 'Unpublished · '}<span className="mono">{url}</span></span>
@@ -110,7 +111,7 @@ function PageAdmin({ id, onEdit, onDeleted, onChanged }: { id: number; onEdit: (
         ))}
       </Card>
 
-      <Card title="Incidents" right={<button className="btn btn-primary h-7" disabled={!p.components.length} onClick={() => setPosting({ impact: 'minor', status: 'investigating', components: [] })}><Megaphone size={13} />Post incident</button>} pad={false}>
+      <Card title="Incidents" right={<Can perm="data.triage"><button className="btn btn-primary h-7" disabled={!p.components.length} onClick={() => setPosting({ impact: 'minor', status: 'investigating', components: [] })}><Megaphone size={13} />Post incident</button></Can>} pad={false}>
         {data.incidents.length === 0 ? <Empty title="No incidents">Post one when something is wrong, or let automatic incidents handle outages.</Empty> : (
           <div>
             {[...active, ...past.slice(0, 10)].map((i) => <IncidentRow key={i.id} inc={i} name={name} onChanged={refresh} />)}

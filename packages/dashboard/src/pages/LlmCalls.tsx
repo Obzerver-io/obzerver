@@ -152,7 +152,7 @@ function ModelsCard({ rows, onModel }: { rows: ReturnType<typeof useApi<{ total:
   const max = Math.max(0, ...(d?.rows ?? []).map((r) => r.cost ?? 0));
   return (
     <Card pad={false} title="Models" sub="each model's calls, failures, tokens, cost and speed; open one for its calls"
-      right={<button className="btn" onClick={() => nav(link('/settings') + '#llm-prices')}>Prices…</button>}>
+      right={<button className="btn" onClick={() => nav(link('/settings?tab=llm') + '#llm-prices')}>Prices…</button>}>
       {rows.error ? <ErrorBox error={rows.error} /> : !d ? <Spinner /> : (
         <DataTable rows={d.rows} rowKey={(r) => r.key} initialSort="cost" onRow={(r) => onModel(r.key)} noun="models" paged={d.rows.length > 20}
           empty={<Empty title="No LLM calls in this window" />}
@@ -169,7 +169,7 @@ function ModelsCard({ rows, onModel }: { rows: ReturnType<typeof useApi<{ total:
             { key: 'p95', label: 'p95', num: true, sort: (r) => r.p95Ms ?? 0, render: (r) => ms(r.p95Ms) },
             { key: 'ttft', label: 'First token', num: true, sort: (r) => r.ttftP50Ms ?? -1, render: (r) => r.ttftP50Ms != null ? ms(r.ttftP50Ms) : <span className="text-mute">—</span> },
             { key: 'cost', label: 'Cost', num: true, sort: (r) => r.cost ?? -1, render: (r) => r.cost == null
-              ? <HoverTip tip="No price for this model. Add one in Settings → LLM prices." underline="hover"><span className="text-mute">no price</span></HoverTip>
+              ? <HoverTip tip="No price for this model. Add one in Settings → LLM calls → LLM prices." underline="hover"><span className="text-mute">no price</span></HoverTip>
               : <span className="inline-flex items-center gap-2 justify-end" title={r.pricedAs && r.pricedAs !== r.key ? `Priced as ${r.pricedAs}` : undefined}>
                   <span className="h-1.5 rounded-full bg-[#2bb3c0]" style={{ width: Math.max(2, Math.round(48 * (r.cost / (max || 1)))) }} />{usd(r.cost)}
                 </span> },

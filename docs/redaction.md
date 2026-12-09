@@ -7,9 +7,9 @@ It happens in two places:
 | Where | What | Rules |
 |---|---|---|
 | **In the app** (`@obzerver/node`) | everything, before it is sent | the SDK's own, plus the `redaction` option |
-| **At the collector** | everything that arrives, before it is written | full defaults for OpenTelemetry apps (other languages, older SDKs); the project's own rules (Settings → Redaction) for every app |
+| **At the collector** | everything that arrives, before it is written | full defaults for OpenTelemetry apps (other languages, older SDKs); the project's own rules (Settings → Data and privacy → Redaction) for every app |
 
-![Settings → Redaction](screenshots/settings-redaction.png)
+![Settings → Data and privacy → Redaction](screenshots/settings-redaction.png)
 
 ## What is taken out
 
@@ -68,7 +68,7 @@ export default {
 
 ## At the collector
 
-**Settings → Redaction** has one tab per area (Logs and errors, Traces, Database, LLM); a dot marks a tab with its own rules, and its badge counts what was taken out in the last 30 days. Per tab:
+**Settings → Data and privacy → Redaction** has one tab per area (Logs and errors, Traces, Database, LLM); a dot marks a tab with its own rules, and its badge counts what was taken out in the last 30 days. Per tab:
 
 - **Personal data out** for apps that send over OpenTelemetry (on by default).
 - **More fields**: names whose values are always masked (`x-tenant-secret, nationalId`).

@@ -1,4 +1,4 @@
-# Accounts (0.27.0)
+# Accounts and roles (0.27.0, 0.27.1)
 
 Everyone signs in to Obzerver with their own email and password. There is no shared dashboard password once the first account exists.
 
@@ -18,19 +18,44 @@ Once it exists, the dashboard password **signs nobody in** (`OBZERVER_PASSWORD` 
 
 ## The team
 
-**Settings → Team** lists every account. Owners manage the team; everyone else is a member.
+**Settings → Team** lists every account, with its role. Owners and admins manage the team.
 
-| Owners can | |
+| Owners and admins can | |
 |---|---|
-| **Invite** | By email address. The invite is a link that works once, for 7 days. When SMTP is set up (Settings → Email), it is emailed; either way, the owner gets the link to pass on. A new invite for the same address replaces the old one. |
+| **Invite** | By email address, with a role. The invite is a link that works once, for 7 days. When SMTP is set up (Integrations → Email), it is emailed; either way, whoever invited gets the link to pass on. A new invite for the same address replaces the old one. |
 | **Send a reset link** | To someone who forgot their password: works once, for 24 hours. Setting a new password with it signs every device of that account out. |
-| **Make owner / member** | There is always at least one owner: the only owner can't be made a member, disabled or removed. |
+| **Change a role** | For every project, or for one project (below). There is always at least one owner: the only owner can't be given another role, disabled or removed. |
 | **Disable / enable** | A disabled account is signed out at once and can't sign in; its history stays. |
 | **Remove** | Signs the account out and deletes it. |
 
-Members see everything in the dashboard and use it fully. Roles per project (owner, admin, member, viewer) arrive in **0.27.1**.
+Admins can't change an owner, make anyone an owner, or change their own role. Only owners can.
 
 ![Settings → Team](screenshots/team.png)
+
+## Roles (0.27.1)
+
+| Role | Can |
+|---|---|
+| **Owner** | Everything, in every project: also create, rename and delete projects, and manage other owners. |
+| **Admin** | Everything in the project, plus API keys and the MCP token, settings (redaction, integrations, email, AI provider, plan, LLM and SQL Server), status pages and the team. |
+| **Member** | Looks into and works on problems: resolve and ignore errors and leaks, issues and tickets, incident updates, alert rules and SLOs, Ask Obzeri. |
+| **Viewer** | Sees everything (secrets are never shown to anyone), changes nothing, and can't ask Obzeri (it costs AI tokens). |
+
+The dashboard hides or locks what your role can't do, and says what it would take. The server refuses it either way.
+
+![What a viewer sees](screenshots/viewer.png)
+
+### A different role in one project
+
+Everyone except owners has a **default role** for every project, and can have a different one in a given project: in **Settings → Team**, click the **Projects** column. For example, a member who is an admin in Marketing, or a viewer with **no access** to Staging. A project someone has no access to isn't listed for them, and naming it is refused.
+
+Things that exist once per server (the team, projects, email, the AI provider and the plan) go by the default role.
+
+### How it works
+
+Every API route that changes something names the **permission** it needs (`data.triage`, `ask.use`, `alerts.manage`, `status.manage`, `keys.manage`, `settings.manage`, `team.manage`, `projects.manage`); reads need `data.view`. A role is a preset bundle of permissions. A route that changes something and names no permission stops the server from starting, so a new one can't ship unguarded. The list is in `packages/server/src/permissions.ts`.
+
+Custom roles (your own bundles), roles per environment or tenant, and roles from SSO groups are planned for Obzerver Plus.
 
 ## Your account
 
@@ -66,12 +91,14 @@ In Docker: `docker exec obzerver node dist/cli.js users reset dana@acme.io`.
 
 | | |
 |---|---|
-| `GET /api/auth` | Whether sign-in is required, whether you are signed in, who you are, and whether the first account is still to be created |
+| `GET /api/auth` | Whether sign-in is required, whether you are signed in, who you are (with your role and per-project roles), whether the first account is still to be created, and what each role may do |
 | `POST /api/auth/login` | `{ email, password }` (before the first account: `{ password }`) |
 | `POST /api/auth/setup` | The first account: `{ name, email, password, currentPassword? }` |
 | `POST /api/auth/logout` | Ends this session |
 | `GET /api/auth/link/:kind/:token`, `POST /api/auth/invite/:token`, `POST /api/auth/reset/:token` | Invite and reset links |
 | `GET /api/account`, `POST /api/account/password`, `DELETE /api/account/sessions/:id`, `POST /api/account/sessions/revoke-others` | Your account |
-| `GET /api/team`, `POST /api/team/invites`, `DELETE /api/team/invites/:id`, `POST /api/team/:id/reset`, `POST /api/team/:id`, `DELETE /api/team/:id` | The team (owners) |
+| `GET /api/team`, `POST /api/team/invites` (`{ email, role }`), `DELETE /api/team/invites/:id`, `POST /api/team/:id/reset`, `POST /api/team/:id` (`{ role?, disabled? }`), `PUT /api/team/:id/projects` (`{ project, role }`; `role: null` for the default), `DELETE /api/team/:id` | The team (owners and admins) |
 
 Read keys can't reach `/api/account` or `/api/team`.
+
+A request your role doesn't allow gets `403` with what it takes, for example `Your role (viewer) can't do this: it takes a member or above.`

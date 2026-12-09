@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Gauge, Check, Lock, Pause, Play, Bell, ShieldCheck, Info, Sparkles } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine } from 'recharts';
 import { api, useApi } from '../lib/api';
+import { useCan, RoleNote } from '../lib/auth';
 import { useWin } from '../lib/ctx';
 import { Card, PageHeader, Spinner, ErrorBox, StateTag, DataTable, ShareBar, Field, type Col } from '../components/ui';
 import { SERIES } from '../components/charts';
@@ -34,6 +35,7 @@ export default function UsagePage() {
   const win = useWin();
   const { data, error, reload } = useApi<UsageReport>('/api/usage', [win.tick]);
   const [err, setErr] = useState<string | null>(null);
+  const canSet = useCan()('settings.manage', 'account');
   const save = async (patch: Partial<Settings>) => {
     setErr(null);
     try { await api('/api/usage', { method: 'PUT', json: patch }); await reload(); win.refresh(); }
@@ -49,6 +51,7 @@ export default function UsagePage() {
       <PageHeader icon={<Gauge size={18} className="text-brand" />} title="Usage"
         sub={<>Observability Events in {new Date(u.resetsAt - 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' })}, across every project. Resets {dateText(u.resetsAt)} 00:00 UTC.</>}
         right={<StateTag kind={st.tone}>{st.label}</StateTag>} />
+      {!canSet && <RoleNote account perm="settings.manage" what="changing the plan, limits and notifications" />}
       {err && <div className="card px-3.5 py-2.5 text-[12.5px]" style={{ borderColor: '#5a2a2a', color: '#f2a0a0' }}>{err}</div>}
 
       <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-4 items-start">

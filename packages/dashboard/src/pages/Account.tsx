@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { KeyRound, LogOut, MonitorSmartphone, UserRound } from 'lucide-react';
 import { api, useApi } from '../lib/api';
-import { signOut, initials } from '../lib/auth';
+import { signOut, initials, ROLE_LABEL, type Role } from '../lib/auth';
 import { Ago, Card, ErrorBox, PageHeader, Spinner, StateTag } from '../components/ui';
 import { Input } from '../components/form';
 
@@ -31,7 +31,7 @@ export default function AccountPage() {
             <span className="text-[14px] font-medium">{data.user.name}</span>
             <span className="text-[12.5px] text-mute">{data.user.email}</span>
           </div>
-          <StateTag kind={data.user.role === 'owner' ? 'good' : 'neutral'}>{data.user.role === 'owner' ? 'Owner' : 'Member'}</StateTag>
+          <StateTag kind={data.user.role === 'owner' ? 'good' : data.user.role === 'admin' ? 'warn' : 'neutral'}>{ROLE_LABEL[data.user.role as Role] ?? data.user.role}</StateTag>
           <button className="btn h-8 ml-auto" onClick={signOut}><LogOut size={13} />Sign out</button>
         </div>
       </Card>

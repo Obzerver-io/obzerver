@@ -42,6 +42,7 @@ import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
 import { Accounts, AccountError, type User } from './accounts.js';
+import { needOf, can, deniedText, isRole, isProjectRole, ROLE_PERMISSIONS, ROLE_INFO, ROLES, PROJECT_ROLES } from './permissions.js';
 import { AiMeter, type AiLimits } from './aiusage.js';
 import { IngestQueue } from './ingestqueue.js';
 import { Reader } from './reader.js';
@@ -298,6 +299,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>${config.publicUrl && path ? `<p><a href="${config.publicUrl}${path}">Open in Obzerver</a></p>` : ''}` }),
   } as unknown as FeatureContext;
   app.addHook('onClose', async () => { ingestQueue.close(); });
+  // 0.27.1: every API route that changes something names its permission (permissions.ts), or the server won't start.
+  app.addHook('onRoute', (r) => {
+    if (!r.url.startsWith('/api/')) return;
+    for (const m of [r.method].flat()) if (m !== 'OPTIONS' && !needOf(m, r.url)) throw new Error(`${m} ${r.url} has no permission in permissions.ts`);
+  });
   // Dashboard reads and roll-ups: in the read worker for databases on disk (the current project's).
   const reader = new Reader(config.readThreads);
   /** OpenTelemetry span assembly, per project (spans can arrive before their request's span). */
@@ -435,8 +441,24 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // Dashboard API calls name their project with the x-obzerver-project header (or ?project=). Runs after the
   // body is parsed so the handler and everything it awaits see that project's database.
   const GLOBAL_API = ['/api/auth', '/api/public/', '/api/integrations/', '/api/projects'];
+  /** 0.27.1: why a signed-in person may not do this (null: they may). Read keys and servers without accounts pass. */
+  const refusal = (req: FastifyRequest, slug: string | null): string | null => {
+    if (!req.routeOptions.url) return null; // no such route: the 404 answers
+    const need = needOf(req.method, req.routeOptions.url);
+    if (!need || need === 'public') return need ? null : 'Not allowed';
+    const u = userOf(req);
+    if (!u) return null; // no accounts yet (or a read key, checked above): as before
+    if (need === 'self') return null;
+    const role = need.scope === 'account' || !slug ? u.role : accounts.roleIn(u, slug);
+    return can(role, need.perm) ? null : deniedText(need.perm, role);
+  };
   app.addHook('preHandler', (req, reply, done) => {
-    if (!req.url.startsWith('/api/') || GLOBAL_API.some((p) => req.url.startsWith(p))) return done();
+    if (!req.url.startsWith('/api/')) return done();
+    if (GLOBAL_API.some((p) => req.url.startsWith(p))) {
+      const no = refusal(req, null);
+      if (no) { reply.code(403).send({ error: no }); return; }
+      return done();
+    }
     const q = (req.query as Record<string, unknown> | undefined)?.project;
     const h = req.headers['x-obzerver-project'];
     const asked = (Array.isArray(h) ? h[0] : h) || q;
@@ -445,11 +467,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (keyProject && asked && asked !== keyProject) { reply.code(403).send({ error: `This key belongs to project "${keyProject}"` }); return; }
     const slug = String(keyProject || asked || DEFAULT_PROJECT);
     if (!projects.has(slug)) { reply.code(404).send({ error: `Unknown project "${slug}"` }); return; }
+    const no = refusal(req, slug);
+    if (no) { reply.code(403).send({ error: no }); return; }
     projects.run(slug, () => done());
   });
 
   // ---------------------------------------------------------------- projects
-  app.get('/api/projects', async () => projects.list().map((p) => {
+  // Someone with no access to a project doesn't see it.
+  app.get('/api/projects', async (req) => projects.list().filter((p) => { const u = userOf(req); return !u || accounts.roleIn(u, p.slug) !== 'none'; }).map((p) => {
     const d = projects.db(p.slug);
     const apps = d.get<{ n: number }>('SELECT COUNT(*) n FROM services')!.n;
     const last = d.get<{ t: number | null }>('SELECT MAX(last_seen) t FROM services')!.t;
@@ -471,13 +496,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     try {
       const file = projects.has(req.params.slug) ? projects.db(req.params.slug).path : null;
       if (file) reader.forget(file);
-      projects.remove(req.params.slug); ingests.delete(req.params.slug); usage.invalidate(); return { ok: true };
+      projects.remove(req.params.slug); ingests.delete(req.params.slug); accounts.dropProject(req.params.slug); usage.invalidate(); return { ok: true };
     }
     catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
 
   // ---------------------------------------------------------------- 0.27.0: sign-in, first account, links
-  const publicUser = (u: User) => ({ id: u.id, email: u.email, name: u.name, role: u.role });
+  const publicUser = (u: User) => ({ id: u.id, email: u.email, name: u.name, role: u.role, projects: u.projects });
   const mailReady = () => !!mailConfig(root).url;
   const linkTo = (req: FastifyRequest, path: string) => `${originOf(req, config.publicUrl) ?? ''}${path}`;
   const accountError = (reply: FastifyReply, e: unknown) => {
@@ -505,6 +530,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       // No account yet: the first one is created by whoever is here (and on a server with a dashboard password, knows it).
       setup: users === 0, legacy: legacyOn && users === 0,
       user: who && 'user' in who ? publicUser(who.user) : null,
+      // 0.27.1: what each role may do, so the dashboard hides what the server would refuse.
+      permissions: ROLE_PERMISSIONS,
     };
   });
   app.post<{ Body: { email?: string; password?: string } }>('/api/auth/login', async (req, reply) => {
@@ -598,49 +625,79 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return { ok: true, signedOut: accounts.revokeOthers(u.id, (req as FastifyRequest & { obzSession?: string }).obzSession ?? '') };
   });
 
-  // ---------------------------------------------------------------- the team (owners)
-  const needOwner = (req: FastifyRequest, reply: FastifyReply): User | null => {
-    const u = needUser(req, reply); if (!u) return null;
-    if (u.role !== 'owner') { reply.code(403).send({ error: 'Only an owner can manage the team.' }); return null; }
-    return u;
+  // ---------------------------------------------------------------- the team (team.manage: owners and admins)
+  // The permission check runs before these (permissions.ts); on top of it, only owners touch owners or make one.
+  const ownerGuard = (actor: User, target: User | null, role?: string | null): string | null => {
+    if (actor.role === 'owner') return null;
+    if (target?.role === 'owner') return 'Only an owner can change an owner.';
+    if (role === 'owner') return 'Only an owner can make someone an owner.';
+    return null;
   };
   app.get('/api/team', async (req, reply) => {
     const u = needUser(req, reply); if (!u) return;
-    return { users: accounts.list(), invites: u.role === 'owner' ? accounts.invites() : [], emailReady: mailReady(), canManage: u.role === 'owner', you: u.id };
+    const manage = can(u.role, 'team.manage');
+    return {
+      users: accounts.list(), invites: manage ? accounts.invites() : [], emailReady: mailReady(), canManage: manage, you: u.id, yourRole: u.role,
+      projects: projects.list().map((p) => ({ slug: p.slug, name: p.name })),
+      roles: ROLES.map((r) => ({ role: r, info: ROLE_INFO[r] })), projectRoles: PROJECT_ROLES.map((r) => ({ role: r, info: ROLE_INFO[r] })),
+    };
   });
-  app.post<{ Body: { email?: string } }>('/api/team/invites', async (req, reply) => {
-    const u = needOwner(req, reply); if (!u) return;
+  app.post<{ Body: { email?: string; role?: string } }>('/api/team/invites', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    const role = isRole(req.body?.role) ? req.body.role : 'member';
+    const no = ownerGuard(u, null, role); if (no) return reply.code(403).send({ error: no });
     try {
-      const { token, invite } = accounts.invite(String(req.body?.email || ''), 'member', u.id);
+      const { token, invite } = accounts.invite(String(req.body?.email || ''), role, u.id);
       const link = linkTo(req, `/invite/${token}`);
       const emailed = await mailLink(invite.email, `${u.name} invited you to Obzerver`, `${u.name} invited you to Obzerver. Create your account with this link (it works once, for 7 days):`, link);
       return { ok: true, invite, link, emailed };
     } catch (e) { return accountError(reply, e); }
   });
   app.delete<{ Params: { id: string } }>('/api/team/invites/:id', async (req, reply) => {
-    if (!needOwner(req, reply)) return;
+    const u = needUser(req, reply); if (!u) return;
+    const inv = accounts.invites().find((i) => i.id === Number(req.params.id));
+    const no = ownerGuard(u, null, inv?.role); if (no) return reply.code(403).send({ error: no });
     return accounts.cancelInvite(Number(req.params.id)) ? { ok: true } : reply.code(404).send({ error: 'No such invite' });
   });
   app.post<{ Params: { id: string } }>('/api/team/:id/reset', async (req, reply) => {
-    const u = needOwner(req, reply); if (!u) return;
+    const u = needUser(req, reply); if (!u) return;
+    const target = accounts.get(Number(req.params.id));
+    const no = ownerGuard(u, target); if (no) return reply.code(403).send({ error: no });
     try {
-      const target = accounts.get(Number(req.params.id));
       const link = linkTo(req, `/reset/${accounts.resetLink(Number(req.params.id), u.id)}`);
       const emailed = target ? await mailLink(target.email, 'Set a new Obzerver password', `${u.name} sent you a link to set a new password for Obzerver (it works once, for 24 hours):`, link) : false;
       return { ok: true, link, emailed };
     } catch (e) { return accountError(reply, e); }
   });
   app.post<{ Params: { id: string }; Body: { disabled?: boolean; role?: string } }>('/api/team/:id', async (req, reply) => {
-    const u = needOwner(req, reply); if (!u) return;
+    const u = needUser(req, reply); if (!u) return;
     const id = Number(req.params.id);
+    const target = accounts.get(id);
+    const role = req.body?.role;
+    if (role !== undefined && !isRole(role)) return reply.code(400).send({ error: `Role must be one of ${ROLES.join(', ')}` });
+    const no = ownerGuard(u, target, role); if (no) return reply.code(403).send({ error: no });
+    if (id === u.id && role && role !== u.role && u.role !== 'owner') return reply.code(403).send({ error: "You can't change your own role." });
     try {
       if (typeof req.body?.disabled === 'boolean') accounts.setDisabled(id, req.body.disabled);
-      if (req.body?.role === 'owner' || req.body?.role === 'member') accounts.setRole(id, req.body.role);
+      if (isRole(role)) accounts.setRole(id, role);
       return { ok: true, user: accounts.get(id) };
     } catch (e) { return accountError(reply, e); }
   });
+  // A different role in one project (role null: back to their default).
+  app.put<{ Params: { id: string }; Body: { project?: string; role?: string | null } }>('/api/team/:id/projects', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    const id = Number(req.params.id);
+    const project = String(req.body?.project || '');
+    if (!projects.has(project)) return reply.code(404).send({ error: `Unknown project "${project}"` });
+    const role = req.body?.role ?? null;
+    if (role !== null && !isProjectRole(role)) return reply.code(400).send({ error: `Role must be one of ${PROJECT_ROLES.join(', ')}` });
+    const no = ownerGuard(u, accounts.get(id)); if (no) return reply.code(403).send({ error: no });
+    if (id === u.id && u.role !== 'owner') return reply.code(403).send({ error: "You can't change your own role." });
+    try { accounts.setProjectRole(id, project, role); return { ok: true, user: accounts.get(id) }; } catch (e) { return accountError(reply, e); }
+  });
   app.delete<{ Params: { id: string } }>('/api/team/:id', async (req, reply) => {
-    if (!needOwner(req, reply)) return;
+    const u = needUser(req, reply); if (!u) return;
+    const no = ownerGuard(u, accounts.get(Number(req.params.id))); if (no) return reply.code(403).send({ error: no });
     try { accounts.remove(Number(req.params.id)); return { ok: true }; } catch (e) { return accountError(reply, e); }
   });
 
@@ -884,7 +941,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     db.run('UPDATE error_groups SET status = ?, resolved_at = ? WHERE fingerprint = ?', status, status === 'resolved' ? Date.now() : null, req.params.fp);
     return { ok: true };
   });
-  // 0.25.4: the project's redaction rules (Settings → Redaction), and what was taken out before storage (Usage).
+  // 0.25.4: the project's redaction rules (Settings → Data and privacy → Redaction), and what was taken out before storage (Usage).
   app.get('/api/redaction', async () => ({ rules: projectRules(db), summary: redactionSummary(db, new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)) }));
   app.put('/api/redaction', async (req, reply) => {
     const r = saveProjectRules(db, req.body);

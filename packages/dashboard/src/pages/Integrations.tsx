@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus, Sparkles } from 'lucide-react';
 import { api, useApi, serverOrigin } from '../lib/api';
+import { useCan, RoleNote, useAuth } from '../lib/auth';
 import { useLinkQS } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Field, StateTag, DataTable, Empty } from '../components/ui';
 import { useTrackers, type TrackerSettings, type Provider } from '../lib/trackers';
@@ -135,6 +136,11 @@ function Catalog({ ctx }: { ctx: Ctx }) {
 function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
   const link = useLinkQS();
   const st = status(item.id, ctx);
+  // 0.27.1: integration settings take an admin (the server refuses otherwise); below that, they are shown read-only.
+  // Email and the AI provider are one per server: they go by the account's role; trackers by the role in this project.
+  const serverWide = item.id === 'email' || item.id === 'ai';
+  const manage = useCan()('settings.manage', serverWide ? 'account' : undefined);
+  const editable = item.id !== 'slack' && item.id !== 'webhook' && item.id !== 'mcp';
   return (
     <div className="flex flex-col gap-4 max-w-[1100px]">
       <Link to={link('/integrations')} className="text-mute hover:text-ink text-[12px] -mb-1 inline-flex items-center gap-1"><ArrowLeft size={12} />Integrations</Link>
@@ -145,6 +151,8 @@ function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
           <div className="text-ink2 text-[12.5px] mt-1">{item.blurb}</div>
         </div>
       </div>
+      {editable && !manage && <RoleNote perm="settings.manage" account={serverWide} what={`changing ${item.name}`} />}
+      <fieldset disabled={editable && !manage} className="contents">
       {item.id === 'github' && <TrackerDetail provider="github" ctx={ctx} />}
       {item.id === 'linear' && <TrackerDetail provider="linear" ctx={ctx} />}
       {item.id === 'clickup' && <TrackerDetail provider="clickup" ctx={ctx} />}
@@ -153,6 +161,7 @@ function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
       {(item.id === 'slack' || item.id === 'webhook') && <ChannelDetail type={item.id} ctx={ctx} />}
       {item.id === 'mcp' && <McpDetail ctx={ctx} />}
       {item.id === 'ai' && (ctx.ai ? <AiDetail key={`${ctx.ai.source}:${ctx.ai.provider}:${ctx.ai.apiKey}`} ctx={ctx} /> : <div className="text-mute text-[12.5px]">Loading…</div>)}
+      </fieldset>
     </div>
   );
 }
@@ -250,10 +259,20 @@ function RulesTable({ rules, empty }: { rules: any[]; empty: ReactNode }) {
 
 interface EmailInfo { configured: boolean; source: 'env' | 'settings' | null; smtp: string | null; from: string | null }
 
+// 0.27.1: the SMTP settings of common providers, filled in with placeholders to replace.
+const SMTP_PRESETS: { name: string; url: string; note: string }[] = [
+  { name: 'Resend', url: 'smtps://resend:RESEND_API_KEY@smtp.resend.com:465', note: 'User is "resend", password your API key. Send from a domain you verified in Resend.' },
+  { name: 'Postmark', url: 'smtp://SERVER_TOKEN:SERVER_TOKEN@smtp.postmarkapp.com:587', note: 'Your server API token as both user and password. Send from a verified sender signature.' },
+  { name: 'Amazon SES', url: 'smtp://SMTP_USERNAME:SMTP_PASSWORD@email-smtp.us-east-1.amazonaws.com:587', note: 'SMTP credentials from the SES console (not your AWS keys); use your region in the host.' },
+  { name: 'Gmail', url: 'smtps://you%40gmail.com:APP_PASSWORD@smtp.gmail.com:465', note: 'An app password (Google account → Security), with @ written as %40.' },
+];
+
 function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => void }) {
+  const { auth } = useAuth();
   const [smtpUrl, setSmtpUrl] = useState(email.source === 'settings' ? email.smtp || '' : '');
   const [from, setFrom] = useState(email.source === 'settings' ? email.from || '' : '');
-  const [to, setTo] = useState('');
+  const [preset, setPreset] = useState<string | null>(null);
+  const [to, setTo] = useState(auth?.user?.email ?? '');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const fromEnv = email.source === 'env';
@@ -270,7 +289,7 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
     finally { setBusy(false); }
   };
   return (
-    <Card title={<span className="inline-flex items-center gap-2"><Mail size={14} />SMTP server</span>} sub="used by alert rules and SLO burn alerts with an email channel"
+    <Card title={<span className="inline-flex items-center gap-2"><Mail size={14} />SMTP server</span>} sub="used by alert rules and SLO burn alerts with an email channel, and for team invites and password reset links"
       right={email.configured ? <StateTag kind="good">configured{fromEnv ? ' via env' : ''}</StateTag> : <StateTag kind="neutral">not configured</StateTag>}>
       <div className="flex flex-col gap-3">
         {fromEnv ? (
@@ -284,6 +303,13 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
               <Input className="input" placeholder="Obzerver <alerts@company.com>" value={from} onChange={(e) => setFrom(e.target.value)} />
             </Field>
             <button className="btn btn-primary mb-[18px]" disabled={busy} onClick={save}>Save</button>
+          </div>
+        )}
+        {!fromEnv && (
+          <div className="flex items-center gap-2 flex-wrap text-[12px] -mt-1">
+            <span className="text-mute">Fill in for</span>
+            {SMTP_PRESETS.map((p) => <button key={p.name} type="button" className={`btn h-6 text-[11.5px] ${preset === p.name ? 'btn-primary' : ''}`} onClick={() => { setSmtpUrl(p.url); setPreset(p.name); }}>{p.name}</button>)}
+            {preset && <span className="text-ink2">{SMTP_PRESETS.find((p) => p.name === preset)!.note} Replace the capitals, then Save and send a test.</span>}
           </div>
         )}
         {email.configured && (
@@ -302,6 +328,7 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
 // ---------------------------------------------------------------- AI agents
 
 function McpDetail({ ctx }: { ctx: Ctx }) {
+  const manageKeys = useCan()('keys.manage');
   const m = { ...ctx.settings.mcp, url: ctx.settings.mcp.url || `${serverOrigin(null)}/mcp` };
   // The token is stored as a hash: it can only be shown right after it is made.
   const [fresh, setFresh] = useState<string | null>(null);
@@ -311,7 +338,7 @@ function McpDetail({ ctx }: { ctx: Ctx }) {
   return (
     <>
       <Card title="Connect an agent" sub="read-only: nothing can be changed over MCP"
-        right={<button className="btn h-7" onClick={async () => {
+        right={manageKeys && <button className="btn h-7" onClick={async () => {
           if (m.tokenPrefix && !await confirm('Make a new MCP token? The current one stops working, so agents using it need the new one.')) return;
           setFresh((await api<{ token: string }>('/api/settings/mcp-token', { method: 'POST' })).token); ctx.reload();
         }}>{m.tokenPrefix ? 'New token' : 'Create token'}</button>}>
