@@ -1,6 +1,6 @@
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { profileKey, micros, MINUTE, SLOT_MS, type Db } from './db.js';
-import { recordFinding, scanText, type SecretGroupEvent } from './secrets.js';
+import { recordFinding, scanText, leakFrame, frameFromAttrs, type SecretGroupEvent } from './secrets.js';
 import { entryOf, entryOfSpan, insertLlm, priceSpan, contentSetting, type LlmEntry, type ContentKeep } from './llm.js';
 import { overridesOf } from './pricing.js';
 
@@ -255,7 +255,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         const stack = scanText(str(e.stack, 8000));
         e.message = msg.text ?? e.message;
         for (const rule of new Set([...msg.rules, ...stack.rules])) {
-          found({ ts, source: 'error', rule, logger: null, level: 'error', operation: str(e.operation, 300), traceId: str(e.traceId, 64), sample: msg.text || stack.text || '', count: 1, detectedBy: 'server' });
+          found({ ts, source: 'error', rule, logger: null, level: 'error', operation: str(e.operation, 300), traceId: str(e.traceId, 64), sample: msg.text || stack.text || '', count: 1, detectedBy: 'server',
+            frame: leakFrame(Array.isArray(e.frames) ? e.frames.find((f: any) => f && f.inApp) : null) });
         }
         st.error.run(ts, service, version, instance, str(e.traceId, 64), str(e.fingerprint, 32), str(e.class, 200), msg.text,
           stack.text, json(e.frames), handled, num(e.httpStatus ?? e.status), str(e.operation, 300), str(e.kind, 20), str(e.userId, 200), str(e.code, 100), env, str(e.tenantId, 200));
@@ -278,7 +279,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
         st.log.run(ts, service, instance, str(l.level, 10) || 'info', msg.text || '', str(l.logger, 100), str(l.traceId, 64), str(l.spanId, 32), attrs.text, env);
         counts.logs++;
         for (const rule of new Set([...msg.rules, ...attrs.rules])) {
-          found({ ts, source: 'log', rule, logger: str(l.logger, 100), level: str(l.level, 10), operation: operationOf(l.traceId), traceId: str(l.traceId, 64), sample: msg.text || '', count: 1, detectedBy: 'server' });
+          found({ ts, source: 'log', rule, logger: str(l.logger, 100), level: str(l.level, 10), operation: operationOf(l.traceId), traceId: str(l.traceId, 64), sample: msg.text || '', count: 1, detectedBy: 'server',
+            frame: frameFromAttrs(l.attrs && typeof l.attrs === 'object' ? l.attrs : null) });
         }
       }
 
@@ -289,7 +291,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
           ts: num(x.ts) || now, source: x.source === 'error' || x.source === 'llm-prompt' || x.source === 'llm-response' ? x.source : 'log', rule: str(x.rule, 40)!, logger: str(x.logger, 100), level: str(x.level, 10),
           // The trace's final name (route template) beats what the SDK knew mid-request.
           operation: operationOf(x.traceId) ?? str(x.operation, 300), traceId: str(x.traceId, 64), sample: scanText(str(x.sample, 300)).text || '',
-          count: Math.max(1, Math.min(1e6, num(x.count) || 1)), detectedBy: 'sdk',
+          count: Math.max(1, Math.min(1e6, num(x.count) || 1)), detectedBy: 'sdk', frame: leakFrame(x.frame),
         });
       }
 

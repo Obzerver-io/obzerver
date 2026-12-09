@@ -39,6 +39,29 @@ export function parseStack(stack: unknown, cwd: string): StackFrame[] {
   return frames;
 }
 
+/** Obzerver's own packages, wherever they are (installed, or this repository's): never the app's code. */
+const OBZERVER_CODE = /[\\/](@obzerver[\\/]|packages[\\/](sdk|plugin-[\w-]+)[\\/](dist|src)[\\/])/;
+
+/** 0.26.4: the first frame of the app's own code in `frames`. */
+export function firstAppFrame(frames: StackFrame[]): StackFrame | null {
+  return frames.find((f) => f.inApp && !OBZERVER_CODE.test(f.file)) ?? null;
+}
+
+/**
+ * 0.26.4: where the app is right now: the first frame of its own code on the current stack (past Obzerver, the logger
+ * library and node_modules), with its source lines cleaned by `clean`. Only called when a secret was found: rare.
+ */
+export function callSite(cwd: string, clean: (s: string) => string, linesOfContext = 4): StackFrame | null {
+  const prev = Error.stackTraceLimit;
+  Error.stackTraceLimit = 40;
+  const stack = new Error().stack;
+  Error.stackTraceLimit = prev;
+  const f = firstAppFrame(parseStack(stack, cwd));
+  if (!f) return null;
+  attachSource([f], { linesOfContext, maxFrames: 1 }, clean);
+  return f;
+}
+
 function attachSource(frames: StackFrame[], { linesOfContext = 5, maxFrames = 5 }: SourceContextOptions = {}, clean: (s: string) => string = (s) => s): StackFrame[] {
   let n = 0;
   for (const f of frames) {

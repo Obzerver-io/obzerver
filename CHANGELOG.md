@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.26.4
+
+Secret leaks point at the line that writes them.
+
+### Added
+- **The line that wrote a leak**: the file, line and function in the app's own code, with its source lines (redacted), on the leak's page and in `GET /api/secrets` and `list_secret_leaks`.
+  - **The SDK** reads the stack at the moment it finds a secret, past Obzerver, the logger library and `node_modules`: the log call, or the LLM call for a prompt. Only when a secret is found, so it costs nothing otherwise.
+  - **Errors** use their own stack: the first frame of the app's code.
+  - **OpenTelemetry apps**: the log's `code.file.path` and `code.line.number` (or the older `code.filepath`/`code.lineno`) when they're sent.
+- **Fix with AI on a leak**: a prompt that says what leaks, the line and its source, and how to fix it without losing what the log is for (only the needed fields, or the last 4 characters; lowering the log level is not a fix). It ends by reminding you to rotate the secret. With the protections of 0.26.2: no prompt when the text carries instructions addressed to an AI. Not offered without a line.
+- The demo's failed-login leak points at `src/auth/auth.service.ts:47`.
+
+### Changed
+- A leak's place now includes the file and function (not the line, which moves with every edit) when they are known, so two functions leaking through the same logger and route are two places to fix. Leaks reported by an older SDK keep their place.
+- The HTTP method label is wider, so `DELETE` no longer touches the path next to it (routes lists, Slowest routes).
+- Routes reported without a leading slash (ASP.NET's `api/reports/{id}`) are shown with one, so all paths start in the same column. Only the display changes; search and links use the route as reported.
+- In Slowest routes, the service and calls line starts under the path again.
+
 ## v0.26.3
 
 The runtime in the investigation, and .NET Framework apps on IIS.

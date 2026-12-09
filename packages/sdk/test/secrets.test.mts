@@ -1,5 +1,6 @@
 // Secrets in logs: what counts as a secret (and what doesn't), and that the SDK redacts them in the process
 // and reports where they were about to leak, without ever sending the value.
+import fs from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -81,7 +82,8 @@ test('the SDK redacts secrets in logs and errors before sending, and reports whe
   collector.close();
 
   // Logs, error messages and stacks, and the reports (source-code context of error frames is this test file itself).
-  const all = JSON.stringify(batches.map((b) => ({ logs: b.logs, secrets: b.secrets, traces: b.traces, errors: (b.errors || []).map((e) => ({ m: e.message, s: e.stack })) })));
+  // (Frames' source lines are this test file, where the passwords sit as literals a few lines below: checked apart.)
+  const all = JSON.stringify(batches.map((b) => ({ logs: b.logs, secrets: (b.secrets || []).map((x) => ({ ...x, frame: undefined })), traces: b.traces, errors: (b.errors || []).map((e) => ({ m: e.message, s: e.stack })) })));
   for (const pw of ['hunter2', 'Winter2026!', 'qwerty123', 'abcdef1234567890']) {
     const i = all.indexOf(pw);
     assert.ok(i < 0, `${pw} must never leave the process: …${all.slice(Math.max(0, i - 200), i + 40)}`);
@@ -100,6 +102,20 @@ test('the SDK redacts secrets in logs and errors before sending, and reports whe
   assert.equal(fromLogs[0].sample, 'Login failed for maya password: [REDACTED]');
   const fromErrors = secrets.filter((x) => x.source === 'error');
   assert.ok(fromErrors.some((x) => x.rule === 'bearer' && x.operation === 'GET /boom'));
+
+  // 0.26.4: each report points at the line of the app's code that wrote it: past console, Express and the SDK.
+  const src = fs.readFileSync(new URL(import.meta.url), 'utf8').split('\n');
+  const lineOf = (needle: string) => src.findIndex((l) => l.includes(needle)) + 1;
+  const f = fromLogs[0].frame!;
+  assert.ok(f, 'the log report has a frame');
+  assert.match(f.rel, /test[\\/]secrets\.test\.mts$/);
+  assert.equal(f.fn, 'login');
+  assert.equal(f.line, lineOf('console.warn(`Login failed for ${req.body.user}'));
+  assert.ok(f.context!.lines.some((l) => l.includes('console.warn(`Login failed')), 'with its source lines');
+  const fe = fromErrors.find((x) => x.rule === 'bearer')!.frame!;
+  assert.equal(fe.fn, 'boom');
+  assert.equal(fe.line, lineOf("throw new Error('upstream rejected Bearer"));
+  assert.ok(fe.context!.lines.every((l) => !l.includes('abcdef1234567890')), 'source lines are redacted too');
 });
 
 test('0.25.1: the scrubber takes personal data out (and secrets), keeps what only looks like it, and is configurable', () => {

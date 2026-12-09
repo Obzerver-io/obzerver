@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ShieldAlert, ShieldCheck, ExternalLink } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, ExternalLink, FileCode2 } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time } from '../lib/format';
 import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, StateTag, OpName, HoverTip, Ago } from '../components/ui';
+import { FixWithAi } from '../components/FixWithAi';
 
 const exact = (t: number) => new Date(t).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZoneName: 'short' });
 
@@ -62,6 +63,8 @@ export default function Secrets() {
                 <div className="text-mute mb-1">Example, as stored</div>
                 <pre className="mono text-[12px] whitespace-pre-wrap break-all rounded-md border border-line px-3 py-2" style={{ background: '#101016' }}>{highlight(detail.data.sample || '')}</pre>
               </div>
+              {/* 0.26.4: the line of the app's code that wrote it, and Fix with AI. */}
+              <LeakLine g={detail.data} />
               <div>
                 <div className="text-mute mb-1">Recent occurrences</div>
                 <DataTable rows={detail.data.findings} rowKey={(f: any) => `${f.ts}${f.traceId}`} onRow={(f: any) => f.traceId && nav(link(`/traces/${f.traceId}`))} cols={[
@@ -115,4 +118,45 @@ const isLlm = (s: string) => s === 'llm-prompt' || s === 'llm-response';
 function highlight(text: string) {
   const parts = text.split('[REDACTED]');
   return parts.map((p, i) => <span key={i}>{p}{i < parts.length - 1 && <span className="rounded px-1 mx-px" style={{ background: 'rgba(208,59,59,.22)', color: '#ff9b9b' }}>[REDACTED]</span>}</span>);
+}
+
+const SOURCE_WROTE: Record<string, string> = { log: 'The log call', error: 'The throw', 'llm-prompt': 'The LLM call', 'llm-response': 'The code handling the response' };
+
+/** 0.26.4: where in the app's code the leak is written, with its source lines (redacted) and Fix with AI. */
+function LeakLine({ g }: { g: any }) {
+  const f = g.frame as { fn: string | null; file: string; line: number | null; context?: { start: number; lines: string[] } | null } | null;
+  if (!f) {
+    return (
+      <div className="text-mute">
+        <div className="mb-0.5">The line</div>
+        <div className="text-ink2">Not known: {g.detectedBy === 'sdk' ? 'no frame of the app\'s own code was on the stack' : 'apps that send over OpenTelemetry need the code.file.path and code.line.number attributes on their logs'}. Search the code for the example's text, or the logger and route above.</div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2" id="leak-line">
+      <div className="flex items-center gap-2 flex-wrap leading-none">
+        <span className="text-mute inline-flex items-center gap-1.5"><FileCode2 size={13} className="shrink-0" />{SOURCE_WROTE[g.source] ?? 'The line'}</span>
+        <span className="mono text-[13px] text-ink">{f.file}{f.line ? `:${f.line}` : ''}</span>
+        {f.fn && <span className="mono text-[12px] text-ink2">{f.fn}()</span>}
+      </div>
+      {f.context && f.context.lines.length > 0 && (
+        <pre className="mono text-[12px] leading-[1.55] rounded-lg border border-line bg-[#0f0f14] py-2 overflow-x-auto">
+          {f.context.lines.map((ln, i) => {
+            const n = f.context!.start + i, hot = n === f.line;
+            return (
+              <div key={n} className={`flex ${hot ? 'bg-[rgba(255,61,127,.12)]' : ''}`}>
+                <span className={`w-12 shrink-0 text-right pr-3 select-none tabular-nums ${hot ? 'text-brand' : 'text-mute'}`}>{n}</span>
+                <span className={hot ? 'text-ink' : 'text-ink2'}>{highlight(ln || ' ')}</span>
+              </div>
+            );
+          })}
+        </pre>
+      )}
+      <div>
+        {g.fixBlocked ? <span className="text-[12.5px] text-warn inline-flex items-center gap-1.5"><ShieldAlert size={14} />No Fix with AI: this text contains instructions addressed to an AI. Read it yourself.</span>
+          : g.fixPrompt ? <FixWithAi prompt={g.fixPrompt} /> : null}
+      </div>
+    </div>
+  );
 }

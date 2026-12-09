@@ -355,6 +355,8 @@ export class Db {
       llm_calls: [['user_id', 'TEXT'], ['tenant_id', 'TEXT'], ['service_tier', 'TEXT'], ['cache_write_1h_tokens', 'INTEGER']],
       // 0.23.3: LLM SLOs can be narrowed to one model.
       slos: [['model', 'TEXT']],
+      // 0.26.4: the line of the app's code that leaked it.
+      secret_groups: [['frame', 'TEXT']],
       anomalies: [['group_id', 'INTEGER'], ['links', 'TEXT']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'], ['tp_queue', 'REAL'], ['tp_threads', 'REAL'], ['platform', 'TEXT'],

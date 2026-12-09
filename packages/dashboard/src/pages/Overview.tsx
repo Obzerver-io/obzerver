@@ -125,7 +125,7 @@ function OpsMini({ rows, metric, onRow }: { rows: any[]; metric: (o: any) => str
     <div className="flex flex-col">
       {rows.map((o) => (
         <div key={o.service + o.name} className="flex items-center gap-3 px-3.5 py-2 border-b border-[#1d1d26] last:border-0 cursor-pointer hover:bg-[#181821]" onClick={() => onRow(o)}>
-          <div className="min-w-0 flex-1"><OpName name={o.name} /><div className="text-mute text-[11px] pl-[44px]">{o.service} · {num(o.calls)} calls</div></div>
+          <div className="min-w-0 flex-1"><OpName name={o.name} /><div className="text-mute text-[11px] pl-[52px]">{o.service} · {num(o.calls)} calls</div></div>
           <div className="tabular-nums font-medium">{metric(o)}</div>
         </div>
       ))}

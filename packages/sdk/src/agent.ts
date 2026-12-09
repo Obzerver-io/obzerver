@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Transport } from './transport';
 import { als, Trace, nowMs, parseTraceparent, currentTrace, currentSpan, isThenable } from './context';
 import { createRedactor, type Redactor } from './redact';
-import { buildError, statusOf } from './errors';
+import { buildError, statusOf, callSite, firstAppFrame } from './errors';
 import { patchServers, patchClients, patchFetch } from './instrument/http';
 import { loadPlugins, fetchHooks, llmHint, moduleHooks } from './plugins';
 import { instrumentExpress } from './instrument/express';
@@ -30,7 +30,7 @@ import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from '
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { RuntimeSampler, Metrics } from './runtime';
 import type { AgentHooks } from './agent-types';
-import type { CaptureData, QueueKind, WireError, WireSpan, RpcInfo } from './protocol';
+import type { CaptureData, QueueKind, WireError, WireSpan, RpcInfo, StackFrame } from './protocol';
 import { GRPC_CODES, grpcHttpStatus } from './grpc-codes';
 import type { IgnoreRule, ResolvedOptions, ObzerverOptions } from './options';
 import { inferRelease } from './release';
@@ -604,7 +604,7 @@ export class Agent implements AgentHooks {
   makeErrorEvent(err: unknown, trace: Trace | null, { status, unhandled, route }: { status?: number | null; unhandled: boolean; route?: string | null }): WireError {
     const found = new Set<string>();
     const ev = buildError(err, { cwd: this.cwd, redactor: this.watching(found), sourceOptions: this.options.sourceContext, handled: !unhandled });
-    if (found.size) this.reportSecrets(found, 'error', { logger: null, level: 'error', operation: route || trace?.name ? this.trs((route || trace?.name)!) : null, traceId: trace ? trace.traceId : null, sample: ev.message });
+    if (found.size) this.reportSecrets(found, 'error', { logger: null, level: 'error', operation: route || trace?.name ? this.trs((route || trace?.name)!) : null, traceId: trace ? trace.traceId : null, sample: ev.message, frame: firstAppFrame(ev.frames ?? []) });
     return {
       ...ev,
       handled: !unhandled,
@@ -894,7 +894,7 @@ export class Agent implements AgentHooks {
    * report that it happened, and where, so the code that logs it can be fixed. Each place is reported at
    * most once a minute; repeats in between are counted into the next report.
    */
-  reportSecrets(rules: Set<string>, source: 'log' | 'error' | 'llm-prompt' | 'llm-response', where: { logger: string | null; level: string | null; operation: string | null; traceId: string | null; sample: string }): void {
+  reportSecrets(rules: Set<string>, source: 'log' | 'error' | 'llm-prompt' | 'llm-response', where: { logger: string | null; level: string | null; operation: string | null; traceId: string | null; sample: string; frame?: StackFrame | null }): void {
     if (!this.transport) return;
     const now = Date.now();
     for (const rule of rules) {
@@ -903,6 +903,10 @@ export class Agent implements AgentHooks {
       if (seen && now - seen.at < 60000) { seen.pending++; continue; }
       this.secretSeen.set(key, { at: now, pending: 0 });
       if (this.secretSeen.size > 500) this.secretSeen.delete(this.secretSeen.keys().next().value as string);
+      // 0.26.4: the line that wrote it. Errors bring their own stack; a log line or an LLM call is still on the stack.
+      if (where.frame === undefined) {
+        try { where = { ...where, frame: callSite(this.cwd, (l) => this.watching(new Set()).string(l)) }; } catch { where = { ...where, frame: null }; }
+      }
       this.transport.push('secrets', { ts: now, source, rule, ...where, sample: where.sample.slice(0, 300), count: 1 + (seen?.pending ?? 0) });
     }
   }

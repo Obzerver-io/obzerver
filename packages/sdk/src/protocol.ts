@@ -234,6 +234,11 @@ export interface WireSecret {
   sample: string;
   /** Occurrences folded into this report (the SDK reports each place at most once a minute). */
   count: number;
+  /**
+   * 0.26.4: the line of the app's own code that wrote it (the log call, the throw, the LLM call), with its source
+   * lines (redacted), so the leak can be fixed where it is. Null when no frame of the app's own code was on the stack.
+   */
+  frame?: StackFrame | null;
 }
 
 export interface IngestPayload {

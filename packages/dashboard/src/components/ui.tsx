@@ -104,14 +104,17 @@ export function StatusBadge({ status }: { status: number | null | undefined }) {
 export function Method({ m }: { m?: string | null }) {
   if (!m) return null;
   const c = METHOD_COLORS;
-  return <span className={`mono text-[10.5px] font-semibold inline-block shrink-0 ${GRAPHQL_METHODS.includes(m) ? 'min-w-[44px] pr-2' : 'w-[44px]'}`} style={{ color: c[m] || 'var(--color-ink2)' }}>{m}</span>;
+  return <span className={`mono text-[10.5px] font-semibold inline-block shrink-0 ${GRAPHQL_METHODS.includes(m) ? 'min-w-[52px] pr-2' : 'w-[52px]'}`} style={{ color: c[m] || 'var(--color-ink2)' }}>{m}</span>;
 }
 
 export function OpName({ name, render }: { name: string; render?: (text: string) => ReactNode }) {
   const m = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL|QUERY|MUTATION|SUBSCRIPTION|GRPC)\s+(.*)$/.exec(name);
   const r = render ?? ((t: string) => t);
   if (!m) return <span className="mono">{r(name)}</span>;
-  return <span className="inline-flex items-center min-w-0"><Method m={m[1]} /><span className="mono truncate">{r(m[2])}</span></span>;
+  // 0.26.4: some frameworks report routes without the leading slash (ASP.NET: "api/reports/{id}"). Shown with one, so
+  // every path starts in the same column; the name itself (search, links) is unchanged.
+  const path = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ALL)$/.test(m[1]) && m[2] && !m[2].startsWith('/') && !m[2].startsWith('*') ? `/${m[2]}` : m[2];
+  return <span className="inline-flex items-center min-w-0"><Method m={m[1]} /><span className="mono truncate">{r(path)}</span></span>;
 }
 
 /** Status: icon + label + color (never color alone). */

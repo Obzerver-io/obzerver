@@ -240,7 +240,7 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.3`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.26.4`), the minor line (`0.26`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
@@ -258,7 +258,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
 - **Updating:** `docker compose pull && docker compose up -d`. Data stays in the `obzerver-data` volume.
-- **Pinning a version:** `OBZERVER_VERSION=0.26.3`.
+- **Pinning a version:** `OBZERVER_VERSION=0.26.4`.
 - **Building from a checkout:** `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 **Running it for real:**
@@ -451,10 +451,13 @@ A `console.log(req.body)` in a login handler, or an error message that includes 
 - **Dashboard:**
   - A red banner on the Overview, and a red badge on **Diagnose → Secret leaks**.
   - Each place with a redacted example, every occurrence with its trace, and *Mark fixed* / *Ignore*.
+  - **The line that wrote it** (0.26.4): the file, line and function in your own code (the log call, the `throw`, the LLM call) with its source lines, redacted, and **Fix with AI** for it. The SDK reads the stack only when it finds a secret, so it costs nothing otherwise. For apps that send over OpenTelemetry, from the log's `code.file.path`/`code.line.number` attributes when they're there.
 - **API:**
   - `GET /api/secrets`, `GET/POST /api/secrets/:fingerprint`.
   - MCP `list_secret_leaks`.
 - **Retention:** findings are kept for at least 90 days whatever the raw-data retention, as evidence for the fix.
+
+![A leak with the line that writes it, and Fix with AI](docs/screenshots/secret-line.png)
 
 ### Long-term history and baselines
 
@@ -682,7 +685,7 @@ npm publish -w @obzerver/plugin-llm --access public   # --access public only the
 npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
 ```
 
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.3`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
+Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.26.4`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
-import { openSecretCount, secretFindings, secretGroups } from './secrets.js';
+import { openSecretCount, secretFindings, secretGroups, leakFixPrompt, leakFixBlocked } from './secrets.js';
 import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
 import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, type Row } from './db.js';
 import { createKey, listKeys, revokeKey, rotateKey, KeyError, type NewKey, type KeyMatch } from './keys.js';
@@ -645,7 +645,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
   app.get<{ Params: { fp: string } }>('/api/secrets/:fp', async (req, reply) => {
     const g = secretGroups(db, { from: 0, to: Date.now() }).find((x) => x.fingerprint === req.params.fp);
-    return g ? { ...g, findings: secretFindings(db, g.fingerprint) } : reply.code(404).send({ error: 'not found' });
+    // 0.26.4: Fix with AI on a leak (when its line is known and the data carries nothing addressed to an AI).
+    return g ? { ...g, findings: secretFindings(db, g.fingerprint), fixPrompt: leakFixPrompt(g, originOf(req, config.publicUrl) ?? ''), fixBlocked: leakFixBlocked(g) } : reply.code(404).send({ error: 'not found' });
   });
   app.post<{ Params: { fp: string }; Body: { status?: string } }>('/api/secrets/:fp', async (req, reply) => {
     const status = req.body?.status;

@@ -1087,6 +1087,19 @@ export function seedConfig(db: Db): void {
     for (let i = 0; i < 3; i++) db.run("INSERT INTO errors(ts, service, version, trace_id, fingerprint, class, message, frames, operation) VALUES(?, 'shop-api', '1.5.0', NULL, 'fp-demo-giftcard', 'ValidationError', ?, ?, 'POST /giftcards/redeem')", started + (8 + i) * 60000, msg, frames);
     db.run("INSERT OR IGNORE INTO error_groups(fingerprint, class, message, service, operation, first_seen, last_seen, count, first_version) VALUES('fp-demo-giftcard', 'ValidationError', ?, 'shop-api', 'POST /giftcards/redeem', ?, ?, 3, '1.5.0')", msg, started + 8 * 60000, started + 10 * 60000);
   }
+  // 0.26.4: the failed-login leak with the line that writes it, as the SDK reports it (the demo sends raw log lines).
+  const frame = { fn: 'AuthService.login', file: 'src/auth/auth.service.ts', line: 47, context: { start: 43, lines: [
+    '  async login(email: string, password: string) {',
+    '    const user = await this.users.findByEmail(email);',
+    '    if (!user || !(await verify(user.passwordHash, password))) {',
+    '      this.log.warn(`Login failed for ${email}`, { userId: user?.id });',
+    '      this.log.warn(`Login failed for ${email} password: ${password}`);',
+    '      throw new UnauthorizedException();',
+    '    }',
+    '    return this.sessions.create(user);',
+    '  }',
+  ] } };
+  db.run("UPDATE secret_groups SET frame = ? WHERE logger = 'AuthService' AND source = 'log' AND frame IS NULL", JSON.stringify(frame));
   // A rule of the shop's own: national ids in logs, and voucher codes masked as [VOUCHER].
   if (!Object.keys(projectRules(db).signals).length) saveProjectRules(db, { signals: { logs: { keys: ['nationalId'], patterns: [{ name: 'voucher', pattern: 'VCH-[A-Z0-9]{8}' }] } } });
   // 0.25.4: 30 days of what was taken out before storage, in the apps and at the collector (the OpenTelemetry worker).
