@@ -120,7 +120,7 @@ export class Accounts {
   /** The user for an email and password, or null (same answer, same time, for an unknown email and a wrong password). */
   check(email: string, password: string): User | null {
     const r = this.db.get<Row>('SELECT * FROM users WHERE email = ?', email.trim());
-    const ok = verifyPassword(password, r?.pw_hash ?? DUMMY);
+    const ok = verifyPassword(password, r?.pw_hash ?? dummy());
     return r && ok && !r.disabled ? this.toUser(r) : null;
   }
 
@@ -254,4 +254,6 @@ export class Accounts {
 }
 
 // Verified against when the email is unknown, so both cases take the same time.
-const DUMMY = hashPassword(crypto.randomBytes(12).toString('hex'));
+// Made on first use, not when the module loads (the browser demo loads it and never signs anyone in).
+let DUMMY: string | null = null;
+const dummy = (): string => (DUMMY ??= hashPassword(crypto.randomBytes(12).toString('hex')));

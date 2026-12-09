@@ -1,8 +1,10 @@
-// The parts of node:crypto the server uses, on Web Crypto (random) and @noble/hashes (sync SHA-256, HMAC).
+// The parts of node:crypto the server uses, on Web Crypto (random) and @noble/hashes (sync SHA-256, HMAC, scrypt).
+// test/demo.test.ts checks that every crypto.* the server calls is here.
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha256';
 import { sha1 } from '@noble/hashes/sha1';
 import { hmac } from '@noble/hashes/hmac';
+import { scrypt } from '@noble/hashes/scrypt';
 
 type Data = string | Uint8Array;
 const bytes = (d: Data): Uint8Array => (typeof d === 'string' ? new TextEncoder().encode(d) : d);
@@ -44,4 +46,9 @@ export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return d === 0;
 }
 
-export default { randomBytes, randomUUID, randomInt, createHash, createHmac, timingSafeEqual };
+/** Account passwords (0.27.0). Same parameters and output as Node's, so a hash made either way checks either way. */
+export function scryptSync(pw: Data, salt: Data, len: number, o: { N?: number; r?: number; p?: number } = {}): Buffer {
+  return Buffer.from(scrypt(bytes(pw), bytes(salt), { N: o.N ?? 16384, r: o.r ?? 8, p: o.p ?? 1, dkLen: len }));
+}
+
+export default { randomBytes, randomUUID, randomInt, createHash, createHmac, timingSafeEqual, scryptSync };

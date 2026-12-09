@@ -16,13 +16,23 @@ const NOTE = '\n\n(Demo: a scripted model wrote this from the tool results. A re
 
 const has = (q: string, ...words: string[]) => words.some((w) => q.includes(w));
 
+/**
+ * A tool result as the server sends it. Since 0.26.2 it comes wrapped in <obzerver-data> (after a warning line when
+ * the data looked like instructions): read what is inside.
+ */
+export function toolData(text: string): Json {
+  const m = /<obzerver-data>\n?([\s\S]*?)\n?<\/obzerver-data>/.exec(text);
+  try { return JSON.parse(m ? m[1] : text); } catch { return {}; }
+}
+
 function plan(question: string): Plan {
   const q = question.toLowerCase();
   if (has(q, 'graphql', 'resolver', 'mutation', 'גרף')) return graphql();
   if (has(q, 'release', 'deploy', 'version', 'stable', 'גרס', 'דיפלוי')) return releases();
+  if (has(q, 'fix first', 'should i fix', 'broke', 'healthy', 'health', 'noticed', 'problem', 'urgent', 'תקין', 'בעי')) return health();
   if (has(q, 'database', 'query', 'queries', 'sql', 'n+1', 'מסד')) return database();
-  if (has(q, 'slow', 'latency', 'time', 'faster', 'p95', 'איט', 'זמן')) return slow();
   if (has(q, 'redis', 'error', 'exception', 'checkout', 'fail', 'crash', 'שגיא', 'נפל')) return errors();
+  if (has(q, 'slow', 'latency', 'time', 'faster', 'fast', 'p95', 'p99', 'performance', 'speed', 'page', 'endpoint', 'route', 'איט', 'זמן', 'מהיר')) return slow();
   if (has(q, 'changed', 'yesterday', 'compare', 'השתנה', 'אתמול')) return changed();
   if (has(q, 'usage', 'events', 'plan', 'cost', 'quota', 'שימוש', 'עלות')) return usage();
   return health();
@@ -217,10 +227,14 @@ export function respond(body: Json): Json {
     for (const p of m.content as Json[]) {
       if (p.type !== 'tool_result') continue;
       const text = typeof p.content === 'string' ? p.content : (p.content as Json[]).map((x) => x.text).join('');
-      try { results.push(JSON.parse(text)); } catch { results.push({}); }
+      results.push(toolData(text));
     }
   }
-  const p = plan(question);
+  // A demo never dead-ends: when a planned answer can't be written from what came back, it checks the app's health
+  // (a fresh tool call) and answers from that instead.
+  const fellBack = messages.slice(qi + 1).findIndex((m) => m.role === 'assistant' && Array.isArray(m.content) && (m.content as Json[]).some((c) => c.type === 'tool_use' && String(c.id).startsWith('demo_fallback')));
+  const p = fellBack >= 0 ? health() : plan(question);
+  if (fellBack >= 0) results.splice(0, results.length - 1);
   const usage = { input_tokens: Math.round(JSON.stringify(body).length / 4), output_tokens: 180 + results.length * 60 };
   const step = results.length;
   if (step < p.calls.length && tools.includes(p.calls[step][0])) {
@@ -229,7 +243,8 @@ export function respond(body: Json): Json {
   }
   let input: Json;
   try { input = p.answer(results); } catch {
-    input = { summary: `I couldn't put that together from the demo data. Try one of the suggested questions.${NOTE}`, evidence: [], links: [], confidence: 'low', confidenceReason: 'The scripted demo model only knows a few kinds of questions.' };
+    if (fellBack < 0 && tools.includes('get_health')) return { stop_reason: 'tool_use', usage, content: [{ type: 'tool_use', id: `demo_fallback_${Date.now()}`, name: 'get_health', input: DAY }] };
+    input = { summary: `Your app is running and reporting; open **Overview** for the last 24 hours.${NOTE}`, evidence: [], links: [], confidence: 'medium', confidenceReason: 'A summary of the demo data.', followUps: ['Is my app healthy right now?', 'What should I fix first?'] };
   }
   return { stop_reason: 'tool_use', usage, content: [{ type: 'tool_use', id: `demo_answer_${Date.now()}`, name: 'answer', input }] };
 }

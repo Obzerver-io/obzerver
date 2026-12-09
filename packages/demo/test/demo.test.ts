@@ -109,3 +109,64 @@ test('the scripted model calls real tools, then answers from their results', () 
   // Anything else gets the health check.
   assert.equal(ask([{ role: 'user', content: 'hello?' }]).content[0].name, 'get_health');
 });
+
+// 0.27.1: the demo broke in 0.27.0 because the server started calling crypto.scryptSync, which the shim lacked.
+test('the crypto shim has every node:crypto function the server calls, and scrypt matches Node', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const shim = await import('../src/shims/crypto.ts');
+  const dir = path.join(import.meta.dirname, '../../server/src');
+  const used = new Set<string>();
+  for (const f of fs.readdirSync(dir, { recursive: true }) as string[]) {
+    if (!f.endsWith('.ts')) continue;
+    for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/\bcrypto\.([a-zA-Z]+)\(/g)) used.add(m[1]);
+  }
+  assert.ok(used.has('scryptSync') && used.has('createHash'));
+  for (const fn of used) assert.equal(typeof (shim.default as Record<string, unknown>)[fn], 'function', `shims/crypto.ts lacks ${fn}`);
+  const node = await import('node:crypto');
+  const o = { N: 1024, r: 8, p: 1 };
+  assert.equal(shim.scryptSync('correct horse battery', 'salt', 64, o).toString('hex'), node.scryptSync('correct horse battery', 'salt', 64, o).toString('hex'));
+});
+
+// 0.27.2: since 0.26.2 the server wraps tool results in <obzerver-data>, and the scripted model couldn't read them, so
+// every demo question ended in "I couldn't put that together". This runs the real server on demo data with the
+// scripted model behind a local HTTP endpoint, and asks every question the panel suggests (and a few people type).
+test('Ask Obzeri in the demo answers every suggested question from real data, never a dead end', async () => {
+  const http = await import('node:http');
+  const { createServer } = await import('../../server/dist/server.js');
+  const { generate, seedConfig } = await import('../../server/dist/seed.js');
+  const model = http.createServer((req, res) => {
+    let raw = ''; req.on('data', (c) => { raw += c; }).on('end', () => {
+      const body = JSON.parse(raw);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(body.tools?.length ? respond(body) : { stop_reason: 'end_turn', content: [{ type: 'text', text: 'OK' }], usage: { input_tokens: 1, output_tokens: 1 } }));
+    });
+  });
+  await new Promise<void>((r) => model.listen(0, '127.0.0.1', () => r()));
+  const base = `http://127.0.0.1:${(model.address() as { port: number }).port}`;
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, anomalyIntervalMs: 1e9, port: 0 });
+  try {
+    await generate(srv.ingest, { hours: 6, rpm: 8, now: Date.now() });
+    seedConfig(srv.db);
+    const put = await srv.app.inject({ method: 'PUT', url: '/api/settings/ai', payload: { provider: 'anthropic', apiKey: 'sk-ant-demo-scripted-model-0000', baseUrl: base, model: 'obzeri-demo' } });
+    assert.equal(put.statusCode, 200, put.body);
+    const questions = [
+      // The panel's suggestions (AskPanel.tsx), Advanced and Simple.
+      'What changed since yesterday?', 'Why is the API slower this week?', 'Which endpoint spends the most time in the database?',
+      'Are Redis timeouts related to checkout errors?', 'Which release was the most stable this month?', "Find problems I haven't noticed yet",
+      'Is my app healthy right now?', 'What broke today?', 'What should I fix first?', 'Is my latest deploy OK?', 'Which page is the slowest for my users?',
+      // And what people type.
+      'What is slowest?', 'Why is checkout failing?', 'How many events did we use?', 'hello?', 'מה הכי איטי?', 'Tell me a joke',
+    ];
+    for (const question of questions) {
+      const r = await srv.app.inject({ method: 'POST', url: '/api/ai/ask', payload: { question } });
+      assert.equal(r.statusCode, 200, `${question}: ${r.body}`);
+      const evs = r.body.split('\n\n').filter((b: string) => b.startsWith('data: ')).map((b: string) => JSON.parse(b.slice(6)));
+      const a = evs.find((e: { type: string }) => e.type === 'answer')?.answer;
+      assert.ok(a, `${question}: no answer (${JSON.stringify(evs.filter((e: { type: string }) => e.type === 'error'))})`);
+      assert.doesNotMatch(a.summary, /couldn't|could not/i, `${question}: ${a.summary}`);
+      assert.notEqual(a.confidence, 'low', `${question}: ${a.summary}`);
+      assert.match(a.summary, /\d/, `${question}: an answer with real numbers`);
+    }
+  } finally { await srv.app.close(); model.close(); }
+});

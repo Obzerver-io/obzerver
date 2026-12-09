@@ -2,6 +2,20 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.27.2
+
+Fix: the live demo didn't start since 0.27.0, and Ask Obzeri in it couldn't answer since 0.26.2.
+
+### Fixed
+- **The browser demo stopped on load** with `scryptSync is not a function`. Accounts (0.27.0) hash passwords with scrypt, and the demo runs the server in the browser on a stand-in for Node's crypto that had no scrypt. The stand-in now has it (@noble/hashes, same output as Node's). The dummy hash used to time unknown emails is now made on first sign-in, not when the server loads.
+
+- **Ask Obzeri in the demo answered every question with "I couldn't put that together".** Since 0.26.2 the server wraps tool results in `<obzerver-data>` (prompt-injection protection), and the demo's scripted model couldn't read them. It reads them now.
+- **The demo never dead-ends.** If an answer can't be written from what came back, it checks the app's health and answers from that. Questions are routed better too: "Are Redis timeouts related to checkout errors?" is about errors, "Which page is the slowest?" about speed, "What should I fix first?" about health.
+
+### Added
+- An end-to-end test: the real server on demo data, with the demo's model behind it, answers every suggested question (and a few typed ones, Hebrew included) with real numbers, never low confidence.
+- A test that the demo's crypto stand-in has every `crypto.*` function the server calls, and that its scrypt matches Node's, so a new one can't break the demo unnoticed again.
+
 ## v0.27.1
 
 Roles: owner, admin, member and viewer, per project.
