@@ -42,6 +42,7 @@ import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
 import { Accounts, AccountError, type User } from './accounts.js';
+import { SsoFlows, SsoError, ssoSettings, saveProviders, saveJoin, cleanProvider, cleanJoin, publicProvider, KIND_NAME, SSO_KINDS, type EndpointOverrides } from './sso.js';
 import { needOf, can, deniedText, isRole, isProjectRole, ROLE_PERMISSIONS, ROLE_INFO, ROLES, PROJECT_ROLES } from './permissions.js';
 import { AiMeter, type AiLimits } from './aiusage.js';
 import { IngestQueue } from './ingestqueue.js';
@@ -55,6 +56,8 @@ import { UsageMeter, pruneSpanTrees, SPAN_TREE_DAYS, type Feature, type UsageSet
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ServerOptions {
+  /** 0.27.3: other endpoints for the sign-in providers (tests). */
+  ssoEndpoints?: EndpointOverrides;
   port?: number | string;
   host?: string;
   dbFile?: string;
@@ -502,7 +505,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
 
   // ---------------------------------------------------------------- 0.27.0: sign-in, first account, links
-  const publicUser = (u: User) => ({ id: u.id, email: u.email, name: u.name, role: u.role, projects: u.projects });
+  const publicUser = (u: User) => ({ id: u.id, email: u.email, name: u.name, role: u.role, projects: u.projects, password: u.password, signIns: u.signIns });
   const mailReady = () => !!mailConfig(root).url;
   const linkTo = (req: FastifyRequest, path: string) => `${originOf(req, config.publicUrl) ?? ''}${path}`;
   const accountError = (reply: FastifyReply, e: unknown) => {
@@ -532,6 +535,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       user: who && 'user' in who ? publicUser(who.user) : null,
       // 0.27.1: what each role may do, so the dashboard hides what the server would refuse.
       permissions: ROLE_PERMISSIONS,
+      // 0.27.3: the providers on the sign-in page.
+      sso: users > 0 ? ssoSettings(root).providers.filter((p) => p.enabled).map((p) => ({ id: p.id, kind: p.kind, name: p.name })) : [],
     };
   });
   app.post<{ Body: { email?: string; password?: string } }>('/api/auth/login', async (req, reply) => {
@@ -575,6 +580,102 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     reply.header('set-cookie', 'obz_session=; Path=/; Max-Age=0');
     return { ok: true };
   });
+  // ---------------------------------------------------------------- 0.27.3: Google, Microsoft, GitHub, OIDC
+  const sso = new SsoFlows(opts.ssoEndpoints);
+  const callbackUrl = (req: FastifyRequest, id: string) => linkTo(req, `/api/auth/sso/${encodeURIComponent(id)}/callback`);
+  const ssoProvider = (id: string) => ssoSettings(root).providers.find((p) => p.id === id && p.enabled) ?? null;
+  /** Back to the dashboard with what went wrong (the sign-in page or Account shows it). */
+  const ssoBack = (reply: FastifyReply, to: string, error: string) => reply.redirect(`${to}${to.includes('?') ? '&' : '?'}sso_error=${encodeURIComponent(error)}`);
+  app.get<{ Params: { id: string }; Querystring: { link?: string } }>('/api/auth/sso/:id/start', async (req, reply) => {
+    const p = ssoProvider(req.params.id);
+    if (!p) return ssoBack(reply, '/', 'That sign-in option is turned off.');
+    if (accounts.count() === 0) return ssoBack(reply, '/', 'Create the first account first.');
+    // Connecting a provider to the account you're signed in with (Account page).
+    // (/api/auth/* runs before the sign-in check, so the session is read here.)
+    const who = req.query.link ? whoIs(req) : null;
+    const linkUser = who && 'user' in who ? who.user.id : null;
+    if (req.query.link && !linkUser) return ssoBack(reply, '/', 'Sign in first, then connect.');
+    try { return reply.redirect(await sso.start(p, callbackUrl(req, p.id), linkUser)); } catch (e) { return ssoBack(reply, linkUser ? '/account' : '/', (e as Error).message); }
+  });
+  app.get<{ Params: { id: string }; Querystring: { code?: string; state?: string; error?: string; error_description?: string } }>('/api/auth/sso/:id/callback', async (req, reply) => {
+    const wait = limits.login.peek(req.ip);
+    if (wait) return ssoBack(reply, '/', `Too many attempts. Try again in ${Math.ceil(wait / 1000)} seconds.`);
+    const p = ssoProvider(req.params.id);
+    let back = '/';
+    try {
+      if (!p) throw new SsoError('That sign-in option is turned off.');
+      const st = sso.take(String(req.query.state || ''), p.id);
+      if (st.linkUser) back = '/account';
+      if (req.query.error) throw new SsoError(req.query.error === 'access_denied' ? 'Sign-in was cancelled.' : `${p.name}: ${req.query.error_description || req.query.error}`);
+      if (!req.query.code) throw new SsoError(`${p.name} sent no code back.`);
+      const who = await sso.finish(p, String(req.query.code), st, callbackUrl(req, p.id));
+      const linked = accounts.byIdentity(p.id, who.subject);
+      // Connecting to the account that is signed in.
+      if (st.linkUser) {
+        if (linked && linked.id !== st.linkUser) throw new SsoError(`This ${p.name} account is already connected to ${linked.email}.`);
+        accounts.link(st.linkUser, p.id, who.subject, who.email);
+        return reply.redirect(`/account?connected=${encodeURIComponent(p.id)}`);
+      }
+      let u = linked;
+      if (!u) {
+        if (!who.email || !who.emailVerified) throw new SsoError(who.why ?? `${p.name} didn't confirm your email address, so it can't be matched to an account.`);
+        u = accounts.byEmail(who.email);
+        if (!u) {
+          const domain = who.email.split('@')[1];
+          const join = ssoSettings(root).join;
+          const role = accounts.takeInvite(who.email) ?? (join.domains.includes(domain) ? join.role : null);
+          if (!role) throw new SsoError(`There is no Obzerver account for ${who.email}. Ask an admin to invite you.`);
+          u = accounts.createExternal(who.email, who.name, role);
+        }
+      }
+      if (u.disabled) throw new SsoError('This account is disabled. Ask an admin.');
+      accounts.link(u.id, p.id, who.subject, who.email);
+      limits.login.reset(req.ip);
+      signIn(req, reply, accounts.get(u.id)!);
+      return reply.redirect('/');
+    } catch (e) {
+      if (!(e instanceof SsoError || e instanceof AccountError)) req.log.error(e);
+      limits.login.take(req.ip);
+      return ssoBack(reply, back, e instanceof SsoError || e instanceof AccountError ? e.message : 'Sign-in failed. Try again.');
+    }
+  });
+  // The providers (owners and admins, server-wide).
+  app.get('/api/settings/sso', async (req) => {
+    const s = ssoSettings(root);
+    return {
+      providers: s.providers.map(publicProvider), join: s.join, kinds: SSO_KINDS.map((k) => ({ kind: k, name: KIND_NAME[k] })),
+      callbackBase: linkTo(req, '/api/auth/sso/'),
+      // Providers accept https, and http only for this machine.
+      https: /^(https:|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|$))/.test(originOf(req, config.publicUrl) ?? ''),
+      accounts: accounts.count(),
+    };
+  });
+  const ssoFail = (reply: FastifyReply, e: unknown) => { if (e instanceof SsoError) return reply.code(400).send({ error: e.message }); throw e; };
+  app.post<{ Body: Record<string, unknown> }>('/api/settings/sso/providers', async (req, reply) => {
+    const all = ssoSettings(root).providers;
+    if (req.body?.kind !== 'oidc' && all.some((p) => p.kind === req.body?.kind)) return reply.code(409).send({ error: `${KIND_NAME[req.body?.kind as 'google'] ?? 'That provider'} is already set up: edit it instead.` });
+    try { const p = cleanProvider(req.body ?? {}, null, all.map((x) => x.id)); saveProviders(root, [...all, p]); return { ok: true, provider: publicProvider(p) }; } catch (e) { return ssoFail(reply, e); }
+  });
+  app.put<{ Params: { id: string }; Body: Record<string, unknown> }>('/api/settings/sso/providers/:id', async (req, reply) => {
+    const all = ssoSettings(root).providers;
+    const prev = all.find((p) => p.id === req.params.id);
+    if (!prev) return reply.code(404).send({ error: 'No such provider' });
+    try { const p = cleanProvider(req.body ?? {}, prev, []); saveProviders(root, all.map((x) => (x.id === p.id ? p : x))); return { ok: true, provider: publicProvider(p) }; } catch (e) { return ssoFail(reply, e); }
+  });
+  app.delete<{ Params: { id: string } }>('/api/settings/sso/providers/:id', async (req, reply) => {
+    const all = ssoSettings(root).providers;
+    if (!all.some((p) => p.id === req.params.id)) return reply.code(404).send({ error: 'No such provider' });
+    saveProviders(root, all.filter((p) => p.id !== req.params.id));
+    return { ok: true };
+  });
+  app.put<{ Body: Record<string, unknown> }>('/api/settings/sso/join', async (req, reply) => {
+    try { const j = cleanJoin(req.body ?? {}); saveJoin(root, j); return { ok: true, join: j }; } catch (e) { return ssoFail(reply, e); }
+  });
+  app.delete<{ Params: { id: string } }>('/api/account/identities/:id', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    try { accounts.unlink(u.id, Number(req.params.id)); return { ok: true }; } catch (e) { return accountError(reply, e); }
+  });
+
   // Invite and reset links: what they are (nothing used up by looking), then using them.
   app.get<{ Params: { kind: string; token: string } }>('/api/auth/link/:kind/:token', async (req, reply) => {
     const kind = req.params.kind === 'reset' ? 'reset' : req.params.kind === 'invite' ? 'invite' : null;
@@ -604,11 +705,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   };
   app.get('/api/account', async (req, reply) => {
     const u = needUser(req, reply); if (!u) return;
-    return { user: publicUser(u), sessions: accounts.sessions(u.id, (req as FastifyRequest & { obzSession?: string }).obzSession ?? null) };
+    const names = Object.fromEntries(ssoSettings(root).providers.map((p) => [p.id, { name: p.name, kind: p.kind, enabled: p.enabled }]));
+    return {
+      user: publicUser(u), sessions: accounts.sessions(u.id, (req as FastifyRequest & { obzSession?: string }).obzSession ?? null),
+      // 0.27.3: the providers this account signs in with, and the ones it could connect.
+      identities: accounts.identities(u.id).map((i) => ({ ...i, name: names[i.provider]?.name ?? i.provider, kind: names[i.provider]?.kind ?? null })),
+      providers: ssoSettings(root).providers.filter((p) => p.enabled).map((p) => ({ id: p.id, kind: p.kind, name: p.name })),
+    };
   });
   app.post<{ Body: { current?: string; next?: string } }>('/api/account/password', async (req, reply) => {
     const u = needUser(req, reply); if (!u) return;
-    if (!accounts.check(u.email, String(req.body?.current || ''))) return reply.code(401).send({ error: 'Your current password is not right.' });
+    // An account that signs in only through a provider sets its first password without one.
+    if (u.password && !accounts.check(u.email, String(req.body?.current || ''))) return reply.code(401).send({ error: 'Your current password is not right.' });
     try {
       accounts.setPassword(u.id, String(req.body?.next || ''));
       // Every other device signs in again with the new password.

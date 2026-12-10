@@ -376,6 +376,10 @@ Everyone signs in with their own account. The first one, the **owner**, is creat
 
 Details: [docs/accounts.md](docs/accounts.md).
 
+**Sign in with Google, Microsoft or GitHub (0.27.3):** or any OpenID Connect provider (Okta, Auth0, Keycloak…). People with a pending invite, an existing account or an email at a domain you allow get in with one click; everyone else needs an invite. Settings → Sign-in; details in [docs/sign-in.md](docs/sign-in.md).
+
+![Settings → Sign-in](docs/screenshots/settings-sign-in.png)
+
 **Email for invites and resets:** Integrations → Email takes any SMTP server, with the settings for Resend, Postmark, Amazon SES and Gmail filled in by one click, and a test send.
 
 ### Security and API keys
@@ -386,6 +390,7 @@ Details: [docs/accounts.md](docs/accounts.md).
   - Every device is listed on **Your account**, and can be signed out. A new password signs out every other device.
   - Invites and password resets are single-use links (7 days, 24 hours), emailed when SMTP is set up and always shown to whoever made them.
   - Wrong passwords are slowed down per address and per account.
+  - **Sign-in through a provider (0.27.3)** uses the code flow with PKCE, state and nonce; emails count only when the provider confirmed them.
   - **Roles (0.27.1)** decide what each person can change, per project; the server checks every request ([docs/accounts.md#roles-0271](docs/accounts.md#roles-0271)).
 - **Keys and tokens are stored as SHA-256 hashes** and shown once, when created. The dashboard and `obzerver keys` show the first characters (`obz_live_Ab12Cd…`). A lost key can't be recovered: rotate it. Databases from before 0.11 are converted on start, and their existing keys keep working.
 - **Two kinds of keys**, per project, in **Settings → API keys** or with `obzerver keys create`:

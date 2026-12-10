@@ -6,6 +6,8 @@
 //     configured; otherwise (and always) the link is shown to whoever created it, to pass on.
 //   - The first account (the owner) is created by whoever opens a fresh server; on a server that had a dashboard password,
 //     only by someone who knows it. From then on that password no longer signs anyone in.
+// Sign-in with Google, Microsoft, GitHub or any OIDC provider (0.27.3): an account can have identities from them
+// (provider + the provider's id for the person), with or without a password.
 // Roles (0.27.1): an account-wide role (owner, or the default for every project), and optionally a different one per
 // project (see permissions.ts).
 import crypto from 'node:crypto';
@@ -13,7 +15,8 @@ import type { Db } from './db.js';
 import { isProjectRole, type ProjectRole, type Role } from './permissions.js';
 
 export type { Role, ProjectRole };
-export interface User { id: number; email: string; name: string; role: Role; created: number; lastLogin: number | null; disabled: boolean; projects: Record<string, ProjectRole> }
+export interface User { id: number; email: string; name: string; role: Role; created: number; lastLogin: number | null; disabled: boolean; projects: Record<string, ProjectRole>; password: boolean; signIns: string[] }
+export interface Identity { id: number; provider: string; email: string | null; created: number; lastUsed: number | null }
 export interface SessionInfo { id: string; created: number; lastSeen: number; expires: number; userAgent: string | null; ip: string | null; current: boolean }
 export interface Invite { id: number; email: string; role: Role; created: number; expires: number; createdBy: string | null }
 
@@ -35,6 +38,11 @@ CREATE INDEX IF NOT EXISTS user_sessions_user ON user_sessions(user_id);
 CREATE TABLE IF NOT EXISTS project_roles (
   user_id INTEGER NOT NULL, project TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (user_id, project)
 );
+CREATE TABLE IF NOT EXISTS user_identities (
+  id INTEGER PRIMARY KEY, provider TEXT NOT NULL, subject TEXT NOT NULL, user_id INTEGER NOT NULL, email TEXT,
+  created INTEGER NOT NULL, last_used INTEGER, UNIQUE (provider, subject)
+);
+CREATE INDEX IF NOT EXISTS user_identities_user ON user_identities(user_id);
 CREATE TABLE IF NOT EXISTS user_tokens (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, email TEXT, user_id INTEGER, role TEXT,
   created INTEGER NOT NULL, expires INTEGER NOT NULL, used INTEGER, created_by INTEGER
@@ -81,7 +89,8 @@ export class Accounts {
     const projects: Record<string, ProjectRole> = {};
     // Owners have every project; a per-project role left from before they became owner is kept but unused.
     if (r.role !== 'owner') for (const p of this.db.all<{ project: string; role: string }>('SELECT project, role FROM project_roles WHERE user_id = ?', r.id)) if (isProjectRole(p.role)) projects[p.project] = p.role;
-    return { id: r.id, email: r.email, name: r.name, role: r.role, created: r.created, lastLogin: r.last_login, disabled: !!r.disabled, projects };
+    const signIns = this.db.all<{ provider: string }>('SELECT DISTINCT provider FROM user_identities WHERE user_id = ? ORDER BY provider', r.id).map((x) => x.provider);
+    return { id: r.id, email: r.email, name: r.name, role: r.role, created: r.created, lastLogin: r.last_login, disabled: !!r.disabled, projects, password: !!r.pw_hash, signIns };
   }
 
   /** The role someone has in a project: owner everywhere; else the project's own role, else their default. */
@@ -117,10 +126,50 @@ export class Accounts {
     return this.get(id)!;
   }
 
+  /** An account that signs in through a provider only (no password until they set one). */
+  createExternal(email: string, name: string, role: Role, now = Date.now()): User {
+    email = email.trim(); name = (name.trim() || email.split('@')[0]).slice(0, 100);
+    if (!emailOk(email)) throw new AccountError('The provider gave no usable email address.');
+    if (this.byEmail(email)) throw new AccountError('There is already an account with this email.', 409);
+    const id = Number(this.db.run("INSERT INTO users(email, name, pw_hash, role, created) VALUES(?, ?, '', ?, ?)", email, name, role, now).lastId);
+    return this.get(id)!;
+  }
+
+  // ---------------------------------------------------------------- identities (0.27.3)
+
+  /** The account a provider's person is linked to. */
+  byIdentity(provider: string, subject: string): User | null {
+    const r = this.db.get<{ user_id: number }>('SELECT user_id FROM user_identities WHERE provider = ? AND subject = ?', provider, subject);
+    return r ? this.get(r.user_id) : null;
+  }
+  link(userId: number, provider: string, subject: string, email: string | null, now = Date.now()): void {
+    this.db.run('INSERT INTO user_identities(provider, subject, user_id, email, created, last_used) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(provider, subject) DO UPDATE SET email = excluded.email, last_used = excluded.last_used',
+      provider, subject, userId, email, now, now);
+  }
+  identities(userId: number): Identity[] {
+    return this.db.all<{ id: number; provider: string; email: string | null; created: number; last_used: number | null }>('SELECT id, provider, email, created, last_used FROM user_identities WHERE user_id = ? ORDER BY created', userId)
+      .map((r) => ({ id: r.id, provider: r.provider, email: r.email, created: r.created, lastUsed: r.last_used }));
+  }
+  /** Removes a sign-in, unless it is the account's only way in. */
+  unlink(userId: number, id: number): void {
+    const u = this.get(userId);
+    if (!u) throw new AccountError('No such account.', 404);
+    if (!this.identities(userId).some((i) => i.id === id)) throw new AccountError('No such sign-in.', 404);
+    if (!u.password && this.identities(userId).length <= 1) throw new AccountError('This is your only way to sign in: set a password first.', 409);
+    this.db.run('DELETE FROM user_identities WHERE id = ? AND user_id = ?', id, userId);
+  }
+  /** A pending invite for this email, used up (its role), or null. */
+  takeInvite(email: string, now = Date.now()): Role | null {
+    const r = this.db.get<{ id: number; role: Role }>("SELECT id, role FROM user_tokens WHERE kind = 'invite' AND email = ? COLLATE NOCASE AND used IS NULL AND expires > ?", email.trim(), now);
+    if (!r) return null;
+    this.db.run('UPDATE user_tokens SET used = ? WHERE id = ?', now, r.id);
+    return r.role;
+  }
+
   /** The user for an email and password, or null (same answer, same time, for an unknown email and a wrong password). */
   check(email: string, password: string): User | null {
     const r = this.db.get<Row>('SELECT * FROM users WHERE email = ?', email.trim());
-    const ok = verifyPassword(password, r?.pw_hash ?? dummy());
+    const ok = verifyPassword(password, r?.pw_hash || dummy());
     return r && ok && !r.disabled ? this.toUser(r) : null;
   }
 
@@ -154,6 +203,7 @@ export class Accounts {
     this.revokeAll(userId);
     this.db.run("DELETE FROM user_tokens WHERE user_id = ? AND kind = 'reset'", userId);
     this.db.run('DELETE FROM project_roles WHERE user_id = ?', userId);
+    this.db.run('DELETE FROM user_identities WHERE user_id = ?', userId);
     this.db.run('DELETE FROM users WHERE id = ?', userId);
   }
 

@@ -16,6 +16,8 @@ The first account is the **owner**. Who creates it depends on how the server was
 
 Once it exists, the dashboard password **signs nobody in** (`OBZERVER_PASSWORD` is then ignored for signing in; the server says so when it starts).
 
+> **0.27.3:** people can also sign in with Google, Microsoft, GitHub or any OpenID Connect provider, and join by email domain. See [sign-in.md](sign-in.md).
+
 ## The team
 
 **Settings → Team** lists every account, with its role. Owners and admins manage the team.

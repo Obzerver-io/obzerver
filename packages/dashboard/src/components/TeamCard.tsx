@@ -7,7 +7,11 @@ import { useAuth, ROLE_LABEL, type Role, type ProjectRole } from '../lib/auth';
 import { Ago, Card, CopyButton, ErrorBox, Spinner, StateTag } from './ui';
 import { Input, Select } from './form';
 
-interface Member { id: number; email: string; name: string; role: Role; projects: Record<string, ProjectRole>; created: number; lastLogin: number | null; disabled: boolean }
+interface Member { id: number; email: string; name: string; role: Role; projects: Record<string, ProjectRole>; created: number; lastLogin: number | null; disabled: boolean; password?: boolean; signIns?: string[] }
+
+/** 0.27.3: how someone signs in: "Password · Google". */
+const PROVIDER: Record<string, string> = { google: 'Google', microsoft: 'Microsoft', github: 'GitHub' };
+const howIn = (u: Member) => [...(u.password === false ? [] : ['Password']), ...(u.signIns ?? []).map((id) => PROVIDER[id.split('-')[0]] ?? 'SSO')].join(' · ');
 interface Invite { id: number; email: string; role: Role; created: number; expires: number; createdBy: string | null }
 interface TeamData {
   users: Member[]; invites: Invite[]; emailReady: boolean; canManage: boolean; you: number; yourRole: Role;
@@ -55,7 +59,7 @@ function Team() {
             <Fragment key={u.id}>
               <tr className={`border-t border-line ${u.disabled ? 'opacity-55' : ''}`}>
                 <td className="py-2 font-medium">{u.name}{u.id === data.you && <span className="text-mute font-normal"> (you)</span>}</td>
-                <td className="text-ink2">{u.email}</td>
+                <td className="text-ink2">{u.email}<div className="text-mute text-[11px]">{howIn(u)}</div></td>
                 <td>{u.disabled ? <StateTag kind="neutral">Disabled</StateTag> : canEdit(u) ? (
                   <Select className="select h-7 w-[112px] text-[12px]" aria-label={`Role of ${u.name}`} value={u.role} onChange={(e) => {
                     const role = e.target.value as Role;

@@ -94,7 +94,7 @@ function App() {
   if (auth === 'loading') return <Spinner />;
   // A server that had a dashboard password and no account yet: whoever knows the password creates the owner.
   if (auth && auth.setup && auth.legacy) return <FirstAccount needsPassword={!auth.ok} onDone={check} />;
-  if (auth && !auth.ok) return <SignIn accounts={!auth.setup} onDone={check} />;
+  if (auth && !auth.ok) return <SignIn accounts={!auth.setup} sso={auth.sso} onDone={check} />;
   return (
     <AuthProvider auth={auth} refresh={check}>
     <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "") || undefined}>

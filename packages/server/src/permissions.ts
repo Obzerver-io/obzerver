@@ -62,14 +62,14 @@ const A = (perm: Permission): Need => ({ perm, scope: 'account' });
 export const ROUTES: Record<string, Need> = {
   // sign-in, links, public pages and signed webhooks
   'GET /api/auth': 'public', 'POST /api/auth/login': 'public', 'POST /api/auth/setup': 'public', 'POST /api/auth/logout': 'public',
-  'GET /api/auth/link/:kind/:token': 'public', 'POST /api/auth/invite/:token': 'public', 'POST /api/auth/reset/:token': 'public',
+  'GET /api/auth/link/:kind/:token': 'public', 'GET /api/auth/sso/:id/start': 'public', 'GET /api/auth/sso/:id/callback': 'public', 'POST /api/auth/invite/:token': 'public', 'POST /api/auth/reset/:token': 'public',
   'GET /api/public/status/:slug': 'public', 'GET /api/health': 'public',
   'POST /api/integrations/github/webhook': 'public', 'POST /api/integrations/linear/webhook': 'public',
   'POST /api/integrations/:project/github/webhook': 'public', 'POST /api/integrations/:project/linear/webhook': 'public',
 
   // you
   'GET /api/account': 'self', 'POST /api/account/password': 'self', 'DELETE /api/account/sessions/:id': 'self',
-  'POST /api/account/sessions/revoke-others': 'self', 'GET /api/team': 'self', 'GET /api/projects': 'self',
+  'POST /api/account/sessions/revoke-others': 'self', 'DELETE /api/account/identities/:id': 'self', 'GET /api/team': 'self', 'GET /api/projects': 'self',
 
   // the team and projects (account-wide)
   'POST /api/team/invites': A('team.manage'), 'DELETE /api/team/invites/:id': A('team.manage'), 'POST /api/team/:id/reset': A('team.manage'),
@@ -80,6 +80,9 @@ export const ROUTES: Record<string, Need> = {
   'PUT /api/settings/email': A('settings.manage'), 'POST /api/settings/email/test': A('settings.manage'),
   'PUT /api/settings/ai': A('settings.manage'), 'POST /api/settings/ai/test': A('settings.manage'), 'POST /api/settings/ai/models': A('settings.manage'),
   'PUT /api/ai/usage': A('settings.manage'),
+  // sign-in providers and who may join (0.27.3)
+  'GET /api/settings/sso': A('settings.manage'), 'POST /api/settings/sso/providers': A('settings.manage'),
+  'PUT /api/settings/sso/providers/:id': A('settings.manage'), 'DELETE /api/settings/sso/providers/:id': A('settings.manage'), 'PUT /api/settings/sso/join': A('settings.manage'),
   'PUT /api/usage': A('settings.manage'), 'POST /api/usage/pause': A('settings.manage'), 'POST /api/usage/resume': A('settings.manage'),
 
   // triage

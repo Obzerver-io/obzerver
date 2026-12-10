@@ -1,4 +1,4 @@
-import { Settings as SettingsIcon, History, Plug, Users, KeyRound, ShieldCheck, Blocks, type LucideIcon } from 'lucide-react';
+import { Settings as SettingsIcon, History, Plug, Users, KeyRound, ShieldCheck, Blocks, LogIn, type LucideIcon } from 'lucide-react';
 import { KeysCard } from '../components/Keys';
 import { useApi, currentProject, serverOrigin } from '../lib/api';
 import { bytes, time } from '../lib/format';
@@ -14,6 +14,7 @@ export { SetupSnippets } from './Setup';
 
 import { RedactionCard } from '../components/RedactionCard';
 import { TeamCard } from '../components/TeamCard';
+import { SsoCard } from '../components/SsoCard';
 
 // 0.27.1: one section at a time, in tabs (?tab=…), instead of every card on one long page.
 type Tab = { id: string; label: string; Icon: LucideIcon; count?: number };
@@ -29,6 +30,7 @@ export default function SettingsPage() {
   const features = FEATURES.filter((f) => usedBy(uses, f.id) && f.settingsCards?.length);
   const tabs: Tab[] = [
     { id: 'team', label: 'Team', Icon: Users },
+    { id: 'sign-in', label: 'Sign-in', Icon: LogIn },
     { id: 'keys', label: 'API keys', Icon: KeyRound, count: data?.keys?.filter((k: any) => !k.revoked && !k.expired).length },
     { id: 'data', label: 'Data and privacy', Icon: ShieldCheck },
     { id: 'integrations', label: 'Integrations', Icon: Blocks },
@@ -57,6 +59,8 @@ export default function SettingsPage() {
       <div role="tabpanel" className="flex flex-col gap-4">
         {/* 0.27.0: who signs in; 0.27.1: their roles. */}
         {tab === 'team' && <TeamCard />}
+        {/* 0.27.3: Google, Microsoft, GitHub, OIDC; joining by email domain. */}
+        {tab === 'sign-in' && <SsoCard />}
         {tab === 'keys' && <>
           <KeysCard keys={data.keys} endpoint={serverOrigin(data.endpoint)} ingestRate={data.ingestRate} reload={reload} />
           <Link to={link('/setup')} className="-mt-2 self-start text-[12.5px] link inline-flex items-center gap-1.5"><Plug size={13} />How do I connect an app? Setup for Node.js, Python, .NET, Java, Go and Next.js →</Link>

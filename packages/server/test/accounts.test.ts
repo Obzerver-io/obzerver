@@ -42,7 +42,7 @@ test('a fresh server: open until the first account; then everyone signs in, and 
     assert.match((await a.req('POST', '/api/auth/setup', { ...OWNER, email: 'nope' })).json().error, /valid email/);
     const made = await a.req('POST', '/api/auth/setup', OWNER);
     assert.equal(made.status, 200, made.body);
-    assert.deepEqual(made.json().user, { id: 1, email: 'dana@acme.io', name: 'Dana Levi', role: 'owner', projects: {} });
+    assert.deepEqual(made.json().user, { id: 1, email: 'dana@acme.io', name: 'Dana Levi', role: 'owner', projects: {}, password: true, signIns: [] });
     assert.match(made.setCookie!, /obz_session=[\w-]{40,}; HttpOnly; Path=\/; SameSite=Lax/);
     assert.equal((await a.req('POST', '/api/auth/setup', { ...OWNER, email: 'other@acme.io' })).status, 409, 'only one first account');
 

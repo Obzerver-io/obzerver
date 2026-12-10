@@ -2,6 +2,32 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.27.3
+
+Sign in with Google, Microsoft, GitHub or any OpenID Connect provider.
+
+### Added
+- **Settings → Sign-in → Auth providers** (owners and admins):
+  - Add Google, Microsoft, GitHub, or any OIDC provider by issuer URL (Okta, Auth0, Keycloak, Authentik…).
+  - Each shows its redirect URL to copy, and steps for where to make the client ID and secret.
+  - A provider can be turned off without removing it.
+  - Without https, a warning says to set `OBZERVER_PUBLIC_URL`.
+- **"Continue with …" on the sign-in page**, above email and password: white buttons with the provider's logo, read from `public/logos/` (`google.svg`, `microsoft.svg`, `github.svg`; drop in each company's official asset).
+- **Who gets in:** someone who connected that provider before, an account with the same *confirmed* email, a pending invite (used up, with its role), or an email domain you let join. Signing in through a provider never makes an account for just anyone.
+- **Join by email domain:** for example `acme.com` as Member. Public mail services can't be added.
+- **Account → Sign-in with:**
+  - Connect or disconnect providers.
+  - An account made through a provider can set its first password.
+  - The last way in can't be removed.
+- **Settings → Team shows how each person signs in** ("Password · Google").
+- **Security:**
+  - The code flow with PKCE (S256), a one-time state (10 minutes) and a nonce.
+  - The ID token's issuer, audience, expiry and nonce are checked.
+  - Microsoft work emails count only with the `xms_edov` claim.
+  - GitHub counts only a verified primary email.
+  - Failed sign-ins count toward the login limit.
+- `docs/sign-in.md`: setup per provider, who gets in, the endpoints.
+
 ## v0.27.2
 
 Fix: the live demo didn't start since 0.27.0, and Ask Obzeri in it couldn't answer since 0.26.2.

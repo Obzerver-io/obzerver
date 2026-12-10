@@ -4,6 +4,8 @@ import { api } from '../lib/api';
 import { Input } from './form';
 import { Logo, Wordmark } from './Layout';
 import { Spinner } from './ui';
+import { LogIn } from 'lucide-react';
+import type { SsoOption } from '../lib/auth';
 
 function Frame({ children, wide }: { children: ReactNode; wide?: boolean }) {
   return (
@@ -38,14 +40,58 @@ function useSubmit(fn: () => Promise<void>) {
 const PW_HINT = 'At least 10 characters.';
 
 /** Sign in: with an account (email and password), or with the dashboard password on a server without accounts. */
-export function SignIn({ accounts, onDone }: { accounts: boolean; onDone: () => void }) {
+/** 0.27.3: what came back from a provider (?sso_error=…), shown once and taken off the address. */
+function useSsoError(): string | null {
+  const [e] = useState(() => new URLSearchParams(window.location.search).get('sso_error'));
+  useEffect(() => {
+    if (!e) return;
+    const u = new URL(window.location.href);
+    u.searchParams.delete('sso_error');
+    window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+  }, [e]);
+  return e;
+}
+
+/**
+ * The provider's logo, from the dashboard's public/logos/ (google.svg, microsoft.svg, github.svg: each company's
+ * official sign-in asset, see public/logos/README.md). Without the file, a plain sign-in icon.
+ */
+function ProviderLogo({ kind }: { kind: SsoOption['kind'] }) {
+  const [missing, setMissing] = useState(kind === 'oidc');
+  if (missing) return <LogIn size={15} className="text-[#5f6368]" />;
+  return <img src={`/logos/${kind}.svg`} alt="" width={18} height={18} className="w-[18px] h-[18px] object-contain" onError={() => setMissing(true)} />;
+}
+
+/** "Continue with Google" and the rest: light buttons with the provider's logo, as providers ask; plain links, since the provider's page takes over the tab. */
+export function SsoButtons({ options, link }: { options: SsoOption[]; link?: boolean }) {
+  return (
+    <div className="flex flex-col gap-2">
+      {options.map((o) => (
+        <a key={o.id} href={`/api/auth/sso/${encodeURIComponent(o.id)}/start${link ? '?link=1' : ''}`}
+          className="flex items-center justify-center gap-2.5 h-10 rounded-md border border-[#dadce0] bg-white px-4 text-[13.5px] font-medium text-[#1f1f1f] transition-colors hover:bg-[#f2f2f2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+          <ProviderLogo kind={o.kind} />{link ? `Connect ${o.name}` : `Continue with ${o.name}`}
+        </a>
+      ))}
+    </div>
+  );
+}
+
+export function SignIn({ accounts, sso = [], onDone }: { accounts: boolean; sso?: SsoOption[]; onDone: () => void }) {
   const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
+  const ssoErr = useSsoError();
   const { err, busy, submit } = useSubmit(async () => { await api('/api/auth/login', { method: 'POST', json: accounts ? { email, password: pw } : { password: pw } }); onDone(); });
   return (
     <Frame>
+      {sso.length > 0 && (
+        <div className="flex flex-col gap-3 mb-3">
+          <SsoButtons options={sso} />
+          <div className="flex items-center gap-3 text-[11.5px] text-mute"><span className="h-px flex-1 bg-line" />or with your email<span className="h-px flex-1 bg-line" /></div>
+        </div>
+      )}
+      {ssoErr && <div className="mb-3 rounded-md border border-[#5a2a2a] bg-[#1d1214] px-3 py-2 text-[12px] text-[#f2a0a0]">{ssoErr}</div>}
       <form className="flex flex-col gap-3" onSubmit={submit}>
-        {accounts && <Field id="obz-email" label="Email" type="email" autoComplete="username" autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />}
+        {accounts && <Field id="obz-email" label="Email" type="email" autoComplete="username" autoFocus={!sso.length} value={email} onChange={(e) => setEmail(e.target.value)} />}
         <Field id="obz-password" label={accounts ? 'Password' : 'Dashboard password'} type="password" autoComplete="current-password" autoFocus={!accounts} placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} />
         {err && <div className="text-[#ff8a8a] text-[12px]">{err}</div>}
         <button className="btn btn-primary justify-center h-9" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>

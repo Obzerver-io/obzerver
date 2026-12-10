@@ -6,8 +6,10 @@ import { api, currentProject } from './api';
 export type Role = 'owner' | 'admin' | 'member' | 'viewer';
 export type ProjectRole = 'admin' | 'member' | 'viewer' | 'none';
 export type Permission = 'data.view' | 'data.triage' | 'ask.use' | 'alerts.manage' | 'status.manage' | 'keys.manage' | 'settings.manage' | 'team.manage' | 'projects.manage';
-export interface AuthUser { id: number; email: string; name: string; role: Role; projects: Record<string, ProjectRole> }
-export interface AuthState { required: boolean; ok: boolean; setup: boolean; legacy: boolean; user: AuthUser | null; permissions?: Record<Role | 'none', Permission[]> }
+export interface AuthUser { id: number; email: string; name: string; role: Role; projects: Record<string, ProjectRole>; password?: boolean; signIns?: string[] }
+/** 0.27.3: a sign-in provider on the sign-in page. */
+export interface SsoOption { id: string; kind: 'google' | 'microsoft' | 'github' | 'oidc'; name: string }
+export interface AuthState { required: boolean; ok: boolean; setup: boolean; legacy: boolean; user: AuthUser | null; permissions?: Record<Role | 'none', Permission[]>; sso?: SsoOption[] }
 
 const Ctx = createContext<{ auth: AuthState | null; refresh: () => void }>({ auth: null, refresh: () => {} });
 export const AuthProvider = ({ auth, refresh, children }: { auth: AuthState | null; refresh: () => void; children: ReactNode }) => <Ctx.Provider value={{ auth, refresh }}>{children}</Ctx.Provider>;

@@ -373,6 +373,11 @@ async function main() {
     await page.getByRole('button', { name: /Admin in Marketing site/ }).click();
     await wait(300);
   });
+  // 0.27.3: sign-in providers and a domain that may join (the sign-in page below shows their buttons).
+  for (const [kind, extra] of [['google', {}], ['microsoft', { tenant: 'acme.io' }]] as const)
+    await page.request.post(`${BASE}/api/settings/sso/providers`, { data: { kind, clientId: kind === 'google' ? '81423-obz4k2.apps.googleusercontent.com' : '3f6c1e2a-9b7d-4c51-8a0e-5d2f7c4b9e11', clientSecret: 'demo-client-secret-000', ...extra } });
+  await page.request.put(`${BASE}/api/settings/sso/join`, { data: { domains: 'acme.io', role: 'member' } });
+  await shot('settings-sign-in', '/settings?mode=advanced&tab=sign-in');
   // What a viewer sees: the banner, and keys they can't change.
   const viewer = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await viewer.request.post(`${BASE}/api/auth/login`, { data: { email: 'vera@acme.io', password: 'harbor lantern eleven' } });
