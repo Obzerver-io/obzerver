@@ -4,7 +4,7 @@
 import { getSetting, setSetting, type Db } from './db.js';
 import { priceOf, costOf, type Price } from './pricing.js';
 import { bucketFor, tenantWhere } from './queries.js';
-import { factors, hasBills } from './llmbilling.js';
+import { factors, hasBills } from './llmbills.js';
 
 export interface LlmEntry {
   ts: number; durationMs: number; traceId: string | null; spanId: string | null; operation: string | null;
@@ -215,10 +215,11 @@ export function recentCalls(db: Db, q: LlmWindow & { sort?: 'recent' | 'slow' | 
 // ---------------------------------------------------------------- spend: who, and against the budgets (0.23.2)
 
 /**
- * 0.24.1: cost summed by a column, scaled to what the providers billed where they have (llmbilling.ts); estimated
+ * 0.24.1: cost summed by a column, scaled to what the providers billed where they have (llmbills.ts; fetched by Obzerver Plus); estimated
  * elsewhere. `col` is an SQL expression (or null for one total).
  */
-function costBy(db: Db, where: string, args: Array<string | number>, col: string | null, from: number, to: number): { by: Map<string, number>; billed: boolean } {
+/** Cost summed by a column (exported for Obzerver Plus's budgets, 0.28.1). */
+export function costBy(db: Db, where: string, args: Array<string | number>, col: string | null, from: number, to: number): { by: Map<string, number>; billed: boolean } {
   const k = col ?? "''";
   if (!hasBills(db)) {
     return { by: new Map(db.all<{ k: string; c: number | null }>(`SELECT ${k} k, SUM(cost) c FROM llm_calls WHERE ${where} GROUP BY k`, ...args).map((r) => [r.k, r.c ?? 0])), billed: false };
@@ -252,123 +253,4 @@ export function spend(db: Db, q: LlmWindow & { by: 'tenant' | 'user' | 'operatio
     .sort((x, y) => (y.cost ?? 0) - (x.cost ?? 0) || y.calls - x.calls).slice(0, Math.min(q.limit ?? 100, 500))
     .map((r) => ({ ...r, share: total ? (r.cost ?? 0) / total : 0, topModel: top(r.key) }));
   return { total, attributed: out.filter((r) => r.key !== none).reduce((a, r) => a + (r.cost ?? 0), 0), billed: now.billed, rows: out };
-}
-
-export interface LlmBudget {
-  /** USD per calendar month (UTC) for the whole project; null = none. */
-  monthly: number | null;
-  /** USD per calendar month for any one tenant, and for any one user; null = none. */
-  perTenant: number | null; perUser: number | null;
-  /** % of the monthly budget at which to email, each once a month. */
-  thresholds: number[];
-  /** Who gets those emails (commas); empty = no email, the Usage page still shows it. */
-  notify: string;
-}
-export const DEFAULT_BUDGET: LlmBudget = { monthly: null, perTenant: null, perUser: null, thresholds: [80, 100], notify: '' };
-
-export function budgetOf(db: Db): LlmBudget {
-  try { return { ...DEFAULT_BUDGET, ...(JSON.parse(getSetting(db, 'llm_budget') ?? '{}') as Partial<LlmBudget>) }; } catch { return { ...DEFAULT_BUDGET }; }
-}
-export function saveBudget(db: Db, patch: Partial<LlmBudget>): LlmBudget {
-  const next = { ...budgetOf(db) };
-  const money = (v: unknown, what: string): number | null => {
-    if (v === null || v === '' || v === undefined) return null;
-    const x = Number(v);
-    if (!Number.isFinite(x) || x <= 0) throw new Error(`${what} is a number of US dollars above 0, or empty for none`);
-    return Math.round(x * 100) / 100;
-  };
-  if ('monthly' in patch) next.monthly = money(patch.monthly, 'The monthly budget');
-  if ('perTenant' in patch) next.perTenant = money(patch.perTenant, 'The budget per tenant');
-  if ('perUser' in patch) next.perUser = money(patch.perUser, 'The budget per user');
-  if (patch.thresholds !== undefined) {
-    const t = [...new Set((Array.isArray(patch.thresholds) ? patch.thresholds : []).map(Number))].filter((x) => x > 0 && x <= 1000).sort((a, b) => a - b);
-    if (t.length > 5) throw new Error('Up to 5 thresholds');
-    next.thresholds = t.map(Math.round);
-  }
-  if (patch.notify !== undefined) next.notify = String(patch.notify ?? '').slice(0, 1000);
-  setSetting(db, 'llm_budget', JSON.stringify(next));
-  return next;
-}
-
-const monthStart = (now: number) => { const d = new Date(now); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
-const monthKey = (now: number) => new Date(now).toISOString().slice(0, 7);
-
-export interface BudgetReport {
-  month: string; budget: LlmBudget; cost: number; billed: boolean; lastMonth: number; forecast: number | null; pct: number | null; unpriced: number;
-  days: Array<{ day: string; cost: number }>;
-  tenants: Array<{ key: string; cost: number; pct: number | null }>; users: Array<{ key: string; cost: number; pct: number | null }>;
-  overTenants: number; overUsers: number; notified: Array<{ pct: number; ts: number }>;
-}
-
-/** This month's LLM spend against the budgets, for the Usage page. */
-export function budgetReport(db: Db, now = Date.now()): BudgetReport {
-  const b = budgetOf(db);
-  const from = monthStart(now);
-  const prevFrom = monthStart(from - 1);
-  // 0.24.1: billed where the providers have reported, estimated after.
-  const sum = (a: number, z: number) => costBy(db, 'ts >= ? AND ts < ?', [a, z], null, a, z).by.get('') ?? 0;
-  const cost = sum(from, now + 1);
-  const end = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth() + 1, 1);
-  const elapsed = (now - from) / (end - from);
-  // A forecast from less than a day of data says little.
-  const forecast = now - from >= 86400e3 ? cost / elapsed : null;
-  const days = new Map<string, number>();
-  for (let t = from; t < end; t += 86400e3) days.set(new Date(t).toISOString().slice(0, 10), 0);
-  for (const [d, c] of costBy(db, 'ts >= ? AND ts <= ?', [from, now], "strftime('%Y-%m-%d', ts / 1000, 'unixepoch')", from, now).by) days.set(d, c);
-  const per = (col: 'tenant_id' | 'user_id') => [...costBy(db, `ts >= ? AND ts <= ? AND ${col} IS NOT NULL`, [from, now], col, from, now).by.entries()].filter(([, c]) => c > 0).sort((x, y) => y[1] - x[1]);
-  const who = (col: 'tenant_id' | 'user_id', cap: number | null) => per(col).slice(0, 10).map(([key, c]) => ({ key, cost: c, pct: cap ? (c / cap) * 100 : null }));
-  const over = (col: 'tenant_id' | 'user_id', cap: number | null) => (cap ? per(col).filter(([, c]) => c >= cap).length : 0);
-  const state = stateOf(db, now);
-  return {
-    month: monthKey(now), budget: b, cost, billed: hasBills(db), lastMonth: sum(prevFrom, from), forecast, pct: b.monthly ? (cost / b.monthly) * 100 : null,
-    unpriced: db.get<{ n: number }>('SELECT COUNT(*) n FROM llm_calls WHERE ts >= ? AND ts <= ? AND cost IS NULL', from, now)!.n,
-    days: [...days.entries()].map(([day, c]) => ({ day, cost: c })),
-    tenants: who('tenant_id', b.perTenant), users: who('user_id', b.perUser), overTenants: over('tenant_id', b.perTenant), overUsers: over('user_id', b.perUser),
-    notified: state.notified,
-  };
-}
-
-interface BudgetState { month: string; notified: Array<{ pct: number; ts: number }>; tenants: string[]; users: string[] }
-function stateOf(db: Db, now: number): BudgetState {
-  let s: BudgetState | null = null;
-  try { s = JSON.parse(getSetting(db, 'llm_budget_state') ?? 'null') as BudgetState | null; } catch { /* reset */ }
-  return s && s.month === monthKey(now) ? s : { month: monthKey(now), notified: [], tenants: [], users: [] };
-}
-
-export interface BudgetNotice { subject: string; text: string }
-
-/** After LLM calls are stored: thresholds of the monthly budget crossed, and tenants or users that went over theirs,
- *  each told once a month. Returns what to email (the caller sends it). */
-export function checkBudget(db: Db, project: string, now = Date.now()): BudgetNotice[] {
-  const b = budgetOf(db);
-  if (b.monthly == null && b.perTenant == null && b.perUser == null) return [];
-  const st = stateOf(db, now);
-  const from = monthStart(now);
-  const out: BudgetNotice[] = [];
-  const usd = (v: number) => `$${v.toFixed(v < 10 ? 2 : 0)}`;
-  const where = project === 'default' ? '' : ` in project ${project}`;
-  if (b.monthly != null) {
-    const cost = costBy(db, 'ts >= ? AND ts <= ?', [from, now], null, from, now).by.get('') ?? 0;
-    const pct = (cost / b.monthly) * 100;
-    const crossed = b.thresholds.filter((t) => pct >= t && !st.notified.some((x) => x.pct === t));
-    if (crossed.length) {
-      for (const t of crossed) st.notified.push({ pct: t, ts: now });
-      const top = Math.max(...crossed);
-      out.push({ subject: `Obzerver: ${top}% of this month's LLM budget used${where}`, text: `Your apps' LLM calls have cost ${usd(cost)} this month${where}, ${Math.floor(pct)}% of the ${usd(b.monthly)} budget.` });
-    }
-  }
-  const overs = (col: 'tenant_id' | 'user_id', cap: number | null, seen: string[], noun: string) => {
-    if (cap == null) return;
-    const rows = [...costBy(db, `ts >= ? AND ts <= ? AND ${col} IS NOT NULL`, [from, now], col, from, now).by.entries()].map(([k, c]) => ({ k, c })).filter((r) => r.c >= cap).sort((x, y) => y.c - x.c)
-      .filter((r) => !seen.includes(r.k));
-    if (!rows.length) return;
-    seen.push(...rows.map((r) => r.k));
-    const list = rows.slice(0, 10).map((r) => `${r.k} (${usd(r.c)})`).join(', ');
-    out.push({ subject: `Obzerver: ${rows.length === 1 ? `${noun} ${rows[0].k} is` : `${rows.length} ${noun}s are`} over the LLM budget${where}`,
-      text: `Over the ${usd(cap)} monthly LLM budget per ${noun}${where}: ${list}${rows.length > 10 ? ` and ${rows.length - 10} more` : ''}.` });
-  };
-  overs('tenant_id', b.perTenant, st.tenants, 'tenant');
-  overs('user_id', b.perUser, st.users, 'user');
-  if (out.length) setSetting(db, 'llm_budget_state', JSON.stringify({ ...st, tenants: st.tenants.slice(-2000), users: st.users.slice(-2000) }));
-  return out;
 }

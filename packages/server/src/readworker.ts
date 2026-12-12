@@ -9,16 +9,15 @@ import * as correlate from './correlate.js';
 import * as investigate from './investigate.js';
 import * as investigation from './investigation.js';
 import * as dbservers from './dbservers.js';
-import * as mssql from './mssql.js';
-import * as mssqldeadlock from './mssqldeadlock.js';
 import * as llm from './llm.js';
 import { Db, retention } from './db.js';
 import { pruneSpanTrees } from './usage.js';
 
-export interface Job { id: number; file: string; module: keyof typeof MODULES; fn: string; args: unknown[] }
+/** `path`: a module that isn't built in (Obzerver Plus's, 0.28.1), imported here on first use. */
+export interface Job { id: number; file: string; module: string; fn: string; args: unknown[]; path?: string }
 export type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string; stack?: string };
 
-const MODULES = { queries, simple, history, anomalies, correlate, investigate, investigation, dbservers, mssql, mssqldeadlock, llm, maintenance: { retention, pruneSpanTrees } } as const;
+const MODULES = { queries, simple, history, anomalies, correlate, investigate, investigation, dbservers, llm, maintenance: { retention, pruneSpanTrees } } as const;
 const open = new Map<string, Db>();
 const dbFor = (file: string): Db => {
   let d = open.get(file);
@@ -26,11 +25,21 @@ const dbFor = (file: string): Db => {
   return d;
 };
 
-parentPort?.on('message', (job: Job | { close: string }) => {
+const imported = new Map<string, Promise<Record<string, unknown>>>();
+const moduleOf = async (job: Job): Promise<Record<string, unknown>> => {
+  const built = (MODULES as Record<string, unknown>)[job.module];
+  if (built) return built as Record<string, unknown>;
+  if (!job.path) throw new Error(`No module ${job.module}`);
+  let m = imported.get(job.path);
+  if (!m) imported.set(job.path, (m = import(job.path) as Promise<Record<string, unknown>>));
+  return m;
+};
+
+parentPort?.on('message', async (job: Job | { close: string }) => {
   if ('close' in job) { open.get(job.close)?.close(); open.delete(job.close); return; }
   let reply: Reply;
   try {
-    const fn = (MODULES[job.module] as Record<string, unknown>)[job.fn];
+    const fn = (await moduleOf(job))[job.fn];
     if (typeof fn !== 'function') throw new Error(`No ${job.module}.${job.fn}`);
     reply = { id: job.id, ok: true, value: (fn as (db: Db, ...a: unknown[]) => unknown)(dbFor(job.file), ...job.args) };
   } catch (e) {

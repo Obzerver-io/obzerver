@@ -1,13 +1,13 @@
 // Setup (0.22.1): connecting an app, on its own page (it used to open Settings). Pick a language and a framework, copy
 // the environment and the code, and watch for the app's first data. Node apps use the Obzerver SDK; every other
 // language (and Next.js) reports through the official OpenTelemetry SDKs over OTLP/HTTP.
-import { FEATURES } from '../features';
+import { FEATURES, available } from '../features';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Plug, KeyRound, CircleCheck, Loader2, BookOpen, Sparkles } from 'lucide-react';
 import { NewKeyBanner, type KeyInfo } from '../components/Keys';
 import { api, useApi, serverOrigin } from '../lib/api';
 import { Can } from '../lib/auth';
-import { useLinkQS } from '../lib/ctx';
+import { useLinkQS, useWin } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Seg, Ago } from '../components/ui';
 
 const DOCS = 'https://github.com/kfiross/obzerver/blob/main';
@@ -250,6 +250,7 @@ function FirstData() {
 
 export default function SetupPage() {
   const link = useLinkQS();
+  const win = useWin();
   const { data, error } = useApi<any>('/api/settings');
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
@@ -260,7 +261,7 @@ export default function SetupPage() {
       <FirstData />
       <SetupSnippets title="Your language and framework" />
       {/* Features (0.24.0): how to start with each, used or not. */}
-      {FEATURES.map((f) => f.setupCard).filter(Boolean).map((C, i) => { const Card = C!; return <Card key={i} />; })}
+      {FEATURES.filter((f) => available(win.meta, f)).map((f) => f.setupCard).filter(Boolean).map((C, i) => { const Card = C!; return <Card key={i} />; })}
     </div>
   );
 }

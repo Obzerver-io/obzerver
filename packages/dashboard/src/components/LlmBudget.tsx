@@ -11,6 +11,7 @@ import { Card, ErrorBox, Field, Spinner } from './ui';
 import { Input } from './form';
 import { UsageBar } from './Plan';
 import { usd } from './LlmDetail';
+import { PlusTag } from './PlusTag';
 
 interface Budget { monthly: number | null; perTenant: number | null; perUser: number | null; thresholds: number[]; notify: string }
 interface Who { key: string; cost: number; pct: number | null }
@@ -63,7 +64,7 @@ export function LlmBudgetCard() {
     </div>
   );
   return (
-    <Card title={<span id="llm-budget" className="inline-flex items-center gap-1.5 scroll-mt-20"><Wallet size={14} className="text-[#2bb3c0]" />LLM spend</span>}
+    <Card title={<span id="llm-budget" className="inline-flex items-center gap-1.5 scroll-mt-20"><Wallet size={14} className="text-[#2bb3c0]" />LLM spend<PlusTag /></span>}
       sub={`What your apps' LLM calls cost in ${monthName} (UTC), in this project, priced as in Settings → LLM calls → LLM prices. Not part of the events above.`}>
       <div className="flex flex-col gap-4">
         <div className="grid grid-cols-2 @3xl:grid-cols-4 gap-2">

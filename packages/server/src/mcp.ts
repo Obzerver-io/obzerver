@@ -263,11 +263,19 @@ const CORE_TOOLS: Tool[] = [
   },
 ];
 
-// 0.24.0: features (SQL Server, LLM calls) bring their own tools.
-const TOOLS: Tool[] = [...CORE_TOOLS, ...FEATURES.flatMap((f) => f.tools ?? [])];
-export const MCP_TOOL_NAMES: string[] = TOOLS.map((t) => t.name);
+// 0.24.0: features (SQL Server, LLM calls) bring their own tools. 0.28.1: so does Obzerver Plus, once it's loaded
+// (addTools); its tools are offered only while the license is valid.
+const ALL_TOOLS: Tool[] = [...CORE_TOOLS, ...FEATURES.flatMap((f) => f.tools ?? [])];
+const PLUS_TOOLS = new Set<string>();
+let plusOn: () => boolean = () => false;
+export function addTools(tools: Tool[], plus: boolean, isPlus: () => boolean): void {
+  for (const t of tools) if (!ALL_TOOLS.some((x) => x.name === t.name)) { ALL_TOOLS.push(t); if (plus) PLUS_TOOLS.add(t.name); }
+  plusOn = isPlus;
+}
+const tools = (): Tool[] => ALL_TOOLS.filter((t) => !PLUS_TOOLS.has(t.name) || plusOn());
+export const mcpToolNames = (): string[] => tools().map((t) => t.name);
 /** The same read-only tools, for the in-dashboard assistant. */
-export const MCP_TOOLS: readonly Tool[] = TOOLS;
+export const mcpTools = (): readonly Tool[] => tools();
 
 /** Returns a JSON-RPC response, or null for notifications. */
 /** Which plan feature a tool needs. */
@@ -308,9 +316,9 @@ export function mcpHandler(db: Db, opts: McpOptions = {}): (msg: unknown) => Pro
       case 'ping':
         return reply({});
       case 'tools/list':
-        return reply({ tools: TOOLS.map(({ run: _run, ...t }) => ({ ...t, annotations: { readOnlyHint: true } })) });
+        return reply({ tools: tools().map(({ run: _run, ...t }) => ({ ...t, annotations: { readOnlyHint: true } })) });
       case 'tools/call': {
-        const tool = TOOLS.find((t) => t.name === params.name);
+        const tool = tools().find((t) => t.name === params.name);
         if (!tool) return fail(-32602, `Unknown tool: ${String(params.name)}`);
         try {
           const raw = runTool(db, tool, (params.arguments as Args) || {}, opts);

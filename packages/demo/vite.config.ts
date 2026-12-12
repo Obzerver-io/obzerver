@@ -8,13 +8,21 @@ import fs from 'node:fs';
 
 const here = import.meta.dirname;
 const shim = (f: string) => path.resolve(here, 'src/shims', f);
+/** The Plus demo (0.28.1): built with the private Plus package's source (OBZERVER_PLUS_DIR), everything shown with Plus tags. */
+// A relative OBZERVER_PLUS_DIR is from the repo's root (npm runs this from packages/demo).
+const plusDir = process.env.OBZERVER_PLUS_DIR ? path.resolve(here, '../..', process.env.OBZERVER_PLUS_DIR) : null;
+const plusAliases = plusDir ? [
+  { find: /^obzerver-demo-plus$/, replacement: path.join(plusDir, 'src/index.ts') },
+  { find: /^@obzerver\/server\/internal\/(.*)\.js$/, replacement: path.resolve(here, '../server/src/$1.ts') },
+  { find: /^@obzerver\/server$/, replacement: path.resolve(here, '../server/src/server.ts') },
+] : [{ find: /^obzerver-demo-plus$/, replacement: shim('noplus.ts') }];
 const version = (JSON.parse(fs.readFileSync(path.resolve(here, '../server/package.json'), 'utf8')) as { version: string }).version;
 
 /** Node timers have .unref(); browser timers are numbers. */
 const noUnref = (): Plugin => ({
   name: 'obzerver-demo-no-unref',
   transform(code, id) {
-    if (!id.includes('/packages/server/src/')) return null;
+    if (!id.includes('/packages/server/src/') && !(plusDir && id.startsWith(plusDir))) return null;
     return code.replace(/([\w$.]+)\.unref\(\);/g, '/* $1.unref() */');
   },
 });
@@ -32,7 +40,7 @@ const spaFallback = (): Plugin => ({
 export default defineConfig({
   base: process.env.BASE || '/',
   plugins: [react(), tailwindcss(), noUnref(), spaFallback()],
-  define: { __OBZERVER_VERSION__: JSON.stringify(version) },
+  define: { __OBZERVER_VERSION__: JSON.stringify(version), __OBZERVER_PLUS_DEMO__: JSON.stringify(!!plusDir) },
   resolve: {
     alias: [
       { find: /^node:sqlite$/, replacement: shim('sqlite.ts') },
@@ -49,6 +57,7 @@ export default defineConfig({
       { find: /^@fastify\/static$/, replacement: shim('fastify-static.ts') },
       { find: /^nodemailer$/, replacement: shim('nodemailer.ts') },
       { find: /^tedious$/, replacement: shim('tedious.ts') },
+      ...plusAliases,
       { find: /^@obzerver\/node\/(.*)$/, replacement: path.resolve(here, '../sdk/src/$1.ts') },
     ],
   },

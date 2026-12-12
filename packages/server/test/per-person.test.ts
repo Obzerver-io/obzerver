@@ -8,13 +8,15 @@ import path from 'node:path';
 import { createServer } from '../dist/server.js';
 import { AiMeter } from '../dist/aiusage.js';
 import { Db } from '../dist/db.js';
+// A role per project is Obzerver Plus since 0.28.1 (enforced here, in the server).
+import { UNLIMITED_PLAN } from './fixtures/unlimited-plan.ts';
 
 type Json = Record<string, any>;
 const PW = 'correct horse battery';
 
 async function team() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'obz-pp-'));
-  const srv = await createServer({ dbFile: path.join(dir, 'o.db'), defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, anomalyIntervalMs: 1e9, port: 0 });
+  const srv = await createServer({ dbFile: path.join(dir, 'o.db'), defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, anomalyIntervalMs: 1e9, port: 0, plus: UNLIMITED_PLAN });
   const browser = () => {
     let cookie = '';
     const req = async (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -132,7 +134,7 @@ test('Ask Obzeri per person: counted, shown by name, and a daily share per perso
     m.record('default', 'claude', { input: 5_000, output: 500 }, true, now, 2);
     m.record('default', 'claude', { input: 1_000, output: 100 }, true, now); // no account: counted overall only
     const r = m.report(now, (id) => (id === 1 ? 'Dana Levi' : id === 2 ? 'Yossi Cohen' : null));
-    assert.deepEqual(r.byPerson.map((p: Json) => [p.name, p.questions, p.tokens]), [['Dana Levi', 1, 73_000], ['Yossi Cohen', 1, 5_500]]);
+    assert.deepEqual(r.byPerson!.map((p: Json) => [p.name, p.questions, p.tokens]), [['Dana Levi', 1, 73_000], ['Yossi Cohen', 1, 5_500]]);
     assert.equal(r.month.questions, 3);
     // A daily share: Dana is over it, Yossi isn't; the message says whose and when it's back.
     assert.equal(m.check('u:1', now, 1), null, 'no share set yet');
@@ -144,4 +146,16 @@ test('Ask Obzeri per person: counted, shown by name, and a daily share per perso
     assert.throws(() => m.save({ perPersonDaily: -1 as never }), /per person must be a number/);
     db.close();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('without Plus: no daily share per person and no by-person view of Ask Obzeri (use is still counted)', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, anomalyIntervalMs: 1e9, port: 0 });
+  const put = await srv.app.inject({ method: 'PUT', url: '/api/ai/usage', payload: { perPersonDaily: 5000 } });
+  assert.equal(put.statusCode, 402);
+  assert.match(put.json().error, /part of Obzerver Plus/);
+  const r = (await srv.app.inject({ url: '/api/ai/usage' })).json();
+  assert.equal(r.governance, false);
+  assert.equal(r.byPerson, null);
+  assert.equal((await srv.app.inject({ method: 'PUT', url: '/api/ai/usage', payload: { perPersonDaily: null } })).statusCode, 200, 'turning it off is fine');
+  await srv.app.close();
 });

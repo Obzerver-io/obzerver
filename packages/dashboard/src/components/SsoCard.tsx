@@ -6,10 +6,11 @@ import { api, useApi } from '../lib/api';
 import { useCan, RoleNote, ROLE_LABEL, type Role } from '../lib/auth';
 import { Card, CopyButton, ErrorBox, Spinner, StateTag } from './ui';
 import { Input, Select } from './form';
+import { PlusTag } from './PlusTag';
 
 type Kind = 'google' | 'microsoft' | 'github' | 'oidc';
 interface Provider { id: string; kind: Kind; name: string; clientId: string; clientSecret: string; issuer?: string; tenant?: string; enabled: boolean }
-interface SsoData { providers: Provider[]; join: { domains: string[]; role: Role }; kinds: { kind: Kind; name: string }[]; callbackBase: string; https: boolean; accounts: number }
+interface SsoData { providers: Provider[]; join: { domains: string[]; role: Role } | null; kinds: { kind: Kind; name: string; plus?: boolean; available: boolean }[]; callbackBase: string; https: boolean; accounts: number }
 
 /** Where to make the client ID and secret, per provider. */
 const HOWTO: Record<Kind, string[]> = {
@@ -27,10 +28,12 @@ export function SsoCard() {
   if (!canManage) return <Card title={<Title />}><RoleNote account perm="settings.manage" what="setting up sign-in providers" /></Card>;
   if (error) return <ErrorBox error={error} />;
   if (!data) return <Spinner />;
-  const free = data.kinds.filter((k) => k.kind === 'oidc' || !data.providers.some((p) => p.kind === k.kind));
+  // 0.28.1: any OpenID Connect provider is Obzerver Plus: offered only where it works.
+  const free = data.kinds.filter((k) => k.available && (k.kind === 'oidc' || !data.providers.some((p) => p.kind === k.kind)));
+  const anyOidc = data.kinds.some((k) => k.kind === 'oidc' && k.available);
   return (
     <>
-      <Card title={<Title />} sub="Google, Microsoft, GitHub or any OpenID Connect provider: people sign in with an account they already have"
+      <Card title={<Title />} sub={`Google, Microsoft, GitHub${anyOidc ? ' or any OpenID Connect provider' : ''}: people sign in with an account they already have`}
         right={<span className="text-[12px] text-mute">{data.accounts} account{data.accounts === 1 ? '' : 's'} on this Obzerver</span>}>
         <div className="flex flex-col gap-4 text-[12.5px]">
           {!data.https && (
@@ -62,13 +65,13 @@ export function SsoCard() {
           ) : <div className="text-mute">No providers yet: people sign in with email and password.</div>}
           {!edit && (
             <div className="flex items-center gap-2 flex-wrap">
-              {free.map((k) => <button key={k.kind} className="btn h-8" onClick={() => setEdit({ kind: k.kind, name: k.kind === 'oidc' ? '' : k.name, tenant: k.kind === 'microsoft' ? 'common' : undefined })}><Plus size={13} />{k.name}</button>)}
+              {free.map((k) => <button key={k.kind} className="btn h-8" onClick={() => setEdit({ kind: k.kind, name: k.kind === 'oidc' ? '' : k.name, tenant: k.kind === 'microsoft' ? 'common' : undefined })}><Plus size={13} />{k.name}{k.plus && <PlusTag className="ml-1" />}</button>)}
             </div>
           )}
           {edit && <ProviderForm p={edit} callbackBase={data.callbackBase} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reload(); }} />}
         </div>
       </Card>
-      <JoinCard join={data.join} hasProviders={data.providers.some((p) => p.enabled)} onSaved={reload} />
+      {data.join && <JoinCard join={data.join} hasProviders={data.providers.some((p) => p.enabled)} onSaved={reload} />}
     </>
   );
 }
@@ -114,12 +117,12 @@ function ProviderForm({ p, callbackBase, onClose, onSaved }: { p: Partial<Provid
   );
 }
 
-function JoinCard({ join, hasProviders, onSaved }: { join: SsoData['join']; hasProviders: boolean; onSaved: () => void }) {
+function JoinCard({ join, hasProviders, onSaved }: { join: NonNullable<SsoData['join']>; hasProviders: boolean; onSaved: () => void }) {
   const [domains, setDomains] = useState(join.domains.join(', '));
   const [role, setRole] = useState<Role>(join.role);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   return (
-    <Card title={<span className="inline-flex items-center gap-2"><Globe size={14} className="text-mute" />Join by email domain</span>} sub="people with a verified email at your company sign in without an invite">
+    <Card title={<span className="inline-flex items-center gap-2"><Globe size={14} className="text-mute" />Join by email domain<PlusTag /></span>} sub="people with a verified email at your company sign in without an invite">
       <form className="flex items-end gap-3 flex-wrap text-[12.5px]" onSubmit={async (e) => {
         e.preventDefault(); setMsg(null);
         try { await api('/api/settings/sso/join', { method: 'PUT', json: { domains, role } }); setMsg({ ok: true, text: 'Saved.' }); onSaved(); } catch (x) { setMsg({ ok: false, text: (x as Error).message }); }

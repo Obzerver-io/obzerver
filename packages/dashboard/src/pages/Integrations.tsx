@@ -9,6 +9,9 @@ import { useTrackers, type TrackerSettings, type Provider } from '../lib/tracker
 import { GithubForm, LinearForm, ClickupForm, TrelloForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
 import { Combobox, Input } from '../components/form';
 import { confirm } from '../components/feedback';
+import { hasPlus } from '../lib/plus';
+import { PlusTag } from '../components/PlusTag';
+import { useWin } from '../lib/ctx';
 
 type Id = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp' | 'ai';
 type Kind = 'good' | 'neutral' | 'warn';
@@ -169,6 +172,8 @@ function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
 // ---------------------------------------------------------------- issue trackers
 
 function TrackerDetail({ provider, ctx }: { provider: Provider; ctx: Ctx }) {
+  // 0.28.1: status sync both ways is Obzerver Plus.
+  const plusTickets = hasPlus(useWin().meta, 'tickets');
   const t = ctx.trackers!;
   const connected = !!t[provider];
   const key = `${provider}:${JSON.stringify(t[provider])}`;
@@ -184,13 +189,13 @@ function TrackerDetail({ provider, ctx }: { provider: Provider; ctx: Ctx }) {
       {connected && (
         <>
           <Card title="Automation"><AutoCreateToggle provider={provider} settings={t} onSaved={ctx.reload} /></Card>
-          <Card title="Status sync" sub={webhook ? 'optional webhook for instant updates' : 'by polling'}>
+          {plusTickets && <Card title={<span className="inline-flex items-center gap-2">Status sync<PlusTag /></span>} sub={webhook ? 'optional webhook for instant updates' : 'by polling'}>
             <div className="flex flex-col gap-4">
               <SyncExplainer provider={provider} webhook={webhook} />
               {provider === 'github' && <><div className="border-t border-line" /><GithubWebhook settings={t} /></>}
               {provider === 'linear' && <><div className="border-t border-line" /><LinearWebhook settings={t} onSaved={ctx.reload} /></>}
             </div>
-          </Card>
+          </Card>}
         </>
       )}
     </>

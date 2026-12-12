@@ -11,7 +11,20 @@ import { weekdayFactor } from './history.js';
 import { setSetting, type Db } from './db.js';
 import { saveSlo } from './slos.js';
 import { savePage, createIncident, updateIncident } from './status.js';
-import { seedSqlServer, type BlockingScenario, type DeadlockScenario } from './mssqlseed.js';
+import { FEATURES } from './features/index.js';
+
+/** A blocking episode the demo generated (exports holding a transaction while sales reports wait). Obzerver Plus's
+ *  SQL Server feature replays these as its collector would have seen them (its seed hook, 0.28.1). */
+export interface BlockingScenario {
+  /** The export's session, when its INSERT ran, and when it committed (null: it never did, still blocking now). */
+  head: number; headStart: number; headEnd: number; commitAt: number | null;
+  readers: Array<{ session: number; start: number; end: number | null; statement: string }>;
+}
+/** A deadlock the demo generated: its two sides, each with its two statements (the second is where it waited). */
+export interface DeadlockScenario {
+  ts: number;
+  sides: Array<{ session: number; victim: boolean; batchStart: number; firstStart: number; first: string; second: string; op: string; waitMs: number }>;
+}
 
 const hex = (n: number): string => crypto.randomBytes(n).toString('hex');
 let seed = 42;
@@ -1119,8 +1132,8 @@ export function seedConfig(db: Db): void {
       recordRedactions(db, 'shop-worker', [], { logs: { email: Math.round(70 * w + r() * 15), ip: Math.round(12 * w) }, traces: { secret: Math.round(8 * w) } }, at);
     }
   }
-  // 0.22.0: a SQL Server the collector "polls": the reports database, with the blocking generated above and a day of wait stats.
-  seedSqlServer(db, blockingScenarios, deadlockScenarios);
+  // Features' own demo data (0.28.1: Obzerver Plus's SQL Server, from the blocking and deadlocks generated above).
+  for (const f of FEATURES) f.seed?.(db, { now: Date.now(), blocking: blockingScenarios, deadlocks: deadlockScenarios });
   // The shop's database was upgraded from PostgreSQL 15.8 three days ago.
   if (!db.get("SELECT 1 FROM db_servers WHERE host = 'db-primary.internal' AND version = '15.8'")) {
     const now = Date.now(), at = now - 3 * 86400e3 - 4 * 3600e3;

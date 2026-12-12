@@ -5,7 +5,7 @@
 import type { Db } from '../db.js';
 
 export interface FeatureFacts {
-  id: 'llm' | 'sqlserver';
+  id: string;
   title: string;
   /** Tables with a `ts` column, trimmed with the raw retention. */
   tables: string[];
@@ -23,10 +23,10 @@ export const CATALOG = {
     id: 'sqlserver', title: 'SQL Server', tables: ['mssql_waits', 'mssql_deadlocks'],
     uses: (db) => !!db.get<{ x: number }>('SELECT EXISTS(SELECT 1 FROM mssql_servers) x')!.x,
   },
-} satisfies Record<FeatureFacts['id'], FeatureFacts>;
+} satisfies Record<'llm' | 'sqlserver', FeatureFacts>;
 
 export const FEATURE_FACTS: FeatureFacts[] = Object.values(CATALOG);
 
 /** What a project uses, for /api/meta. */
-export const usesOf = (db: Db): Record<FeatureFacts['id'], boolean> =>
-  Object.fromEntries(FEATURE_FACTS.map((f) => [f.id, f.uses(db)])) as Record<FeatureFacts['id'], boolean>;
+export const usesOf = (db: Db): Record<string, boolean> =>
+  Object.fromEntries(FEATURE_FACTS.map((f) => [f.id, f.uses(db)])) as Record<string, boolean>;

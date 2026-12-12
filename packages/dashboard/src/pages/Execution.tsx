@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert, Lock, Sparkles } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { Can } from '../lib/auth';
-import { useLinkQS } from '../lib/ctx';
+import { useLinkQS, useWin } from '../lib/ctx';
 import { ms, time, enc, bytes, num } from '../lib/format';
 import { JsonTree, parseJson } from '../components/JsonTree';
 import { RpcCode } from '../components/ui';
@@ -23,8 +23,10 @@ export default function Execution() {
   const nav = useNavigate();
   const { data, error } = useApi<any>(`/api/executions/${id}`, [id]);
   // 0.22.0: SQL Server blocking its statements were caught in (as the one waiting, or the one holding others up).
-  const sqlBlocking = useApi<SqlBlock[]>(`/api/executions/${id}/sqlserver`, [id]);
-  const sqlDeadlocks = useApi<SqlDeadlock[]>(`/api/executions/${id}/deadlocks`, [id]);
+  // 0.28.1: SQL Server is part of Obzerver Plus: asked only when this server has it.
+  const hasSql = !!useWin().meta?.plus?.features.includes('sqlserver');
+  const sqlBlocking = useApi<SqlBlock[]>(hasSql ? `/api/executions/${id}/sqlserver` : null, [id, hasSql]);
+  const sqlDeadlocks = useApi<SqlDeadlock[]>(hasSql ? `/api/executions/${id}/deadlocks` : null, [id, hasSql]);
   const llm = useApi<LlmTotal | null>(`/api/executions/${id}/llm`, [id]);
   const [creating, setCreating] = useState(false);
   if (error) return <ErrorBox error={error} />;

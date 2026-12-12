@@ -9,6 +9,8 @@ import { LastSeen } from '../components/sessions';
 import { ISSUE_STATUS } from './Issues';
 import { opLink } from './Overview';
 import { qUnscoped } from '../components/Scope';
+import { hasPlus, useTenantHref } from '../lib/plus';
+import { PlusTag } from '../components/PlusTag';
 
 /** "+12% vs previous" in the card's corner. */
 function vs(cur: number | null, prev: number | null) {
@@ -27,8 +29,30 @@ function against(cur: number | null, all: number | null, fmt: (v: number) => str
   return { text: r > 1 ? `${r.toFixed(1)}× all tenants (${fig(all)})` : `${Math.round((1 - r) * 100)}% below all tenants (${fig(all)})`, worse: r > 1.1 };
 }
 
-/** One tenant: KPIs against the previous period and all tenants, requests over time, operations, users, errors, incidents. */
 export default function Tenant() {
+  // 0.28.1: tenant pages are part of Obzerver Plus.
+  const meta = useWin().meta;
+  if (meta && !hasPlus(meta, 'tenants')) return <PlusOnly />;
+  return <TenantPage />;
+}
+
+function PlusOnly() {
+  const { id = '' } = useParams();
+  const [qs] = useSearchParams();
+  const nav = useNavigate();
+  const href = useTenantHref();
+  return (
+    <Card title={id} sub="tenant pages are part of Obzerver Plus">
+      <div className="flex flex-col gap-3 text-[12.5px] text-ink2">
+        <div>One page per tenant (its requests, failures and 429s against every other tenant, its routes, users, errors and open incidents) comes with Obzerver Plus: Settings → Plus. In Free you can narrow every page to this tenant.</div>
+        <div><button type="button" className="btn" onClick={() => nav(href(id, qs.get('guessed') === '1'))}>See the dashboard as this tenant</button></div>
+      </div>
+    </Card>
+  );
+}
+
+/** One tenant: KPIs against the previous period and all tenants, requests over time, operations, users, errors, incidents. */
+function TenantPage() {
   const { id = '' } = useParams();
   const [qs] = useSearchParams();
   const guessed = qs.get('guessed') === '1';
@@ -49,7 +73,7 @@ export default function Tenant() {
   return (
     <div className="flex flex-col gap-4">
       <Link to={link('/users')} className="text-mute hover:text-ink text-[12px] -mb-2">← Users</Link>
-      <PageHeader icon={<Building2 size={18} />} title={id}
+      <PageHeader icon={<Building2 size={18} />} title={<span className="inline-flex items-center gap-2">{id}<PlusTag /></span>}
         sub={guessed
           ? <span className="inline-flex items-center gap-1.5">Tenant <span className="text-[10.5px] text-mute border border-line rounded px-1 py-[0.5px]">email domain</span> requests without a tenant, from users <span className="mono">@{id}</span></span>
           : 'Tenant'}

@@ -49,8 +49,7 @@ test('429s: abuse vs a limit too tight, per route, tenant and user, and the aler
   const ops = await get(`/api/operations?${W}&kind=http`) as Json[];
   assert.equal(ops.find((o) => o.name === 'POST /login')!.s429, 60);
 
-  const tenant = await get(`/api/tenants/globex.com?${W}&guessed=1`);
-  assert.equal(tenant.kpis.rateLimited, 45);
+  // One tenant's page (its 429s) is Obzerver Plus since 0.28.1: tested there.
   const user = await get(`/api/users/${encodeURIComponent('bot@hooli.xyz')}?${W}`);
   assert.equal(user.rateLimited, 57);
   assert.equal(user.rateLimitedShare, 100);

@@ -14,7 +14,8 @@ import { useAuth, signOut, initials, useRole } from '../lib/auth';
 import type { PlanFeature } from '../lib/ctx';
 import { useEffect, useId, useState } from 'react';
 import { Input, Select } from './form';
-import { FEATURES, usedBy, type FeatureId } from '../features';
+import { FEATURES, usedBy, available, isPlusFeature, type FeatureId } from '../features';
+import { PlusTag } from './PlusTag';
 
 
 
@@ -255,7 +256,9 @@ function AdvancedLayout() {
   const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, secrets: win.meta?.openSecrets || 0, anomalies: win.meta?.openAnomalies || 0 };
   // Features (LLM calls, SQL Server) appear once the project uses them, and while you are on their page.
   const here = useLocation().pathname;
-  const shown = (it: { to: string; uses?: FeatureId }) => !it.uses || usedBy(win.meta?.uses, it.uses) || here.startsWith(it.to);
+  // 0.28.1: a Plus feature only when this server has it (Plus installed and licensed).
+  const plusOk = (id?: FeatureId) => !id || available(win.meta, FEATURES.find((f) => f.id === id) ?? { id });
+  const shown = (it: { to: string; uses?: FeatureId }) => !it.uses || (plusOk(it.uses) && (usedBy(win.meta?.uses, it.uses) || here.startsWith(it.to)));
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === '/' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) { e.preventDefault(); document.getElementById('global-search')?.focus(); }
@@ -287,6 +290,7 @@ function AdvancedLayout() {
                   {({ isActive }) => (<>
                     <it.Icon size={15} style={{ color: isActive ? '#ff3d7f' : undefined }} />
                     <span className="flex-1">{it.label}</span>
+                    {isPlusFeature(it.uses) && <PlusTag />}
                     <NavLock to={it.to} />
                     {it.badge && <NavBadge to={it.to} n={badges[it.badge]} red={it.badge === 'alerts' || it.badge === 'secrets'} />}
                   </>)}

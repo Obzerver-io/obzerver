@@ -49,6 +49,21 @@ export function saveProjectRules(db: Db, body: unknown): ProjectRules | { error:
   return out;
 }
 
+/** Does `body` add a field name or pattern that `prev` doesn't have (0.28.1: adding them is Obzerver Plus)? */
+export function addsRules(prev: ProjectRules, body: unknown): boolean {
+  const have = new Set<string>();
+  for (const [sig, r] of Object.entries(prev.signals)) {
+    for (const k of r?.keys ?? []) have.add(`${sig}\u0000k\u0000${k}`);
+    for (const p of r?.patterns ?? []) have.add(`${sig}\u0000p\u0000${p.pattern}`);
+  }
+  const signals = (body as { signals?: Record<string, { keys?: unknown; patterns?: unknown }> })?.signals ?? {};
+  for (const [sig, r] of Object.entries(signals)) {
+    for (const k of Array.isArray(r?.keys) ? r.keys : []) { const t = String(k).trim(); if (t && !have.has(`${sig}\u0000k\u0000${t}`)) return true; }
+    for (const p of Array.isArray(r?.patterns) ? r.patterns : []) { const t = String((p as { pattern?: unknown })?.pattern ?? ''); if (t && !have.has(`${sig}\u0000p\u0000${t}`)) return true; }
+  }
+  return false;
+}
+
 const toSignal = (r: ProjectRules['signals'][RedactionSignal]): SignalRedaction => ({
   pii: r?.pii === false ? false : undefined,
   keys: r?.keys ?? [],

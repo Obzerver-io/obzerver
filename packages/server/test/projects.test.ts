@@ -95,13 +95,7 @@ test('projects keep data, configuration, keys and tokens apart', async (t) => {
       assert.equal(r.ticket.key, '#1');
       assert.equal((await req('GET', `/api/issues/${r.id}`, undefined, 'acme-shop')).json().ticket.key, '#1', 'ticket saved in acme after the HTTP await');
       assert.ok(String(created[0].body).includes('https://obz.acme.io/issues/') && String(created[0].body).includes('project=acme-shop'), 'link back carries the project');
-      // Webhook on the project path, signed with that project's secret.
-      const body = JSON.stringify({ action: 'closed', issue: { number: 1, state: 'closed', state_reason: 'completed' }, repository: { full_name: 'acme/shop' } });
-      const sig = `sha256=${crypto.createHmac('sha256', acmeTrackers.webhooks.github.secret).update(body).digest('hex')}`;
-      const hook = (url: string) => srv.app.inject({ method: 'POST', url, payload: body, headers: { 'content-type': 'application/json', 'x-github-event': 'issues', 'x-hub-signature-256': sig } });
-      assert.equal((await hook('/api/integrations/github/webhook')).statusCode, 401, 'default project has another secret');
-      assert.equal((await hook('/api/integrations/acme-shop/github/webhook')).json().result, 'resolved');
-      assert.equal((await req('GET', `/api/issues/${r.id}`, undefined, 'acme-shop')).json().status, 'verifying');
+      // Its webhook (project path, own secret) is Obzerver Plus since 0.28.1: tested there.
     } finally { gh.close(); delete process.env.OBZERVER_GITHUB_API_URL; }
   });
 

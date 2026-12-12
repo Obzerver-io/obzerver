@@ -88,12 +88,4 @@ test('who called: tenants and users of a route and of a query, with their number
   assert.deepEqual(scoped.who.tenants.map((t: Json) => t.id), ['acme'], 'narrowed: only the tenant itself');
 });
 
-test('a tenant\'s latest activity: its newest 20 requests, with their users', () => {
-  const t = Q.tenant(db, base, 'acme') as Json;
-  assert.equal(t.latest.length, 20);
-  assert.ok(t.latest.every((r: Json) => /@acme\.io$/.test(r.user_id)), 'only its own');
-  assert.ok(t.latest.every((r: Json, i: number) => i === 0 || t.latest[i - 1].ts >= r.ts), 'newest first');
-  assert.equal(t.latest[0].ts, Math.max(...reqs.filter((r) => r.trace.tenantId === 'acme').map((r) => r.trace.ts)));
-  const g = Q.tenant(db, base, 'globex.com', true) as Json;
-  assert.deepEqual([g.latest.length, g.latest[0].user_id], [10, 'cy@globex.com'], 'email-domain tenants too');
-});
+// A tenant's own page (its latest activity too) is Obzerver Plus since 0.28.1: tested there.

@@ -10,6 +10,7 @@ import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { context, trace, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import { UNLIMITED_PLAN } from './fixtures/unlimited-plan.ts';
 
 type Json = Record<string, any>;
 const require = createRequire(import.meta.url);
@@ -32,7 +33,8 @@ function pythonRequest() {
 }
 
 test('0.25.4: the collector redacts OpenTelemetry data before storing it; search by real email finds it; project rules apply to SDK data too', async () => {
-  const srv = await createServer({ dbFile: ':memory:', defaultKey: KEY, alertIntervalMs: 1e9, port: 0 });
+  // The project's own field names and patterns need Plus (0.28.1).
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: KEY, alertIntervalMs: 1e9, port: 0, plus: UNLIMITED_PLAN });
   const tok = `[EMAIL:${pseudonymToken(pseudonymSecret(KEY), 'email', EMAIL)}]`;
   const post = (url: string, payload: Buffer | string | object, headers: Json = {}) => srv.app.inject({ method: 'POST', url, payload: payload as never, headers: { 'x-obzerver-key': KEY, ...headers } });
   assert.equal((await post('/v1/traces', Buffer.from(ProtobufTraceSerializer.serializeRequest(pythonRequest())!), { 'content-type': 'application/x-protobuf' })).statusCode, 200);
@@ -77,5 +79,19 @@ test('0.25.4: the collector redacts OpenTelemetry data before storing it; search
   assert.equal(of('logs', 'email').sdk, 3);
   assert.ok(of('traces', 'email').collector >= 2, JSON.stringify(summary));
   assert.equal(of('logs', 'order').collector, 1);
+  await srv.app.close();
+});
+
+test('0.28.1: without Plus, the built-in rules apply and no field or pattern of your own can be added; removing one can', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: KEY, alertIntervalMs: 1e9, port: 0 });
+  const put = (body: unknown) => srv.app.inject({ method: 'PUT', url: '/api/redaction', payload: body as never });
+  const add = await put({ signals: { logs: { keys: ['national_id'], patterns: [] } } });
+  assert.equal(add.statusCode, 402);
+  assert.match(add.json().error, /part of Obzerver Plus/);
+  assert.equal((await put({ signals: { logs: { pii: false, keys: [], patterns: [] } } })).statusCode, 200, 'personal data on or off stays free');
+  // Rules saved while licensed keep applying, and can be taken away.
+  const { setSetting } = await import('../dist/db.js');
+  setSetting(srv.db, 'redaction_rules', JSON.stringify({ signals: { logs: { pii: true, keys: ['national_id'], patterns: [{ name: 'acct', pattern: 'ACCT-\\d+' }] } } }));
+  assert.equal((await put({ signals: { logs: { pii: true, keys: [], patterns: [{ name: 'acct', pattern: 'ACCT-\\d+' }] } } })).statusCode, 200);
   await srv.app.close();
 });

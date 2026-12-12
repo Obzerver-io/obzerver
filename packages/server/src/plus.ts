@@ -40,6 +40,9 @@ export interface PlusModule {
   name: string;
   version: string;
   activate(o: { license: string | null; now: number }): PlanInfo;
+  /** 0.28.1: the features that live only in Plus (see features/types.ts). Loaded with the package, on whether or
+   *  not the license is valid yet: they check it on every request and run, so adding a license needs no restart. */
+  features?(): unknown[] | Promise<unknown[]>;
 }
 
 /** A limit of Free was reached: what it is, and what lifts it. */
@@ -91,6 +94,8 @@ export class Plan {
   }
 
   limits(now = Date.now()): PlanLimits { return this.info(now).limits; }
+  /** The package's features (empty without the package). */
+  async features(): Promise<unknown[]> { return this.module?.features ? await this.module.features() : []; }
   isPlus(now = Date.now()): boolean { return this.info(now).tier === 'plus'; }
 
   /** Stores a license from Settings → Plus, if the package accepts it. */

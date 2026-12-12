@@ -7,13 +7,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { createServer } from '../dist/server.js';
 import { ROUTES, needOf, deniedText, ROLE_PERMISSIONS } from '../dist/permissions.js';
+// A role per project is Obzerver Plus since 0.28.1 (enforced here, in the server).
+import { UNLIMITED_PLAN } from './fixtures/unlimited-plan.ts';
 
 type Json = Record<string, any>;
 const PW = 'correct horse battery';
 
 async function team() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'obz-roles-'));
-  const srv = await createServer({ dbFile: path.join(dir, 'o.db'), defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, anomalyIntervalMs: 1e9, port: 0 });
+  const srv = await createServer({ dbFile: path.join(dir, 'o.db'), defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, anomalyIntervalMs: 1e9, port: 0, plus: UNLIMITED_PLAN });
   const browser = () => {
     let cookie = '';
     const req = async (method: string, url: string, body?: unknown, project?: string) => {

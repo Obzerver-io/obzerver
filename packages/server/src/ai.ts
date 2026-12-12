@@ -9,7 +9,7 @@
 //   - confidence is lowered when the answer read no data or something had to be dropped
 import { DATA_NOTICE, scanValue, wrapToolResult, stripExternalLinks, cleanValue, type InjectionSignal } from './untrusted.js';
 import { getSetting, setSetting, type Db } from './db.js';
-import { MCP_TOOLS, runTool, type McpOptions, type Tool } from './mcp.js';
+import { mcpTools, runTool, type McpOptions, type Tool } from './mcp.js';
 import * as Q from './queries.js';
 import { estimateTokens, HISTORY_CHARS, type Tokens } from './aiusage.js';
 
@@ -419,6 +419,7 @@ export async function ask(db: Db, cfg: AiConfig, opts: { project: string; questi
   /** Cost control: tokens per question, earlier turns to send, a count per model call, and the daily/monthly budget. */
   limits?: { perQuestion: number; historyTurns: number }; onTokens?: (t: Tokens, first: boolean) => void; overBudget?: () => boolean }): Promise<Answer | null> {
   const now = opts.now ?? Date.now();
+  const MCP_TOOLS = mcpTools();
   const tools: ToolDef[] = [...MCP_TOOLS.map((t: Tool) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })), ANSWER_TOOL];
   const msgs: Msg[] = [];
   // Earlier turns are sent again with every step, so only the last few go, each cut short.

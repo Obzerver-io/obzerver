@@ -31,6 +31,27 @@ jobs:
         env:
           # Served from https://<owner>.github.io/<repo>/
           BASE: /${{ github.event.repository.name }}/
+      # 0.28.1: the Free demo above shows nothing of Obzerver Plus. The Plus demo, at /<repo>/plus/, is built with the
+      # private Plus package's source and shows everything, with a Plus tag on what is Plus only. It needs the secret
+      # OBZERVER_PLUS_TOKEN (a fine-grained token with read access to Obzerver-io/obzerver-plus); without it, it's skipped.
+      - name: Check out Obzerver Plus
+        id: plus
+        env:
+          TOKEN: ${{ secrets.OBZERVER_PLUS_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "No OBZERVER_PLUS_TOKEN: the Plus demo is skipped."; exit 0; fi
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/Obzerver-io/obzerver-plus.git" ../obzerver-plus
+          echo "dir=$(cd ../obzerver-plus && pwd)" >> "$GITHUB_OUTPUT"
+      - name: Build the Plus demo
+        if: ${{ steps.plus.outputs.dir != '' }}
+        run: |
+          cp -r packages/demo/dist /tmp/free-demo
+          npm run build:demo
+          mv packages/demo/dist /tmp/free-demo/plus
+          mv /tmp/free-demo packages/demo/dist
+        env:
+          BASE: /${{ github.event.repository.name }}/plus/
+          OBZERVER_PLUS_DIR: ${{ steps.plus.outputs.dir }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: packages/demo/dist

@@ -11,6 +11,7 @@ import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, StateTag, Stat, 
 import { ChartCard, TimeChart, type SeriesDef } from '../components/charts';
 import { Input, Select } from '../components/form';
 import { confirm, toast } from '../components/feedback';
+import { PlusTag } from '../components/PlusTag';
 
 // ---------------------------------------------------------------- types (as the API sends them)
 
@@ -57,6 +58,21 @@ const dur = (v: number | null | undefined) => (v == null ? '—' : v < 1000 ? ms
 // ---------------------------------------------------------------- page
 
 export default function SqlServer() {
+  // 0.28.1: SQL Server monitoring is part of Obzerver Plus.
+  const meta = useWin().meta;
+  if (meta && !meta.plus?.features.includes('sqlserver')) return <PlusOnly />;
+  return <SqlServerPage />;
+}
+
+function PlusOnly() {
+  return (
+    <Card title="SQL Server" sub="part of Obzerver Plus">
+      <div className="text-[12.5px] text-ink2">Blocking, deadlocks and wait stats, read with a read-only login and tied to the requests that sent each statement, come with Obzerver Plus: Settings → Plus. The queries your apps send to SQL Server are traced in Free, under Queries.</div>
+    </Card>
+  );
+}
+
+function SqlServerPage() {
   const win = useWin();
   const [sp, setSp] = useSearchParams();
   const servers = useApi<ServerView[]>('/api/sqlserver/servers', [win.tick]);
@@ -65,7 +81,7 @@ export default function SqlServer() {
   const sel = list.find((s) => s.id === sp.get('server')) ?? list[0] ?? null;
   const pick = (id: string) => { const n = new URLSearchParams(sp); n.set('server', id); n.delete('episode'); setSp(n, { replace: true }); };
   const header = (
-    <PageHeader icon={<Server size={18} className="text-brand" />} title="SQL Server"
+    <PageHeader icon={<Server size={18} className="text-brand" />} title={<span className="inline-flex items-center gap-2">SQL Server<PlusTag /></span>}
       sub="Blocking and wait stats from SQL Server itself, read with a read-only login, each session tied to the request that sent its statement."
       right={list.length > 0 && (
         <div className="flex items-center gap-2">

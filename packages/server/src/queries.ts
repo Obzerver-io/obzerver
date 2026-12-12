@@ -104,7 +104,8 @@ export function percentile(sorted: number[], p: number): number | null {
   return sorted[i];
 }
 
-const round = (v: number | null | undefined, d = 2): number | null => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
+/** Exported for Obzerver Plus's read modules (0.28.1), as are scope, scopeBase and buckets. */
+export const round = (v: number | null | undefined, d = 2): number | null => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 const round0 = (v: number | null | undefined, d = 2): number => round(v, d) ?? 0;
 const avg = (arr: number[]): number | null => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
 const sum = (arr: number[]): number => arr.reduce((a, b) => a + b, 0);
@@ -132,7 +133,7 @@ export function windowOf(q: WindowQuery = {}): Window {
 export const isScoped = (w: Window): boolean => !!(w.tenant || w.user);
 
 /** The tables `scope` can narrow to a tenant or user, and how each one reaches it. */
-type ScopeTable = 'traces' | 'errors' | 'spans' | 'logs' | 'host';
+export type ScopeTable = 'traces' | 'errors' | 'spans' | 'logs' | 'host';
 
 /**
  * The tenant/user condition for one table. Requests and errors carry tenant_id and user_id; a span reaches them
@@ -154,7 +155,7 @@ function whoScope(w: Window, table: ScopeTable, alias = ''): { sql: string; args
   return { sql: `${a}trace_id IN (SELECT trace_id FROM traces WHERE ${own} AND ts >= ? AND ts <= ?)`, args: [...args, ...span] };
 }
 
-function scope(w: Window, alias = '', table: ScopeTable = 'traces'): { sql: string; args: Array<string | number> } {
+export function scope(w: Window, alias = '', table: ScopeTable = 'traces'): { sql: string; args: Array<string | number> } {
   const a = alias ? `${alias}.` : '';
   const cond = [`${a}ts >= ?`, `${a}ts <= ?`];
   const args: Array<string | number> = [w.from, w.to];
@@ -319,7 +320,7 @@ function concatColumns(parts: Columns[], { ops = false, queueWait = false }: { o
 }
 
 /** The scope's conditions without the time range (readWindow adds it). */
-function scopeBase(w: Window): { sql: string; args: Array<string | number> } {
+export function scopeBase(w: Window): { sql: string; args: Array<string | number> } {
   const cond: string[] = [];
   const args: Array<string | number> = [];
   if (w.service) { cond.push('service = ?'); args.push(w.service); }
@@ -413,8 +414,8 @@ function seriesOf(c: Columns, w: Window, extra?: string): { bucketMs: number; po
   };
 }
 
-interface Buckets { size: number; start: number; n: number; index(ts: number): number }
-function buckets(w: Window, target?: number): Buckets {
+export interface Buckets { size: number; start: number; n: number; index(ts: number): number }
+export function buckets(w: Window, target?: number): Buckets {
   const size = bucketFor(w.from, w.to, target);
   const start = Math.floor(w.from / size) * size;
   const n = Math.ceil((w.to - start) / size);
@@ -1527,85 +1528,7 @@ export function tenantWhere(id: string, guessed: boolean): { sql: string; args: 
     : { sql: 'tenant_id = ?', args: [id] };
 }
 
-const p95Of = (d: Float64Array): number | null => { const x = Float64Array.from(d).sort(); return percentile(x as unknown as number[], 95); };
-
-/**
- * One tenant over the window: KPIs (with the previous window of the same length and all tenants for comparison),
- * requests and failures over time, its operations, users and errors, and open incidents from those errors.
- */
-const countStatus = (x: Columns, st: number) => { let n = 0; for (let i = 0; i < x.n; i++) if (x.status[i] === st) n++; return n; };
-
-export function tenant(db: Db, w: Window, id: string, guessed = false) {
-  const t = tenantWhere(id, guessed);
-  const kinds = "kind IN ('http', 'job')";
-  const s = scope(w);
-  const len = w.to - w.from;
-  const prevScope = scope({ ...w, from: w.from - len, to: w.from });
-  const c = readColumns(db, `${kinds} AND ${t.sql} AND ${s.sql}`, [...t.args, ...s.args], { ops: true });
-  const prev = readColumns(db, `${kinds} AND ${t.sql} AND ${prevScope.sql}`, [...t.args, ...prevScope.args]);
-  const all = readColumns(db, `${kinds} AND (user_id IS NOT NULL OR tenant_id IS NOT NULL) AND ${s.sql}`, s.args);
-  const failedOf = (x: Columns) => { let f = 0; for (let i = 0; i < x.n; i++) f += x.failed[i]; return f; };
-  const rate = (f: number, n: number) => (n ? round((f / n) * 100) : null);
-  const failed = failedOf(c), prevFailed = failedOf(prev), allFailed = failedOf(all);
-
-  // Requests and failures per bucket.
-  const b = buckets(w);
-  const points = Array.from({ length: b.n }, (_, i) => ({ t: b.start + i * b.size, count: 0, failed: 0 }));
-  for (let i = 0; i < c.n; i++) { const k = b.index(c.ts[i]); if (k >= 0) { points[k].count++; points[k].failed += c.failed[i]; } }
-
-  // Operations: calls, failures, p95.
-  const byOp = new Map<number, number[]>();
-  const opFailed = new Map<number, number>();
-  for (let i = 0; i < c.n; i++) {
-    const o = c.op![i];
-    let arr = byOp.get(o); if (!arr) byOp.set(o, (arr = []));
-    arr.push(c.d[i]);
-    if (c.failed[i]) opFailed.set(o, (opFailed.get(o) || 0) + 1);
-  }
-  const kindOf = new Map(db.all<{ service: string; name: string; kind: string }>(
-    `SELECT DISTINCT service, name, kind FROM traces INDEXED BY traces_window WHERE ${kinds} AND ${t.sql} AND ${s.sql}`, ...t.args, ...s.args)
-    .map((r) => [`${r.service}\u0000${r.name}`, r.kind]));
-  const operations = [...byOp.entries()].map(([o, d]) => {
-    const f = opFailed.get(o) || 0;
-    return { service: c.ops[o].service, name: c.ops[o].name, kind: kindOf.get(`${c.ops[o].service}\u0000${c.ops[o].name}`) ?? 'http', calls: d.length, failed: f, failureRate: rate(f, d.length), p95: round(p95Of(Float64Array.from(d))) };
-  }).sort((a, b2) => b2.calls - a.calls);
-
-  const users = db.all<{ user_id: string; calls: number; failed: number; last: number }>(
-    `SELECT user_id, COUNT(*) calls, SUM(failed) failed, MAX(ts) last FROM traces INDEXED BY traces_window
-     WHERE ${kinds} AND user_id IS NOT NULL AND ${t.sql} AND ${s.sql} GROUP BY user_id ORDER BY calls DESC LIMIT 500`, ...t.args, ...s.args)
-    .map((r) => ({ userId: r.user_id, calls: r.calls, failed: r.failed, failureRate: rate(r.failed, r.calls), lastSeen: r.last }));
-  const prevUsers = db.get<{ n: number }>(`SELECT COUNT(DISTINCT user_id) n FROM traces INDEXED BY traces_window WHERE ${kinds} AND user_id IS NOT NULL AND ${t.sql} AND ${prevScope.sql}`, ...t.args, ...prevScope.args)!.n;
-
-  const errors = db.all<{ fingerprint: string; class: string; message: string; n: number; users: number; last: number }>(
-    `SELECT fingerprint, class, MAX(message) message, COUNT(*) n, COUNT(DISTINCT user_id) users, MAX(ts) last FROM errors
-     WHERE ${t.sql} AND ${s.sql} GROUP BY fingerprint ORDER BY n DESC LIMIT 100`, ...t.args, ...s.args);
-  const fps = errors.map((e) => e.fingerprint);
-  const incidents = fps.length ? db.all<{ id: number; title: string; status: string; severity: string; updated: number }>(
-    `SELECT id, title, status, severity, updated FROM issues WHERE source_type = 'error' AND status NOT IN ('resolved', 'closed')
-     AND source_ref IN (${fps.map(() => '?').join(',')}) ORDER BY updated DESC`, ...fps) : [];
-
-  // Last seen at any time (not only in the window), within the chosen app and environment.
-  const base = scopeBase(w);
-  const last = db.get<{ ts: number | null }>(`SELECT MAX(ts) ts FROM traces WHERE ${t.sql}${base.sql}`, ...t.args, ...base.args)!.ts;
-
-  // Its latest requests and jobs, newest first: what this tenant is doing right now.
-  const latest = db.all(`SELECT id, trace_id, service, kind, name, status, duration, ts, failed, user_id, error_message, sampled
-    FROM traces WHERE kind IN ('http', 'job') AND ${t.sql} AND ${s.sql} ORDER BY ts DESC LIMIT 20`, ...t.args, ...s.args);
-
-  return {
-    tenant: id, guessed, lastSeen: last,
-    kpis: {
-      requests: c.n, prevRequests: prev.n,
-      failed, failureRate: rate(failed, c.n), prevFailureRate: rate(prevFailed, prev.n), allFailureRate: rate(allFailed, all.n), allFailed,
-      p95: round(p95Of(c.d)), prevP95: round(p95Of(prev.d)), allP95: round(p95Of(all.d)),
-      users: users.length, prevUsers,
-      errors: errors.length, incidents: incidents.length,
-      rateLimited: countStatus(c, 429), prevRateLimited: countStatus(prev, 429),
-    },
-    series: { bucketMs: b.size, points },
-    operations, users, errors, incidents, latest,
-  };
-}
+// 0.28.1: one tenant's page (tenant()) is part of Obzerver Plus (its tenants feature).
 
 // ------------------------------------------------------------------ rate limiting (the app's own 429s)
 

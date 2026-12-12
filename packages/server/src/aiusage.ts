@@ -45,9 +45,15 @@ export type AiBlock = { status: number; error: string; kind: 'rate' | 'daily' | 
 
 const DAY = 86400000;
 
+/** Something only Obzerver Plus does: answered 402. */
+export class AiPlusError extends Error {}
+
 export class AiMeter {
   private limiter: RateLimiter | null = null;
   private limiterRate = -1;
+
+  /** 0.28.1: governance per person (a daily share each, the by-person view) is Obzerver Plus; use is still recorded. */
+  governance: () => boolean = () => true;
 
   constructor(private root: Db, private opts: { log?: (m: string) => void; email?: (to: string, subject: string, text: string) => Promise<void> } = {}) {
     // 0.27.4: the same counts per person (signed-in questions only).
@@ -80,7 +86,10 @@ export class AiMeter {
       next.budgetUnit = patch.budgetUnit;
     }
     if (patch.daily !== undefined) next.daily = num(patch.daily, 'The daily budget');
-    if (patch.perPersonDaily !== undefined) next.perPersonDaily = num(patch.perPersonDaily, 'The daily budget per person');
+    if (patch.perPersonDaily !== undefined) {
+      next.perPersonDaily = num(patch.perPersonDaily, 'The daily budget per person');
+      if (next.perPersonDaily != null && !this.governance()) throw new AiPlusError('A daily share per person is part of Obzerver Plus: Settings → Plus.');
+    }
     if (patch.monthly !== undefined) next.monthly = num(patch.monthly, 'The monthly budget');
     if (patch.prices) next.prices = { input: num(patch.prices.input, 'The input price'), output: num(patch.prices.output, 'The output price') };
     if (patch.thresholds !== undefined) {
@@ -128,7 +137,7 @@ export class AiMeter {
     const l = this.limits();
     const budget = this.overBudget(now, l);
     if (budget) return budget;
-    if (userId != null && l.perPersonDaily != null && this.spend(this.personToday(userId, now), l) >= l.perPersonDaily) {
+    if (userId != null && l.perPersonDaily != null && this.governance() && this.spend(this.personToday(userId, now), l) >= l.perPersonDaily) {
       const share = l.budgetUnit === 'usd' ? `$${l.perPersonDaily.toFixed(2)}` : `${Math.round(l.perPersonDaily).toLocaleString('en-US')} tokens`;
       return { status: 402, kind: 'person', error: `You've used your daily share of Ask Obzeri (${share}). It's back at 00:00 UTC, or an admin can raise it in Usage → Ask Obzeri.` };
     }
@@ -225,7 +234,8 @@ export class AiMeter {
       blocked: block ? { kind: block.kind, error: block.error } : null, notified: this.notified(now),
       daily, byProject: group('project'), byModel: group('model'), resetsAt: nextMonth(now),
       // 0.27.4: this month per person, and today's use against the per-person share.
-      byPerson: this.root.all<{ user_id: number; q: number; i: number; o: number }>('SELECT user_id, SUM(questions) q, SUM(input) i, SUM(output) o FROM ai_usage_person_daily WHERE day >= ? GROUP BY user_id', from)
+      governance: this.governance(),
+      byPerson: !this.governance() ? null : this.root.all<{ user_id: number; q: number; i: number; o: number }>('SELECT user_id, SUM(questions) q, SUM(input) i, SUM(output) o FROM ai_usage_person_daily WHERE day >= ? GROUP BY user_id', from)
         .map((r) => {
           const t = { input: r.i, output: r.o };
           const td = this.personToday(r.user_id, now);

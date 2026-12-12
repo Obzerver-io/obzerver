@@ -6,8 +6,7 @@ import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { createServer } from '../dist/server.js';
-import { runVerification } from '../dist/issues.js';
-import { onVerification, syncTickets, mask } from '../dist/trackers.js';
+import { mask } from '../dist/trackers.js';
 
 type Json = Record<string, any>;
 
@@ -166,7 +165,7 @@ async function harness(opts: Json = {}) {
   return { srv, req };
 }
 
-test('GitHub Issues: connect, create, two-way status, verification results', async (t) => {
+test('GitHub Issues: connect, and an issue becomes a ticket', async (t) => {
   const { srv, req } = await harness();
   const db = srv.db;
   const t0 = Date.now() - 20 * 60000;
@@ -211,193 +210,10 @@ test('GitHub Issues: connect, create, two-way status, verification results', asy
     assert.deepEqual(listed.find((i) => i.id === issueId)!.ticket, { provider: 'github', key: '#1', url: 'https://github.com/acme/shop/issues/1', state: 'open' }, 'MCP list_issues shows the ticket');
   });
 
-  await t.test('closing the ticket starts verification; a clean release closes the issue and comments', async () => {
-    gh.issues[0].state = 'closed'; gh.issues[0].state_reason = 'completed';
-    const synced = (await req('POST', `/api/issues/${issueId}/ticket/sync`)).json();
-    assert.equal(synced.status, 'verifying');
-    srv.ingest(traffic(Date.now() + 1000, 35, null));
-    const changes = runVerification(db, Date.now() + 10000);
-    assert.deepEqual(changes.map((c) => [c.issueId, c.status]), [[issueId, 'closed']]);
-    await onVerification(db, changes);
-    assert.match(gh.issues[0].comments.at(-1)!, /Verified fixed by Obzerver/);
-  });
-
-  await t.test('resolving here closes the ticket; a recurrence reopens it with the evidence', async () => {
-    srv.ingest(traffic(Date.now() - 60000, 3, 'fp-tax', 'POST /tax'));
-    const { id } = (await req('POST', '/api/issues', { title: 'Tax rounding', sourceType: 'error', sourceRef: 'fp-tax', service: 'shop', tracker: 'github' })).json();
-    const ticket = gh.issues.at(-1)!;
-    await req('PATCH', `/api/issues/${id}`, { status: 'resolved' });
-    assert.equal(ticket.state, 'closed', 'ticket closed');
-    assert.match(ticket.comments.at(-1)!, /Verifying the fix/);
-    srv.ingest(traffic(Date.now() + 2000, 2, 'fp-tax', 'POST /tax'));
-    const changes = runVerification(db, Date.now() + 10000).filter((c) => c.issueId === id);
-    assert.equal(changes[0].status, 'open');
-    await onVerification(db, changes);
-    assert.equal(ticket.state, 'open', 'ticket reopened');
-    assert.match(ticket.comments.at(-1)!, /Reopened by Obzerver: the fix did not hold.*occurrence/);
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().ticket.state, 'open');
-  });
-
-  await t.test('signed webhooks: bad signatures refused, close and reopen applied', async () => {
-    const secret = (await req('GET', '/api/settings/trackers')).json().webhooks.github.secret as string;
-    const { id } = (await req('POST', '/api/issues', { title: 'Webhook flow', sourceType: 'error', sourceRef: 'fp-coupon', service: 'shop', tracker: 'github' })).json();
-    const n = gh.issues.length;
-    const hook = (issue: Json, sig?: string) => {
-      const body = JSON.stringify({ action: issue.state === 'open' ? 'reopened' : 'closed', issue: { number: n, ...issue }, repository: { full_name: 'acme/shop' } });
-      const s = sig ?? `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
-      return req('POST', '/api/integrations/github/webhook', body, { 'content-type': 'application/json', 'x-github-event': 'issues', 'x-hub-signature-256': s });
-    };
-    assert.equal((await hook({ state: 'closed', state_reason: 'completed' }, 'sha256=00')).status, 401);
-    assert.equal((await hook({ state: 'closed', state_reason: 'completed' })).json().result, 'resolved');
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'verifying');
-    assert.equal((await hook({ state: 'open', state_reason: 'reopened' })).json().result, 'reopened');
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'open');
-    assert.equal((await hook({ state: 'closed', state_reason: 'not_planned' })).json().result, 'canceled');
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'closed', 'not planned closes without verification');
-  });
-
-  await t.test('alert-opened issues get a ticket when auto-create is on', async () => {
-    await req('PUT', '/api/settings/trackers', { autoCreate: 'github' });
-    const before = gh.issues.length;
-    await req('POST', '/api/alerts', { name: 'checkout failing', type: 'throughput', params: { op: '>', threshold: 0.001, windowMin: 600 }, channels: [{ type: 'inapp' }], create_issue: true });
-    await req('POST', '/api/alerts/evaluate');
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(gh.issues.length, before + 1);
-    assert.equal(gh.issues.at(-1)!.title, 'Alert: checkout failing');
-    const issues = (await req('GET', '/api/issues')).json() as unknown as Json[];
-    assert.equal(issues.find((i) => i.title === 'Alert: checkout failing')!.ticket.key, `#${before + 1}`);
-  });
-
-  await srv.app.close();
-});
-
-test('Linear: teams, create, webhook and poll sync, workflow states', async (t) => {
-  const { srv, req } = await harness();
-  const db = srv.db;
-  srv.ingest(traffic(Date.now() - 20 * 60000, 4, 'fp-ship', 'POST /ship'));
-
-  await t.test('connect lists teams; saving needs a team', async () => {
-    assert.match((await req('POST', '/api/settings/trackers/linear/test', { linear: { apiKey: 'wrong' } })).json().error, /Authentication required/);
-    const ok = (await req('POST', '/api/settings/trackers/linear/test', { linear: { apiKey: 'lin_api_key' } })).json();
-    assert.deepEqual(ok.teams, [{ id: 'team-1', key: 'ENG', name: 'Engineering' }]);
-    assert.equal((await req('PUT', '/api/settings/trackers', { linear: { apiKey: 'lin_api_key' } })).status, 400);
-    const saved = (await req('PUT', '/api/settings/trackers', { linear: { apiKey: 'lin_api_key', teamId: 'team-1', teamName: 'Engineering' }, linearWebhookSecret: 'lin_whsec' })).json();
-    assert.equal(saved.linear.teamName, 'Engineering');
-    assert.equal(saved.webhooks.linear.secretSet, true);
-  });
-
-  let id = 0;
-  await t.test('existing issue → Linear ticket in the team, stack as a code block', async () => {
-    id = (await req('POST', '/api/issues', { title: 'Shipping label fails', sourceType: 'error', sourceRef: 'fp-ship', service: 'shop' })).json().id;
-    const t1 = (await req('POST', `/api/issues/${id}/ticket`, { provider: 'linear' })).json();
-    assert.deepEqual([t1.key, t1.state], ['ENG-1', 'open']);
-    assert.ok(ln.issues[0].description.includes('**Stack trace**'), 'no <details> on Linear');
-    assert.ok(!ln.issues[0].description.includes('<details>'));
-  });
-
-  await t.test('signed webhook: Done starts verification; stale or unsigned refused', async () => {
-    const hook = (state: Json, ts = Date.now(), secret = 'lin_whsec') => {
-      const body = JSON.stringify({ action: 'update', type: 'Issue', data: { id: 'lin-1', state }, webhookTimestamp: ts });
-      return req('POST', '/api/integrations/linear/webhook', body, { 'content-type': 'application/json', 'linear-signature': crypto.createHmac('sha256', secret).update(body).digest('hex') });
-    };
-    assert.equal((await hook({ type: 'completed', name: 'Done' }, Date.now(), 'other')).status, 401);
-    assert.equal((await hook({ type: 'completed', name: 'Done' }, Date.now() - 10 * 60000)).status, 401);
-    assert.equal((await hook({ type: 'completed', name: 'Done' })).json().result, 'resolved');
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'verifying');
-  });
-
-  await t.test('a failed fix moves the ticket back to the team\'s first unstarted state', async () => {
-    ln.issues[0].stateId = 's-done';
-    srv.ingest(traffic(Date.now() + 1000, 1, 'fp-ship', 'POST /ship'));
-    const changes = runVerification(db, Date.now() + 5000).filter((c) => c.issueId === id);
-    await onVerification(db, changes);
-    assert.equal(ln.issues[0].stateId, 's-todo');
-    assert.match(ln.issues[0].comments.at(-1)!, /Reopened by Obzerver/);
-  });
-
-  await t.test('polling picks up Canceled', async () => {
-    ln.issues[0].stateId = 's-cancel';
-    await syncTickets(db);
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'closed');
-  });
-
-  await srv.app.close();
-});
-
-test('ClickUp: list from a URL, statuses by type, close and reopen', async (t) => {
-  const { srv, req } = await harness();
-  const db = srv.db;
-  srv.ingest(traffic(Date.now() - 20 * 60000, 4, 'fp-cu', 'POST /refund'));
-
-  await t.test('connect: bad token refused, list resolved from its URL', async () => {
-    assert.match((await req('POST', '/api/settings/trackers/clickup/test', { clickup: { token: 'nope' } })).json().error, /401/);
-    const ok = (await req('POST', '/api/settings/trackers/clickup/test', { clickup: { token: 'pk_clickup', listId: 'https://app.clickup.com/9012/v/li/901' } })).json();
-    assert.deepEqual([ok.detail, ok.listName], ['Connected as kfir · list "Bugs"', 'Bugs']);
-    const saved = (await req('PUT', '/api/settings/trackers', { clickup: { token: 'pk_clickup', listId: 'https://app.clickup.com/9012/v/li/901', listName: 'Bugs' } })).json();
-    assert.deepEqual([saved.clickup.listId, saved.clickup.listName, saved.clickup.token], ['901', 'Bugs', '••••']);
-  });
-
-  let id = 0;
-  await t.test('task created in the list; Complete starts verification; a failed fix reopens it to "to do"', async () => {
-    id = (await req('POST', '/api/issues', { title: 'Refund crash', sourceType: 'error', sourceRef: 'fp-cu', service: 'shop', tracker: 'clickup' })).json().id;
-    const task = cu.tasks[0];
-    assert.equal(task.name, 'Refund crash');
-    assert.ok(task.description.includes('**Stack trace**') && !task.description.includes('<details>'));
-    task.status = CU_STATUSES[2];
-    await syncTickets(db);
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'verifying');
-    srv.ingest(traffic(Date.now() + 1000, 1, 'fp-cu', 'POST /refund'));
-    await onVerification(db, runVerification(db, Date.now() + 5000).filter((c) => c.issueId === id));
-    assert.equal(task.status.status, 'to do', 'first open-type status');
-    assert.match(task.comments.at(-1)!, /Reopened by Obzerver/);
-  });
-
-  await t.test('resolving here moves the task to the closed-type status', async () => {
-    await req('PATCH', `/api/issues/${id}`, { status: 'resolved' });
-    assert.equal(cu.tasks[0].status.status, 'complete');
-  });
-  await srv.app.close();
-});
-
-test('Trello: board and lists, done list closes, archived elsewhere cancels', async (t) => {
-  const { srv, req } = await harness();
-  const db = srv.db;
-  srv.ingest(traffic(Date.now() - 20 * 60000, 4, 'fp-tr', 'POST /cart'));
-
-  await t.test('connect: boards first, then the board\'s lists; done list must differ', async () => {
-    assert.match((await req('POST', '/api/settings/trackers/trello/test', { trello: { apiKey: 'tr_key', token: 'bad' } })).json().error, /401.*invalid key/);
-    const boards = (await req('POST', '/api/settings/trackers/trello/test', { trello: { apiKey: 'tr_key', token: 'tr_token' } })).json();
-    assert.deepEqual(boards.boards, [{ id: 'board1', name: 'Shop' }]);
-    const lists = (await req('POST', '/api/settings/trackers/trello/test', { trello: { apiKey: 'tr_key', token: 'tr_token', boardId: 'https://trello.com/b/AbCd1234/shop' } })).json();
-    assert.deepEqual(lists.lists.map((l: Json) => l.name), ['To do', 'Doing', 'Done']);
-    assert.equal((await req('PUT', '/api/settings/trackers', { trello: { apiKey: 'tr_key', token: 'tr_token', boardId: 'board1', listId: 'l-todo', doneListId: 'l-todo' } })).status, 400);
-    const saved = (await req('PUT', '/api/settings/trackers', { trello: { apiKey: 'tr_key', token: 'tr_token', boardId: 'board1', boardName: 'Shop', listId: 'l-todo', listName: 'To do', doneListId: 'l-done', doneListName: 'Done' } })).json();
-    assert.deepEqual([saved.trello.boardName, saved.trello.doneListName, saved.trello.apiKey, saved.trello.token], ['Shop', 'Done', '••••', '••••']);
-  });
-
-  await t.test('card in "To do"; moving it to Done starts verification; a clean release comments', async () => {
-    const { id, ticket } = (await req('POST', '/api/issues', { title: 'Cart total wrong', sourceType: 'error', sourceRef: 'fp-tr', service: 'shop', tracker: 'trello' })).json();
-    assert.deepEqual([ticket.key, ticket.state], ['#1', 'open']);
-    const card = tr.cards[0];
-    assert.equal(card.idList, 'l-todo');
-    card.idList = 'l-doing';
-    await syncTickets(db);
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'open', 'moving between work lists changes nothing');
-    card.idList = 'l-done';
-    await syncTickets(db);
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'verifying');
-    srv.ingest(traffic(Date.now() + 1000, 35, null, 'POST /cart'));
-    await onVerification(db, runVerification(db, Date.now() + 5000).filter((c) => c.issueId === id));
-    assert.match(card.comments.at(-1)!, /Verified fixed by Obzerver/);
-    assert.equal((await req('GET', `/api/issues/${id}`)).json().status, 'closed');
-  });
-
-  await t.test('a card archived outside the done list closes the issue without verification', async () => {
-    const { id } = (await req('POST', '/api/issues', { title: 'Dropped idea', sourceType: 'error', sourceRef: 'fp-tr', service: 'shop', tracker: 'trello' })).json();
-    tr.cards.at(-1)!.closed = true;
-    await syncTickets(db);
-    const issue = (await req('GET', `/api/issues/${id}`)).json();
-    assert.deepEqual([issue.status, issue.ticket.state], ['closed', 'canceled']);
+  // Keeping the ticket and the issue in step both ways is Obzerver Plus (0.28.1): not here without it.
+  await t.test('without Plus: no sync, no webhooks', async () => {
+    assert.equal((await req('POST', `/api/issues/${issueId}/ticket/sync`)).status, 404);
+    assert.equal((await req('POST', '/api/integrations/github/webhook', '{}', { 'content-type': 'application/json' })).status, 404);
   });
   await srv.app.close();
 });
@@ -408,7 +224,7 @@ test('secrets are masked to at most their last 4 characters', () => {
   assert.ok(!mask('lin_api_0123456789abcdefghij').includes('lin_'), 'no prefix revealed');
 });
 
-test('env-configured trackers are read-only; webhooks bypass the dashboard password', async () => {
+test('env-configured trackers are read-only', async () => {
   Object.assign(process.env, { OBZERVER_GITHUB_TOKEN: 'gh_token', OBZERVER_GITHUB_REPO: 'acme/shop' });
   try {
     const { srv, req } = await harness({ password: 'pw' });
@@ -418,8 +234,6 @@ test('env-configured trackers are read-only; webhooks bypass the dashboard passw
     assert.deepEqual([s.github.source, s.github.repo], ['env', 'acme/shop']);
     assert.equal((await req('PUT', '/api/settings/trackers', { github: { token: 'x', repo: 'a/b' } }, auth)).status, 409);
     assert.equal((await req('GET', '/api/settings/trackers')).status, 401, 'settings need the password');
-    const hook = await req('POST', '/api/integrations/github/webhook', '{}', { 'content-type': 'application/json', 'x-hub-signature-256': 'sha256=00' });
-    assert.deepEqual([hook.status, hook.json().error], [401, 'bad signature'], 'webhook reached its own signature check');
     await srv.app.close();
   } finally {
     delete process.env.OBZERVER_GITHUB_TOKEN; delete process.env.OBZERVER_GITHUB_REPO;

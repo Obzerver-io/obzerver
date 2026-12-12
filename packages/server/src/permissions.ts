@@ -64,8 +64,6 @@ export const ROUTES: Record<string, Need> = {
   'GET /api/auth': 'public', 'POST /api/auth/login': 'public', 'POST /api/auth/setup': 'public', 'POST /api/auth/logout': 'public',
   'GET /api/auth/link/:kind/:token': 'public', 'GET /api/auth/sso/:id/start': 'public', 'GET /api/auth/sso/:id/callback': 'public', 'POST /api/auth/invite/:token': 'public', 'POST /api/auth/reset/:token': 'public',
   'GET /api/public/status/:slug': 'public', 'GET /api/health': 'public',
-  'POST /api/integrations/github/webhook': 'public', 'POST /api/integrations/linear/webhook': 'public',
-  'POST /api/integrations/:project/github/webhook': 'public', 'POST /api/integrations/:project/linear/webhook': 'public',
 
   // you
   'GET /api/account': 'self', 'POST /api/account/password': 'self', 'DELETE /api/account/sessions/:id': 'self',
@@ -86,14 +84,14 @@ export const ROUTES: Record<string, Need> = {
   'PUT /api/ai/usage': A('settings.manage'),
   // sign-in providers and who may join (0.27.3)
   'GET /api/settings/sso': A('settings.manage'), 'POST /api/settings/sso/providers': A('settings.manage'),
-  'PUT /api/settings/sso/providers/:id': A('settings.manage'), 'DELETE /api/settings/sso/providers/:id': A('settings.manage'), 'PUT /api/settings/sso/join': A('settings.manage'),
+  'PUT /api/settings/sso/providers/:id': A('settings.manage'), 'DELETE /api/settings/sso/providers/:id': A('settings.manage'),
   'PUT /api/usage': A('settings.manage'), 'POST /api/usage/pause': A('settings.manage'), 'POST /api/usage/resume': A('settings.manage'),
 
   // triage
   'PATCH /api/errors/:fp': P('data.triage'), 'POST /api/secrets/:fp': P('data.triage'), 'POST /api/anomalies/detect': P('data.triage'),
   'POST /api/alerts/events/read': P('data.triage'),
   'POST /api/issues': P('data.triage'), 'PATCH /api/issues/:id': P('data.triage'), 'DELETE /api/issues/:id': P('data.triage'),
-  'POST /api/issues/:id/ticket': P('data.triage'), 'DELETE /api/issues/:id/ticket': P('data.triage'), 'POST /api/issues/:id/ticket/sync': P('data.triage'),
+  'POST /api/issues/:id/ticket': P('data.triage'), 'DELETE /api/issues/:id/ticket': P('data.triage'),
   'PATCH /api/incidents/:id': P('data.triage'), 'DELETE /api/incidents/:id': P('data.triage'), 'POST /api/status-pages/:id/incidents': P('data.triage'),
 
   // the assistant
@@ -115,11 +113,11 @@ export const ROUTES: Record<string, Need> = {
   // the project's settings
   'PUT /api/redaction': P('settings.manage'),
   'PUT /api/settings/trackers': P('settings.manage'), 'POST /api/settings/trackers/:provider/test': P('settings.manage'),
-  'PUT /api/llm/billing/:provider': P('settings.manage'), 'DELETE /api/llm/billing/:provider': P('settings.manage'), 'POST /api/llm/billing/sync': P('settings.manage'),
-  'PUT /api/llm/budget': P('settings.manage'), 'PUT /api/llm/content': P('settings.manage'), 'PUT /api/llm/prices': P('settings.manage'),
-  'POST /api/sqlserver/servers': P('settings.manage'), 'PUT /api/sqlserver/servers/:id': P('settings.manage'), 'DELETE /api/sqlserver/servers/:id': P('settings.manage'),
-  'POST /api/sqlserver/test': P('settings.manage'),
+  'PUT /api/llm/content': P('settings.manage'), 'PUT /api/llm/prices': P('settings.manage'),
 };
+
+/** 0.28.1: Obzerver Plus's routes, added before they are registered. */
+export function addRoutes(more: Record<string, Need>): void { Object.assign(ROUTES, more); }
 
 /** What a route needs; reads not listed need data.view; anything else not listed is null (refused). */
 export function needOf(method: string, url: string): Need | null {

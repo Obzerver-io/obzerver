@@ -4,12 +4,13 @@ import { ShieldCheck, RefreshCw, Unlink } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { ChangedBy } from '../components/Activity';
 import { useWin, useLinkQS } from '../lib/ctx';
-import { time, tenantLink } from '../lib/format';
+import { time } from '../lib/format';
 import { Card, Spinner, ErrorBox, StateTag, KV, CopyButton, Field, Ago } from '../components/ui';
 import { ISSUE_STATUS, SEVERITY } from './Issues';
 import { TicketBadge, useTrackers, PROVIDER_LABEL, type Provider } from '../lib/trackers';
 import { DatePicker, Input, Select } from '../components/form';
 import { confirm } from '../components/feedback';
+import { useTenantHref, hasPlus } from '../lib/plus';
 
 const VERDICT: Record<string, { kind: 'good' | 'crit' | 'neutral' | 'warn'; label: string }> = {
   fixed: { kind: 'good', label: 'Fixed' }, not_fixed: { kind: 'crit', label: 'Not fixed' }, too_early: { kind: 'warn', label: 'Too early to tell' }, not_enough_data: { kind: 'neutral', label: 'Not enough data' },
@@ -18,6 +19,7 @@ const VERDICT: Record<string, { kind: 'good' | 'crit' | 'neutral' | 'warn'; labe
 export default function IssueDetail() {
   const { id } = useParams();
   const win = useWin();
+  const tenantHref = useTenantHref();
   const link = useLinkQS();
   const nav = useNavigate();
   const { data, error, reload } = useApi<any>(`/api/issues/${id}`, [id, win.tick]);
@@ -67,7 +69,7 @@ export default function IssueDetail() {
                 ['Error', <span className="text-[#ff9b9b]">{inc.error}</span>], ['Operation', <span className="mono">{inc.operation}</span>],
                 ['Started', time(inc.start, true)], ['Ended', inc.end ? time(inc.end, true) : 'ongoing'], ['Last seen', <Ago ts={inc.lastSeen} />],
                 ['Introduced in', <span className="mono">{inc.introducedIn || '—'}</span>], ['Fixed in', <span className="mono">{data.fixVersion || '—'}</span>],
-                ['Occurrences', inc.occurrences], ['Users affected', inc.users.length], ['Tenants', inc.tenants.length ? <span>{inc.tenants.map((t: any, i: number) => <span key={`${t.guessed}|${t.name}`}>{i > 0 && ', '}<Link to={link(tenantLink(t.name, t.guessed))} className="underline decoration-dotted underline-offset-4 hover:text-ink">{t.name}</Link></span>)}</span> : '—'],
+                ['Occurrences', inc.occurrences], ['Users affected', inc.users.length], ['Tenants', inc.tenants.length ? <span>{inc.tenants.map((t: any, i: number) => <span key={`${t.guessed}|${t.name}`}>{i > 0 && ', '}<Link to={tenantHref(t.name, t.guessed)} className="underline decoration-dotted underline-offset-4 hover:text-ink">{t.name}</Link></span>)}</span> : '—'],
               ]} />
             </Card>
           )}
@@ -103,7 +105,7 @@ export default function IssueDetail() {
               <div><TicketBadge ticket={data.ticket} /></div>
               <div className="text-mute text-[11.5px]">{data.ticket.syncedAt ? <>Checked <Ago ts={data.ticket.syncedAt} />. </> : ''}Closing it starts verification here; the result is posted on the ticket.</div>
               <div className="flex gap-2">
-                <button className="btn h-7" disabled={ticketBusy} onClick={() => ticketAction(async () => { await api(`/api/issues/${id}/ticket/sync`, { method: 'POST' }); return 'Synced.'; })}><RefreshCw size={12} />Sync now</button>
+                {hasPlus(win.meta, 'tickets') && <button className="btn h-7" disabled={ticketBusy} onClick={() => ticketAction(async () => { await api(`/api/issues/${id}/ticket/sync`, { method: 'POST' }); return 'Synced.'; })}><RefreshCw size={12} />Sync now</button>}
                 <button className="btn btn-ghost h-7" disabled={ticketBusy} onClick={() => ticketAction(async () => { if (!await confirm('Unlink the ticket? It is not deleted.')) return 'Kept.'; await api(`/api/issues/${id}/ticket`, { method: 'DELETE' }); return 'Unlinked.'; })}><Unlink size={12} />Unlink</button>
               </div>
             </div>

@@ -2,6 +2,32 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.28.1
+
+What is only in Plus moves into Obzerver Plus. Free keeps the whole loop for one team.
+
+### Changed
+- **Moved into the `@obzerver/plus` package** (and gone from this repository):
+  - **The SQL Server collector:** blocking, deadlocks, wait stats. Free keeps the SQL Server queries from your traces.
+  - **LLM billing and budgets:** provider billing sync, billed vs estimated, monthly, per-tenant and per-user budgets. Free keeps every call with its tokens and estimated cost (and uses stored bills where they exist).
+  - **Tenant pages.** In Free, a tenant's name opens the dashboard narrowed to that tenant.
+  - **Sign-in with any OpenID Connect provider, and joining by email domain.** Google, Microsoft and GitHub stay free.
+  - **Two-way ticket sync:** polling, GitHub and Linear webhooks, closing and reopening tickets, verification results on the ticket. Creating a ticket from an issue stays free.
+- **Need a Plus license in the server:**
+  - A different role per project. Roles per project set before stay in force, and any can be put back to the default.
+  - AI governance: a daily share of Ask Obzeri per person, and use by person. Use is still counted.
+  - Your own redaction field names and patterns. The built-in rules always apply, switching personal data on or off stays free, and rules added before keep applying (and can be removed).
+- Without a license, Plus's pages and routes answer `402` and say so, its MCP tools aren't offered, and its background work stops. Nothing is deleted.
+- **The dashboard** shows Plus features only where Plus is on, with a **Plus** tag on each.
+- **Two live demos:** the Free demo shows nothing of Plus; the Plus demo (built with the Plus package's source, `OBZERVER_PLUS_DIR`) shows everything with Plus tags. The Pages workflow builds the Plus demo at `/plus/` when the `OBZERVER_PLUS_TOKEN` secret is set.
+- `tedious` is no longer a dependency of the server (the collector brings it).
+
+### Added
+- Server features can come from the Plus package: their routes, permissions, MCP tools, background work, read-worker modules, demo data, and hooks when an issue is resolved or a fix is verified.
+
+### Fixed
+- Several servers in one process (as in tests) each get the Plus features, not only the first.
+
 ## v0.28.0
 
 Obzerver Free and Obzerver Plus: the license, and Free's limits.

@@ -18,7 +18,7 @@ The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a 
 | **History** (and the baselines anomalies are judged against) | 30 days | 90–365 days |
 | **Alerts** | Email, Slack, webhooks | Microsoft Teams, PagerDuty, Opsgenie |
 | **Issue trackers** | Create a ticket in one click (GitHub, Linear, ClickUp, Trello) | **Two-way sync**, Jira |
-| **LLM calls** | Every call traced, with its tokens and cost | Provider billing sync, budgets, cost alerts |
+| **LLM calls** | Every call traced, with its tokens and cost | Provider billing sync, budgets |
 | **Tenants** | Filter any page by tenant | Tenant pages and views, **tenant isolation** |
 | **SQL Server** | Queries from your traces | The collector: blocking, deadlocks, wait stats |
 | **Team** | 10 accounts, 3 projects, the 4 roles, sign-in with Google, Microsoft or GitHub | Unlimited, roles per project and custom roles, any OIDC provider (Okta, Auth0…), join by email domain, required SSO, SCIM |
@@ -40,7 +40,18 @@ Plus is the **`@obzerver/plus`** package installed next to the server, and a **s
 
 **Releases:**
 - **0.28.0:** the license, the package, and Free's limits.
-- **0.28.1:** the features that are only in Plus move into the package: the SQL Server collector, Profiler history and release comparison, LLM billing and budgets, tenant pages and isolation, identity (OIDC, join by domain, roles per project), AI governance, custom redaction rules, two-way ticket sync and Jira, and the audit log.
-- **0.28.2 and on:** Windows and IIS.
+- **0.28.1:** the features that were in Free and are now only in Plus moved into the package (or, where they are part of the server itself, need the license):
+  - **The SQL Server collector** (blocking, deadlocks, wait stats). Free keeps the SQL Server queries from your traces.
+  - **LLM billing and budgets:** provider billing sync (Anthropic, OpenAI admin keys), billed vs estimated, monthly, per-tenant and per-user budgets with emails. Free keeps every call traced, with its tokens and estimated cost.
+  - **Tenant pages.** Free keeps filtering every page by tenant: a tenant's name opens the dashboard narrowed to it.
+  - **Identity:** sign-in with any OpenID Connect provider, joining by email domain, a different role per project. Free keeps sign-in with Google, Microsoft and GitHub, and the four roles.
+  - **AI governance:** a daily share of Ask Obzeri per person, and use by person. Free keeps the budgets and the per-hour limit.
+  - **Custom redaction rules:** your own field names and patterns. The built-in rules always apply, and switching personal data on or off stays free.
+  - **Two-way ticket sync** (polling, webhooks, closing and reopening tickets, verification results on the ticket). Free keeps creating a ticket in one click.
+- **Later in 0.28:** Windows and IIS, then what Plus adds that was never in Free: Profiler history and comparing releases, tenant isolation, a searchable audit log, Jira, Teams and PagerDuty.
+
+**When a license ends**, nothing is deleted. Plus's own pages and routes say they need Plus (`402`), and its background work (the SQL Server collector, billing sync, ticket sync) stops. What protects data keeps working: redaction rules and roles per project set while licensed stay in force (they can still be removed), because turning them off would store what they mask or widen who sees what.
+
+**Two live demos:** the Free demo shows Free only (nothing of Plus appears); the Plus demo shows everything, with a ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) tag on what is Plus only.
 
 Features marked ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) in the README and docs are, or are becoming, Plus.

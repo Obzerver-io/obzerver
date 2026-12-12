@@ -9,6 +9,7 @@ import { SERIES } from '../components/charts';
 import { UsageBar, STATE_TEXT, events, pctText } from '../components/Plan';
 import { Input, Select } from '../components/form';
 import { FEATURES, usedBy } from '../features';
+import { PlusTag } from '../components/PlusTag';
 
 type PlanId = 'self-hosted' | 'free' | 'pro' | 'scale' | 'enterprise';
 interface Plan { id: PlanId; name: string; included: number | null; retentionDays: number | null; features: { logs: boolean; alerts: boolean; slos: boolean }; overage: 'none' | 'reduce' | 'billed' }
@@ -312,7 +313,9 @@ interface AiReport {
   blocked: { kind: string; error: string } | null; notified: number[];
   byModel: (AiSum & { name: string })[]; byProject: (AiSum & { name: string })[]; resetsAt: number;
   /** 0.27.4: this month per person; `today` against the per-person daily share. */
-  byPerson?: (AiSum & { userId: number; name: string; today: number })[];
+  byPerson?: (AiSum & { userId: number; name: string; today: number })[] | null;
+  /** 0.28.1: per-person governance is on (Obzerver Plus). */
+  governance?: boolean;
 }
 const dollars = (n: number | null | undefined) => (n == null ? null : `$${n < 1 ? n.toFixed(n < 0.01 ? 4 : 2) : n.toFixed(2)}`);
 const str = (n: number | null | undefined) => (n == null ? '' : String(n));
@@ -412,9 +415,11 @@ function AskObzeriUsage() {
           <Field label={`Monthly budget${f.budgetUnit === 'usd' ? ' ($)' : ''}`} hint="Empty: none. Resets on the 1st.">
             <Input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.monthly ?? ''} onChange={set('monthly')} />
           </Field>
-          <Field label={`Daily share per person${f.budgetUnit === 'usd' ? ' ($)' : ''}`} hint="What one person may use a day. Empty: no limit.">
-            <Input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.perPersonDaily ?? ''} onChange={set('perPersonDaily')} />
-          </Field>
+          {d.governance !== false && (
+            <Field label={<span className="inline-flex items-center gap-1.5">{`Daily share per person${f.budgetUnit === 'usd' ? ' ($)' : ''}`}<PlusTag /></span>} hint="What one person may use a day. Empty: no limit.">
+              <Input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.perPersonDaily ?? ''} onChange={set('perPersonDaily')} />
+            </Field>
+          )}
           <Field label="Price per million input tokens ($)" hint="From your provider's price list for this model.">
             <Input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceIn ?? ''} onChange={set('priceIn')} />
           </Field>
@@ -437,7 +442,7 @@ function AskObzeriUsage() {
         {/* 0.27.4: who asks how much. */}
         {d.byPerson && d.byPerson.length > 0 && (
           <div className="text-[12.5px]">
-            <div className="text-[11.5px] text-mute mb-1">By person, this month</div>
+            <div className="text-[11.5px] text-mute mb-1 inline-flex items-center gap-1.5">By person, this month<PlusTag /></div>
             <table className="w-full">
               <thead><tr className="text-mute text-left text-[11.5px]"><th className="font-normal py-1">Person</th><th className="font-normal text-right">Questions</th><th className="font-normal text-right">Tokens</th>{d.byPerson.some((r) => r.cost != null) && <th className="font-normal text-right">Cost</th>}<th className="font-normal text-right w-[220px]">Today{l.perPersonDaily != null ? ', of the daily share' : ''}</th></tr></thead>
               <tbody>{d.byPerson.map((r) => (

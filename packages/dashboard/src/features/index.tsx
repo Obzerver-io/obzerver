@@ -11,11 +11,15 @@ import { LlmBudgetCard } from '../components/LlmBudget';
 import { LlmBillingCard } from '../components/LlmBilling';
 import { Card } from '../components/ui';
 import { useLinkQS } from '../lib/ctx';
+import { plusOnly } from '../lib/plus';
+export { hasPlus, plusOnly } from '../lib/plus';
 
 export type FeatureId = 'llm' | 'sqlserver';
 
 export interface DashboardFeature {
   id: FeatureId;
+  /** 0.28.1: part of Obzerver Plus: shown only when the server has it (the package and a valid license), with a Plus tag. */
+  plus?: boolean;
   nav: { to: string; label: string; Icon: LucideIcon; group: 'Activity' | 'Diagnose'; after: string };
   routes: Array<{ path: string; Page: ComponentType }>;
   settingsCards?: ComponentType[];
@@ -43,7 +47,7 @@ function LlmSetup() {
   return (
     <Card title={<span className="inline-flex items-center gap-2"><Sparkles size={14} className="text-mute" />LLM calls</span>} sub="a plugin, for apps that call LLMs">
       <div className="flex flex-col gap-2 text-[12.5px] text-ink2">
-        <div>Calls to <b className="text-ink">OpenAI, Anthropic, Google</b> and OpenAI-compatible APIs, with each call's conversation, tokens, cost and time to first token, in the trace of the request that made it, plus who spends what, budgets and leaks of secrets into prompts.</div>
+        <div>Calls to <b className="text-ink">OpenAI, Anthropic, Google</b> and OpenAI-compatible APIs, with each call's conversation, tokens, cost and time to first token, in the trace of the request that made it, plus who spends what and leaks of secrets into prompts. With Plus: what the providers billed, and budgets.</div>
         <ul className="list-disc pl-5 flex flex-col gap-1">
           <li><b className="text-ink">Node.js:</b> <span className="mono text-ink">npm i @obzerver/plugin-llm</span> next to <span className="mono">@obzerver/node</span>. It loads on its own: openai, @anthropic-ai/sdk, @google/genai and the Vercel AI SDK are recorded with nothing else to change.</li>
           <li><b className="text-ink">Other languages:</b> OpenTelemetry spans with <span className="mono">gen_ai.*</span> attributes (Python, .NET and Java instrumentations).</li>
@@ -56,7 +60,7 @@ function LlmSetup() {
 
 export const FEATURES: DashboardFeature[] = [
   {
-    id: 'sqlserver',
+    id: 'sqlserver', plus: true,
     nav: { to: '/sqlserver', label: 'SQL Server', Icon: Server, group: 'Diagnose', after: '/queries' },
     routes: [{ path: 'sqlserver', Page: SqlServer }, { path: 'sqlserver/:tab', Page: SqlServer }],
     setupCard: SqlServerSetup,
@@ -65,11 +69,15 @@ export const FEATURES: DashboardFeature[] = [
     id: 'llm',
     nav: { to: '/llm', label: 'LLM calls', Icon: Sparkles, group: 'Activity', after: '/traces' },
     routes: [{ path: 'llm', Page: LlmCalls }, { path: 'llm/:tab', Page: LlmCalls }],
-    settingsCards: [LlmPricesCard, LlmBillingCard, LlmContentCard],
-    usageCards: [LlmBudgetCard],
+    settingsCards: [LlmPricesCard, plusOnly('llm-costs', LlmBillingCard), LlmContentCard],
+    usageCards: [plusOnly('llm-costs', LlmBudgetCard)],
     setupCard: LlmSetup,
   },
 ];
 
 /** The project uses it (unknown counts as used: an older server, or meta not loaded yet). */
 export const usedBy = (uses: Partial<Record<FeatureId, boolean>> | undefined, id: FeatureId): boolean => !uses || uses[id] !== false;
+/** 0.28.1: a Plus feature is there only when the server has it; Free features always are. */
+export const available = (meta: { plus?: { features: string[] } } | null | undefined, f: { id: string; plus?: boolean }): boolean => !f.plus || !!meta?.plus?.features.includes(f.id);
+/** A Plus-only feature's id, if `id` is one (for the Plus tag). */
+export const isPlusFeature = (id: string | undefined): boolean => !!id && FEATURES.some((f) => f.id === id && f.plus);

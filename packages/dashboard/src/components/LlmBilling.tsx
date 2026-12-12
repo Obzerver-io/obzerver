@@ -7,6 +7,7 @@ import { useWin } from '../lib/ctx';
 import { Card, ErrorBox, Spinner, DataTable, Field, Ago, HoverTip } from './ui';
 import { Input } from './form';
 import { usd } from './LlmDetail';
+import { PlusTag } from './PlusTag';
 
 type Provider = 'anthropic' | 'openai';
 interface Source { connected: boolean; demo?: boolean; key: string | null; scope: string[]; from: 'env' | 'settings' | null; env: string; lastSync: number | null; refreshedAt: number | null; error: string | null; days: number }
@@ -66,7 +67,7 @@ export function LlmBillingCard() {
   if (!s.data) return <Card title="LLM billing"><Spinner /></Card>;
   const any = Object.values(s.data).some((x) => x.connected);
   return (
-    <Card title={<span id="llm-billing" className="inline-flex items-center gap-2 scroll-mt-20"><Receipt size={14} />LLM billing</span>}
+    <Card title={<span id="llm-billing" className="inline-flex items-center gap-2 scroll-mt-20"><Receipt size={14} />LLM billing<PlusTag /></span>}
       sub="What the providers actually billed, read with an admin key (read-only, kept on this server), every 6 hours. Budgets and spend then use the bill instead of list prices."
       right={any ? <button className="btn h-7" disabled={syncing} onClick={async () => { setSyncing(true); try { await api('/api/llm/billing/sync', { method: 'POST' }); await s.reload(); } finally { setSyncing(false); } }}>
         <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />Sync now</button> : undefined}>
@@ -100,7 +101,7 @@ export function ReconcileCard() {
   const notSeen = d.rows.filter((x) => x.note === 'not_seen');
   const pct = d.totals.gapPct;
   return (
-    <Card pad={false} title={<span className="inline-flex items-center gap-2"><Receipt size={14} className="text-[#2bb3c0]" />Billed vs estimated</span>}
+    <Card pad={false} title={<span className="inline-flex items-center gap-2"><Receipt size={14} className="text-[#2bb3c0]" />Billed vs estimated<PlusTag /></span>}
       sub={through ? `the providers' bills in this window (${through}); later days stay estimated` : 'no billed days in this window yet'}>
       <div className="px-4 pb-3 flex flex-wrap gap-x-8 gap-y-2 text-[12.5px]">
         <div><div className="text-mute text-[11px] uppercase tracking-wider">Billed</div><div className="num text-[16px]">{usd(d.totals.billed)}</div></div>

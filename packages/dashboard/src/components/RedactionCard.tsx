@@ -7,6 +7,9 @@ import { useCan, RoleNote } from '../lib/auth';
 import { Card, ErrorBox, Spinner } from './ui';
 import { Input } from './form';
 import { num } from '../lib/format';
+import { PlusTag } from './PlusTag';
+import { useWin } from '../lib/ctx';
+import { plusTier } from '../lib/plus';
 
 type Signal = 'logs' | 'traces' | 'sql' | 'llm';
 type Rule = { pii: boolean; keys: string; patterns: Array<{ name: string; pattern: string }> };
@@ -20,6 +23,8 @@ const KIND: Record<string, string> = { email: 'Emails', phone: 'Phone numbers', 
 
 export function RedactionCard() {
   const manage = useCan()('settings.manage');
+  // 0.28.1: your own field names and patterns are Obzerver Plus; without it, saved ones show (and can be removed).
+  const own = plusTier(useWin().meta);
   const { data, error, reload } = useApi<{ rules: { signals: Partial<Record<Signal, { pii?: boolean; keys?: string[]; patterns?: Array<{ name: string; pattern: string }> }>> }; summary: Array<{ signal: string; kind: string; sdk: number; collector: number }> }>('/api/redaction');
   const [rules, setRules] = useState<Record<Signal, Rule> | null>(null);
   const [tab, setTab] = useState<Signal>(() => { const h = typeof location !== 'undefined' ? location.hash.replace('#redaction-', '') : ''; return (['logs', 'traces', 'sql', 'llm'] as string[]).includes(h) ? (h as Signal) : 'logs'; });
@@ -68,8 +73,8 @@ export function RedactionCard() {
                 <input type="checkbox" checked={rules[s].pii} onChange={(e) => set(s, { pii: e.target.checked })} />Personal data out (from OpenTelemetry apps)
               </label>
             </div>
-            <div className="flex items-center gap-2"><span className="text-mute w-[90px] shrink-0">More fields</span>
-              <Input className="input flex-1 mono text-[12px]" placeholder="x-tenant-secret, nationalId" value={rules[s].keys} onChange={(e) => set(s, { keys: e.target.value })} /></div>
+            {(own || rules[s].keys.trim() !== '') && <div className="flex items-center gap-2"><span className="text-mute w-[90px] shrink-0 inline-flex items-center gap-1">More fields<PlusTag /></span>
+              <Input className="input flex-1 mono text-[12px]" placeholder="x-tenant-secret, nationalId" value={rules[s].keys} onChange={(e) => set(s, { keys: e.target.value })} /></div>}
             {rules[s].patterns.map((p, i) => (
               <div key={i} className="flex items-center gap-2"><span className="text-mute w-[90px] shrink-0">{i === 0 ? 'Patterns' : ''}</span>
                 <Input className="input w-[120px] mono text-[12px]" placeholder="order" value={p.name} onChange={(e) => set(s, { patterns: rules[s].patterns.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
@@ -77,7 +82,7 @@ export function RedactionCard() {
                 <button className="btn h-7 px-2" title="Remove" onClick={() => set(s, { patterns: rules[s].patterns.filter((_, j) => j !== i) })}><Trash2 size={13} /></button>
               </div>
             ))}
-            <button className="link text-[12px] self-start inline-flex items-center gap-1" onClick={() => set(s, { patterns: [...rules[s].patterns, { name: '', pattern: '' }] })}><Plus size={12} />Add a pattern (replaced by [NAME])</button>
+            {own && <button className="link text-[12px] self-start inline-flex items-center gap-1" onClick={() => set(s, { patterns: [...rules[s].patterns, { name: '', pattern: '' }] })}><Plus size={12} />Add a pattern (replaced by [NAME])<PlusTag /></button>}
           </div>
         ); })()}
         <div className="flex items-center gap-3">

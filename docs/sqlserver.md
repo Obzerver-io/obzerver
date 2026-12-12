@@ -1,6 +1,6 @@
 # SQL Server collector
 
-![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **The SQL Server collector moves to Obzerver Plus in 0.28.** Free keeps the SQL Server queries from your traces. [Free vs Plus](plus.md).
+![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **The SQL Server collector is part of Obzerver Plus** (since 0.28.1: install `@obzerver/plus` and add a license, Settings → Plus). Free keeps the SQL Server queries from your traces. [Free vs Plus](plus.md).
 
 The apps' traces show each query from the app's side: what it sent, how long it took. The collector shows the
 server's side: **which session is holding up which, what it was running, and what SQL Server spends its time waiting

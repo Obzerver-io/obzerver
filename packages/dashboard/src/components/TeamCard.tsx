@@ -6,6 +6,8 @@ import { api, useApi } from '../lib/api';
 import { useAuth, ROLE_LABEL, type Role, type ProjectRole } from '../lib/auth';
 import { Ago, Card, CopyButton, ErrorBox, Spinner, StateTag } from './ui';
 import { Input, Select } from './form';
+import { useWin } from '../lib/ctx';
+import { hasPlus } from '../lib/plus';
 
 interface Member { id: number; email: string; name: string; role: Role; projects: Record<string, ProjectRole>; created: number; lastLogin: number | null; disabled: boolean; password?: boolean; signIns?: string[] }
 
@@ -39,6 +41,7 @@ function Team() {
   const { data, error, reload } = useApi<TeamData>('/api/team');
   const [email, setEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<Role>('member');
+  const { meta } = useWin();
   const [open, setOpen] = useState<number | null>(null);
   const [made, setMade] = useState<{ what: string; link: string; emailed: boolean; to: string } | null>(null);
   const [err, setErr] = useState('');
@@ -50,6 +53,8 @@ function Team() {
   const canEdit = (u: Member) => data.canManage && u.id !== data.you && (owner || u.role !== 'owner');
   const roles = data.roles.filter((r) => owner || r.role !== 'owner');
   const multi = data.projects.length > 1;
+  // 0.28.1: a different role per project is Obzerver Plus; without it the column only says what each person has.
+  const perProject = hasPlus(meta, 'identity');
   return (
     <Card title={<span id="team" className="inline-flex items-center gap-2"><Users size={14} className="text-mute" />Team</span>} sub={`${data.users.length} account${data.users.length === 1 ? '' : 's'}: everyone signs in with their own`}>
       <div className="flex flex-col gap-4 text-[12.5px]">
@@ -68,7 +73,7 @@ function Team() {
                   }}>{roles.map((r) => <option key={r.role} value={r.role}>{ROLE_LABEL[r.role]}</option>)}</Select>
                 ) : <StateTag kind={roleKind(u.role)}>{ROLE_LABEL[u.role]}</StateTag>}</td>
                 {multi && <td className="text-ink2">
-                  {canEdit(u) && u.role !== 'owner' ? (
+                  {perProject && canEdit(u) && u.role !== 'owner' ? (
                     <button className="link inline-flex items-center gap-1" onClick={() => setOpen(open === u.id ? null : u.id)}><FolderKanban size={12} />{projectSummary(u, data.projects)}</button>
                   ) : projectSummary(u, data.projects)}
                 </td>}
@@ -83,7 +88,7 @@ function Team() {
                   )}
                 </td>
               </tr>
-              {open === u.id && multi && canEdit(u) && u.role !== 'owner' && (
+              {open === u.id && multi && perProject && canEdit(u) && u.role !== 'owner' && (
                 <tr><td colSpan={6} className="pb-3">
                   <div className="rounded-md border border-line bg-[#101016] px-3 py-2 flex flex-col gap-1.5">
                     <div className="text-mute">{u.name} is {u.role === 'admin' ? 'an' : 'a'} {ROLE_LABEL[u.role].toLowerCase()} by default. A different role in a project:</div>

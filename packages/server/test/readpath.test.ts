@@ -412,33 +412,8 @@ test('tenants: set by the app, else the email domain; per user and grouped', () 
   assert.deepEqual(Q.tenantsOfErrors([{ user_id: 'a@x.io', tenant_id: 'org_a' }, { user_id: 'b@x.io', tenant_id: null }, { user_id: 'c', tenant_id: null }, { user_id: 'd@y.io', tenant_id: 'org_a' }]), [{ name: 'org_a', guessed: false }, { name: 'x.io', guessed: true }]);
 });
 
-const round2 = (v: number) => Math.round(v * 100) / 100;
+// The tenant page (Q.tenant) is Obzerver Plus since 0.28.1: tested there.
 
-test('tenant page: KPIs against the previous period and all tenants, operations, users, errors', () => {
-  const w: Q.Window = { from: now - 3600e3, to: now, service: 'tenant-page' };
-  const at = now - 20 * 60e3, before = now - 80 * 60e3;
-  const tr = (ts: number, name: string, userId: string | null, tenantId: string | null, duration: number, failed = false) =>
-    one({ name, method: 'GET', route: name.slice(4), ts, userId, tenantId, duration, failed, status: failed ? 500 : 200 });
-  ingest({ sdk: { name: 't', version: '0' }, service: { id: 'tenant-page', instance: 't', environment: 'production' }, traces: [
-    tr(at, 'GET /a', 'a1@x.io', 'acme', 10), tr(at, 'GET /a', 'a1@x.io', 'acme', 20, true), tr(at, 'GET /b', 'a2@x.io', 'acme', 30), tr(at, 'GET /b', null, 'acme', 40),
-    tr(at, 'GET /a', 'g1@y.io', null, 5), tr(at, 'GET /a', 'g2@y.io', null, 5), // guessed tenant y.io
-    tr(before, 'GET /a', 'a1@x.io', 'acme', 10), tr(before, 'GET /a', 'a1@x.io', 'acme', 10), // previous period
-  ] } as never);
-  const t = Q.tenant(db, w, 'acme');
-  assert.deepEqual([t.kpis.requests, t.kpis.prevRequests, t.kpis.failed, t.kpis.failureRate, t.kpis.prevFailureRate], [4, 2, 1, 25, 0]);
-  assert.equal(t.kpis.p95, 40);
-  assert.equal(t.kpis.allFailureRate, round2((1 / 6) * 100), 'all tenants: requests with a user or a tenant');
-  assert.equal(t.kpis.allFailed, 1);
-  assert.equal(t.kpis.allP95, 40);
-  assert.deepEqual([t.kpis.users, t.kpis.prevUsers], [2, 1]);
-  assert.deepEqual(t.operations.map((o: Json) => [o.name, o.kind, o.calls, o.failed, o.p95]), [['GET /a', 'http', 2, 1, 20], ['GET /b', 'http', 2, 0, 40]]);
-  assert.deepEqual(t.users.map((u: Json) => [u.userId, u.calls, u.failed]), [['a1@x.io', 2, 1], ['a2@x.io', 1, 0]]);
-  assert.equal(t.lastSeen, at);
-  assert.equal(t.series.points.reduce((n: number, p: Json) => n + p.count, 0), 4);
-  const g = Q.tenant(db, w, 'y.io', true);
-  assert.deepEqual([g.kpis.requests, g.kpis.users, g.guessed], [2, 2, true]);
-  assert.equal(Q.tenant(db, w, 'y_io', true).kpis.requests, 0, 'the domain is matched literally');
-});
 
 test('metric cards: counter sums (window and all time), gauge latest per series summed, summary average', () => {
   const w: Q.Window = { from: now - 3600e3, to: now, service: 'metric-cards' };

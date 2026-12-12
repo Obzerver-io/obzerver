@@ -1,4 +1,4 @@
-import { Redaction, recordRedactions, projectRules, saveProjectRules, redactionSummary, type Counts as RedactionCounts } from './redaction.js';
+import { Redaction, recordRedactions, projectRules, saveProjectRules, addsRules, redactionSummary, type Counts as RedactionCounts } from './redaction.js';
 import { decodeLogsProtobuf, decodeLogsJson, logsToPayloads, decodeMetricsProtobuf, decodeMetricsJson, metricsToPayloads, CumulativeState } from './otlp-signals.js';
 import { VERSION } from './version.js';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -22,18 +22,15 @@ import * as C from './correlate.js';
 import * as I from './investigate.js';
 import * as INV from './investigation.js';
 import * as DS from './dbservers.js';
-import * as MS from './mssql.js';
-import * as DL from './mssqldeadlock.js';
 import * as LLM from './llm.js';
-import { FEATURES, type FeatureContext } from './features/index.js';
-import { CollectorManager, type Connect as MssqlConnect } from './mssqlcollector.js';
+import { FEATURES, addFeatures, type FeatureContext, type ServerFeature } from './features/index.js';
 import { detect as detectAnomalies } from './anomalies.js';
 import { createAlerts, RULE_TYPES, isRuleType, toRule, type Alerts, type Channel, type RuleParams } from './alerts.js';
-import { mcpHandler, MCP_TOOL_NAMES } from './mcp.js';
+import { mcpHandler, mcpToolNames, addTools } from './mcp.js';
 import { issueRow, verifyFix, runVerification, MEASURABLE, type TimelineEntry } from './issues.js';
 import {
-  PROVIDERS, PROVIDER_LABEL, TrackerError, createTicket, syncTickets, onIssueResolved, onVerification, publicTrackerSettings, saveTrackerSettings,
-  testTracker, trackerSettings, verifyGithubSignature, verifyLinearSignature, handleGithubEvent, handleLinearEvent,
+  PROVIDERS, PROVIDER_LABEL, TrackerError, createTicket, publicTrackerSettings, saveTrackerSettings,
+  testTracker, trackerSettings,
   type Provider, type TrackerSettingsInput,
 } from './trackers.js';
 import * as Q from './queries.js';
@@ -44,9 +41,9 @@ import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports
 import { Accounts, AccountError, PAT_PREFIX, type User } from './accounts.js';
 import { Activity, ACTIVITY_VIEW_DAYS, DESCRIBE } from './activity.js';
 import { Plan, LimitError, loadPlusModule, FREE_LIMITS, type PlusModule } from './plus.js';
-import { SsoFlows, SsoError, ssoSettings, saveProviders, saveJoin, cleanProvider, cleanJoin, publicProvider, KIND_NAME, SSO_KINDS, type EndpointOverrides } from './sso.js';
-import { needOf, can, deniedText, isRole, isProjectRole, ROLE_PERMISSIONS, ROLE_INFO, ROLES, PROJECT_ROLES } from './permissions.js';
-import { AiMeter, type AiLimits } from './aiusage.js';
+import { SsoFlows, SsoError, SsoPlusError, ssoSettings, saveProviders, cleanProvider, publicProvider, KIND_NAME, SSO_KINDS, type EndpointOverrides, type IdentityPlus } from './sso.js';
+import { addRoutes, needOf, can, deniedText, isRole, isProjectRole, ROLE_PERMISSIONS, ROLE_INFO, ROLES, PROJECT_ROLES } from './permissions.js';
+import { AiMeter, AiPlusError, type AiLimits } from './aiusage.js';
 import { IngestQueue } from './ingestqueue.js';
 import { Reader } from './reader.js';
 import { OtlpConverter, decodeJson, decodeProtobuf, partialSuccess, type OtelResource } from './otlp.js';
@@ -104,12 +101,12 @@ export interface ServerOptions {
   /** Which dashboard mode new visitors start in: simple (default) or advanced. OBZERVER_DASHBOARD_MODE. */
   dashboardMode?: 'simple' | 'advanced' | string;
   /**
-   * SQL Server servers to collect from in the default project, as connection strings (mssql://… URLs or ADO.NET
-   * strings), one per line or separated by " | ". OBZERVER_MSSQL. More can be added in the dashboard.
+   * Obzerver Plus (0.28.1): SQL Server servers to collect from in the default project, as connection strings
+   * (mssql://… URLs or ADO.NET strings), one per line or separated by " | ". OBZERVER_MSSQL. Read by Plus's collector.
    */
   mssql?: string;
-  /** How the SQL Server collector connects (tests stand in for tedious). */
-  mssqlConnect?: MssqlConnect;
+  /** Obzerver Plus: how the SQL Server collector connects (tests stand in for tedious). */
+  mssqlConnect?: unknown;
   /** Tests: how often LLM budgets are checked, and where the providers' cost APIs are. */
   llmBudgetCheckMs?: number;
   llmBillingUrls?: Partial<Record<'anthropic' | 'openai', string>>;
@@ -144,8 +141,8 @@ export interface ObzerverServer {
   aiMeter: AiMeter;
   /** Ingest batches waiting to be written, and the busy signals. */
   ingestQueue: IngestQueue;
-  /** The SQL Server collectors (0.22.0), one per configured server and project. */
-  sqlserver: CollectorManager;
+  /** The features loaded (0.28.1: with Obzerver Plus's), e.g. to reach Plus's SQL Server collectors in tests. */
+  features: ServerFeature[];
   /** Run the retention pass (plan window, span-tree pruning) for every project now. */
   runRetention(): Promise<void>;
   /** A dashboard password generated on this start (shown once; only its hash is kept). */
@@ -225,6 +222,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const root = projects.root;
   // 0.28.0: Free's limits, lifted by Obzerver Plus (plus.ts).
   const plan = new Plan(root, opts.plus !== undefined ? opts.plus : await loadPlusModule(env), env);
+  // 0.28.1: Plus's own features, with their permissions, before any route is registered.
+  const plusFeatures = addFeatures((await plan.features()) as ServerFeature[]);
+  for (const f of plusFeatures) { f.plus = true; if (f.permissions) addRoutes(f.permissions); }
+  addTools(plusFeatures.flatMap((f) => f.tools ?? []), true, () => plan.isPlus());
+  const live = (f: ServerFeature) => !f.plus || plan.isPlus();
   const limitFail = (reply: FastifyReply, e: unknown) => {
     if (e instanceof LimitError) return reply.code(402).send({ error: e.message, limit: e.limit });
     throw e;
@@ -243,6 +245,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     log: log0,
     email: async (to, subject, text) => { await sendMail(root, { to: parseRecipients(to), subject, text, html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>` }); },
   });
+  aiMeter.governance = () => plan.isPlus();
   const FEATURE_TEXT: Record<Feature, { label: string; from: string }> = {
     logs: { label: 'Logs', from: 'Pro' }, alerts: { label: 'Alerts', from: 'Pro' }, slos: { label: 'SLOs', from: 'Scale' },
   };
@@ -256,9 +259,6 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return { hourlyDays: Math.min(config.historyHourlyDays, days), days };
   };
   const log = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
-  // SQL Server collectors: OBZERVER_MSSQL's servers land in the default project; all start with listen().
-  const sqlserver = new CollectorManager(projects, log, opts.mssqlConnect);
-  sqlserver.fromEnv(opts.mssql ?? env.OBZERVER_MSSQL);
   // Issues opened by alerts also get a ticket when auto-create is on.
   const autoTicket = (issueId: number) => {
     const provider = trackerSettings(db).autoCreate;
@@ -288,7 +288,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     try { redacted = redaction.apply(slug, pdb, a.payload, a.payload.sdk?.name === '@obzerver/node'); } catch (e) { app.log.warn({ err: e, slug }, 'redaction failed'); }
     const accepted = projects.run(slug, () => ingestFor(slug)(a.payload));
     try { recordRedactions(pdb, String(svc?.id || 'unknown').slice(0, 200), a.payload.redactions, redacted); } catch { /* counts only */ }
-    for (const f of FEATURES) f.afterIngest?.(featureCtx, slug, accepted);
+    for (const f of FEATURES) if (live(f)) f.afterIngest?.(featureCtx, slug, accepted);
     usage.record(projects.db(slug), String(svc?.id || 'unknown').slice(0, 200), svc?.environment ? String(svc.environment).slice(0, 40) : null, a);
     return { ...a, accepted };
   };
@@ -309,7 +309,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: config.trustProxy });
   // 0.24.0: what features (SQL Server, LLM calls) get from the server. The read path joins it further down.
   const featureCtx = {
-    app, projects, config, sqlserver, mssqlConnect: opts.mssqlConnect,
+    app, projects, config, root,
+    log: (m: string) => process.stdout.write(`[obzerver] ${m}\n`), isPlus: () => plan.isPlus(), options: opts as Record<string, unknown>,
     mail: (to: string, subject: string, text: string, path?: string) => sendMail(root, { to: parseRecipients(to), subject, text,
       html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>${config.publicUrl && path ? `<p><a href="${config.publicUrl}${path}">Open in Obzerver</a></p>` : ''}` }),
   } as unknown as FeatureContext;
@@ -345,9 +346,17 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, investigation: INV, dbservers: DS, mssql: MS, mssqldeadlock: DL, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
-  const read = <T = any>(module: keyof typeof MODULES, fn: string, ...args: unknown[]): Promise<T> =>
-    reader.run<T>(db.path, db, module, fn, args, () => (MODULES[module] as unknown as Record<string, (...a: unknown[]) => T>)[fn](db, ...args));
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, investigation: INV, dbservers: DS, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
+  /** 0.28.1: Obzerver Plus's read modules (name → path), imported on first use here and in the read worker. */
+  const extModules = new Map<string, { path: string; load: () => Promise<Record<string, unknown>>; mod?: Promise<Record<string, unknown>> }>();
+  const read = <T = any>(module: keyof typeof MODULES | (string & {}), fn: string, ...args: unknown[]): Promise<T> => {
+    const ext = module in MODULES ? undefined : extModules.get(module);
+    if (!(module in MODULES) && !ext) return Promise.reject(new Error(`No module ${module}`));
+    return reader.run<T>(db.path, db, module, fn, args, async () => {
+      const m = ext ? await (ext.mod ??= ext.load()) : (MODULES as Record<string, unknown>)[module] as Record<string, unknown>;
+      return (m[fn] as (...a: unknown[]) => T)(db, ...args);
+    }, ext?.path);
+  };
 
   // ---------------------------------------------------------------- auth
   // The dashboard password is kept only as a hash. Sessions are signed with it too, so changing the password
@@ -566,7 +575,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       // 0.27.1: what each role may do, so the dashboard hides what the server would refuse.
       permissions: ROLE_PERMISSIONS,
       // 0.27.3: the providers on the sign-in page.
-      sso: users > 0 ? ssoSettings(root).providers.filter((p) => p.enabled).map((p) => ({ id: p.id, kind: p.kind, name: p.name })) : [],
+      sso: users > 0 ? ssoUsable().map((p) => ({ id: p.id, kind: p.kind, name: p.name })) : [],
     };
   });
   app.post<{ Body: { email?: string; password?: string } }>('/api/auth/login', async (req, reply) => {
@@ -611,9 +620,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return { ok: true };
   });
   // ---------------------------------------------------------------- 0.27.3: Google, Microsoft, GitHub, OIDC
-  const sso = new SsoFlows(opts.ssoEndpoints);
+  /** 0.28.1: Obzerver Plus's sign-in additions (any OpenID Connect provider, join by email domain), when licensed. */
+  const identity = (): IdentityPlus | null => (plan.isPlus() ? (plusFeatures.find((f) => f.identity)?.identity as IdentityPlus | undefined) ?? null : null);
+  /** Providers that work now: an OpenID Connect one needs Plus. */
+  const ssoUsable = () => ssoSettings(root).providers.filter((p) => p.enabled && (p.kind !== 'oidc' || identity()));
+  const sso = new SsoFlows(opts.ssoEndpoints, identity);
   const callbackUrl = (req: FastifyRequest, id: string) => linkTo(req, `/api/auth/sso/${encodeURIComponent(id)}/callback`);
-  const ssoProvider = (id: string) => ssoSettings(root).providers.find((p) => p.id === id && p.enabled) ?? null;
+  const ssoProvider = (id: string) => ssoUsable().find((p) => p.id === id) ?? null;
   /** Back to the dashboard with what went wrong (the sign-in page or Account shows it). */
   const ssoBack = (reply: FastifyReply, to: string, error: string) => reply.redirect(`${to}${to.includes('?') ? '&' : '?'}sso_error=${encodeURIComponent(error)}`);
   app.get<{ Params: { id: string }; Querystring: { link?: string } }>('/api/auth/sso/:id/start', async (req, reply) => {
@@ -652,8 +665,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
         u = accounts.byEmail(who.email);
         if (!u) {
           const domain = who.email.split('@')[1];
-          const join = ssoSettings(root).join;
-          const role = accounts.takeInvite(who.email) ?? (join.domains.includes(domain) ? join.role : null);
+          const role = accounts.takeInvite(who.email) ?? identity()?.joinRole(root, who.email) ?? null;
           if (!role) throw new SsoError(`There is no Obzerver account for ${who.email}. Ask an admin to invite you.`);
           try { plan.check('accounts', accounts.count()); } catch (e) { throw new SsoError((e as Error).message.replace('Settings → Plus', 'ask an admin')); }
           u = accounts.createExternal(who.email, who.name, role);
@@ -674,33 +686,31 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get('/api/settings/sso', async (req) => {
     const s = ssoSettings(root);
     return {
-      providers: s.providers.map(publicProvider), join: s.join, kinds: SSO_KINDS.map((k) => ({ kind: k, name: KIND_NAME[k] })),
+      providers: s.providers.map(publicProvider), join: identity()?.join(root) ?? null,
+      kinds: SSO_KINDS.map((k) => ({ kind: k, name: KIND_NAME[k], plus: k === 'oidc' || undefined, available: k !== 'oidc' || !!identity() })),
       callbackBase: linkTo(req, '/api/auth/sso/'),
       // Providers accept https, and http only for this machine.
       https: /^(https:|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|$))/.test(originOf(req, config.publicUrl) ?? ''),
       accounts: accounts.count(),
     };
   });
-  const ssoFail = (reply: FastifyReply, e: unknown) => { if (e instanceof SsoError) return reply.code(400).send({ error: e.message }); throw e; };
+  const ssoFail = (reply: FastifyReply, e: unknown) => { if (e instanceof SsoPlusError) return reply.code(402).send({ error: e.message, plus: 'identity' }); if (e instanceof SsoError) return reply.code(400).send({ error: e.message }); throw e; };
   app.post<{ Body: Record<string, unknown> }>('/api/settings/sso/providers', async (req, reply) => {
     const all = ssoSettings(root).providers;
     if (req.body?.kind !== 'oidc' && all.some((p) => p.kind === req.body?.kind)) return reply.code(409).send({ error: `${KIND_NAME[req.body?.kind as 'google'] ?? 'That provider'} is already set up: edit it instead.` });
-    try { const p = cleanProvider(req.body ?? {}, null, all.map((x) => x.id)); saveProviders(root, [...all, p]); return { ok: true, provider: publicProvider(p) }; } catch (e) { return ssoFail(reply, e); }
+    try { const p = cleanProvider(req.body ?? {}, null, all.map((x) => x.id), identity()); saveProviders(root, [...all, p]); return { ok: true, provider: publicProvider(p) }; } catch (e) { return ssoFail(reply, e); }
   });
   app.put<{ Params: { id: string }; Body: Record<string, unknown> }>('/api/settings/sso/providers/:id', async (req, reply) => {
     const all = ssoSettings(root).providers;
     const prev = all.find((p) => p.id === req.params.id);
     if (!prev) return reply.code(404).send({ error: 'No such provider' });
-    try { const p = cleanProvider(req.body ?? {}, prev, []); saveProviders(root, all.map((x) => (x.id === p.id ? p : x))); return { ok: true, provider: publicProvider(p) }; } catch (e) { return ssoFail(reply, e); }
+    try { const p = cleanProvider(req.body ?? {}, prev, [], identity()); saveProviders(root, all.map((x) => (x.id === p.id ? p : x))); return { ok: true, provider: publicProvider(p) }; } catch (e) { return ssoFail(reply, e); }
   });
   app.delete<{ Params: { id: string } }>('/api/settings/sso/providers/:id', async (req, reply) => {
     const all = ssoSettings(root).providers;
     if (!all.some((p) => p.id === req.params.id)) return reply.code(404).send({ error: 'No such provider' });
     saveProviders(root, all.filter((p) => p.id !== req.params.id));
     return { ok: true };
-  });
-  app.put<{ Body: Record<string, unknown> }>('/api/settings/sso/join', async (req, reply) => {
-    try { const j = cleanJoin(req.body ?? {}); saveJoin(root, j); return { ok: true, join: j }; } catch (e) { return ssoFail(reply, e); }
   });
   // ---------------------------------------------------------------- 0.27.4: personal MCP tokens
   // Each person's own: they act as that person, with their role, in any project they can see (?project= on the URL).
@@ -788,7 +798,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       user: publicUser(u), sessions: accounts.sessions(u.id, (req as FastifyRequest & { obzSession?: string }).obzSession ?? null),
       // 0.27.3: the providers this account signs in with, and the ones it could connect.
       identities: accounts.identities(u.id).map((i) => ({ ...i, name: names[i.provider]?.name ?? i.provider, kind: names[i.provider]?.kind ?? null })),
-      providers: ssoSettings(root).providers.filter((p) => p.enabled).map((p) => ({ id: p.id, kind: p.kind, name: p.name })),
+      providers: ssoUsable().map((p) => ({ id: p.id, kind: p.kind, name: p.name })),
     };
   });
   app.post<{ Body: { current?: string; next?: string } }>('/api/account/password', async (req, reply) => {
@@ -879,6 +889,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const project = String(req.body?.project || '');
     if (!projects.has(project)) return reply.code(404).send({ error: `Unknown project "${project}"` });
     const role = req.body?.role ?? null;
+    // 0.28.1: setting a role per project is Obzerver Plus; roles set before stay in force (taking them away could only
+    // widen access), and anyone can put a project back to the default.
+    if (role !== null && !plan.isPlus()) return reply.code(402).send({ error: 'A different role per project is part of Obzerver Plus: Settings → Plus.', plus: 'identity' });
     if (role !== null && !isProjectRole(role)) return reply.code(400).send({ error: `Role must be one of ${PROJECT_ROLES.join(', ')}` });
     const no = ownerGuard(u, accounts.get(id)); if (no) return reply.code(403).send({ error: no });
     if (id === u.id && u.role !== 'owner') return reply.code(403).send({ error: "You can't change your own role." });
@@ -1041,7 +1054,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const notFound = (reply: FastifyReply) => reply.code(404).send({ error: 'not found' });
   Object.assign(featureCtx, { db, read, w, notFound, currentProjectSlug });
   app.get('/api/health', async () => ({ ok: true }));
-  app.get('/api/meta', async () => ({ ...Q.meta(db), defaultMode: config.dashboardMode, usage: usage.summary(), aiBlocked: aiMeter.overBudget()?.error ?? null }));
+  app.get('/api/meta', async () => {
+    const m = Q.meta(db);
+    // 0.28.1: Plus's features are shown only while the license is valid (and the package is there at all).
+    const plusOn = plan.isPlus();
+    const plusIds = FEATURES.filter((f) => f.plus).map((f) => f.id);
+    const uses = Object.fromEntries(Object.entries(m.uses).map(([k, v]) => [k, v && (plusOn || !plusIds.includes(k))]));
+    return { ...m, uses, defaultMode: config.dashboardMode, usage: usage.summary(), aiBlocked: aiMeter.overBudget()?.error ?? null, plus: { tier: plusOn ? 'plus' : 'free', features: plusOn ? plusIds : [] } };
+  });
 
   // ---------------------------------------------------------------- usage
   app.get('/api/usage', async () => usage.report());
@@ -1144,6 +1164,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // 0.25.4: the project's redaction rules (Settings → Data and privacy → Redaction), and what was taken out before storage (Usage).
   app.get('/api/redaction', async () => ({ rules: projectRules(db), summary: redactionSummary(db, new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10)) }));
   app.put('/api/redaction', async (req, reply) => {
+    // 0.28.1: field names and patterns of the project's own are Obzerver Plus. Rules saved before keep applying (taking
+    // them away would store what they mask), and anyone may remove one or switch personal data on or off.
+    if (!plan.isPlus() && addsRules(projectRules(db), req.body)) return reply.code(402).send({ error: 'Your own field names and patterns are part of Obzerver Plus: Settings → Plus. The built-in rules always apply.', plus: 'redaction' });
     const r = saveProjectRules(db, req.body);
     if ('error' in r) return reply.code(400).send(r);
     return { rules: r };
@@ -1156,7 +1179,15 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/databases', async (req) => { const x = w(req.query); return await read('dbservers', 'databases', { from: x.from, to: x.to, service: x.service }); });
 
   // ---------------------------------------------------------------- features (0.24.0): SQL Server, LLM calls
-  for (const f of FEATURES) f.routes?.(featureCtx);
+  for (const f of FEATURES) {
+    if (!f.plus) { f.routes?.(featureCtx); continue; }
+    // A Plus feature's routes answer 402 without a valid license.
+    for (const [name, m] of Object.entries(f.workerModules ?? {})) extModules.set(name, { path: m.path, load: m.load });
+    void app.register(async (scope) => {
+      scope.addHook('preHandler', async (_req, reply) => { if (!plan.isPlus()) return reply.code(402).send({ error: `${f.title} is part of Obzerver Plus: Settings → Plus.`, plus: f.id }); });
+      f.routes?.(Object.assign(Object.create(featureCtx), { app: scope }) as FeatureContext);
+    });
+  }
   app.get<WQ>('/api/ratelimited', async (req) => await read('queries', 'rateLimited', w(req.query), { name: req.query.name, service: req.query.op_service }));
   app.get<WQ & IdParam>('/api/queries/:id', async (req, reply) => {
     const r = await read<{ found: boolean }>('queries', 'queryDetail', w(req.query), req.params.id);
@@ -1169,7 +1200,6 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
   app.get<WQ>('/api/users', async (req) => await read('queries', 'users', w(req.query), { groupBy: req.query.groupBy }));
   app.get<WQ & IdParam>('/api/users/:id', async (req) => await read('queries', 'user', w(req.query), req.params.id));
-  app.get<WQ & IdParam>('/api/tenants/:id', async (req) => await read('queries', 'tenant', w(req.query), req.params.id, req.query.guessed === '1'));
   app.get<WQ & IdParam>('/api/users/:id/sessions', async (req) => await read('queries', 'userSessions', w(req.query), req.params.id, Number(req.query.session) || undefined));
   app.get<WQ>('/api/runtime', async (req) => await read('queries', 'runtime', w(req.query)));
   app.get<WQ>('/api/runtime/view', async (req, reply) => req.query.service ? await read('queries', 'runtimeView', w(req.query), { service: req.query.service, instance: req.query.instance || null }) : reply.code(400).send({ error: 'service required' }));
@@ -1271,7 +1301,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (b.comment) changes.push(`comment: ${b.comment}`);
     const timeline = changes.length ? appendTimeline(r.timeline, changes.join('; ')) : r.timeline;
     db.run('UPDATE issues SET updated = ?, timeline = ? WHERE id = ?', Date.now(), timeline, r.id);
-    if (resolving) await onIssueResolved(db, r.id, log);
+    // 0.28.1: Plus closes the linked ticket.
+    if (resolving) for (const f of FEATURES) if (live(f)) await f.issueResolved?.(featureCtx, db, r.id);
     return { ok: true };
   });
   // Ticket in GitHub or Linear: create and link, or pull its state now.
@@ -1280,15 +1311,6 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (!provider || !PROVIDERS.includes(provider)) return reply.code(400).send({ error: `provider must be one of ${PROVIDERS.join(', ')}` });
     try { return await createTicket(db, Number(req.params.id), provider, config.publicUrl); }
     catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
-  });
-  app.post<IdParam>('/api/issues/:id/ticket/sync', async (req, reply) => {
-    const r = db.get('SELECT ext_provider FROM issues WHERE id = ?', Number(req.params.id));
-    if (!r?.ext_provider) return reply.code(404).send({ error: 'Issue has no linked ticket' });
-    try {
-      db.run('UPDATE issues SET ext_synced = 0 WHERE id = ?', Number(req.params.id));
-      await syncTickets(db, log);
-      return issueRow(db.get('SELECT * FROM issues WHERE id = ?', Number(req.params.id))!);
-    } catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
   });
   app.delete<IdParam>('/api/issues/:id/ticket', async (req) => {
     db.run('UPDATE issues SET ext_provider = NULL, ext_id = NULL, ext_key = NULL, ext_url = NULL, ext_state = NULL, ext_synced = NULL WHERE id = ?', Number(req.params.id));
@@ -1394,7 +1416,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return {
       endpoint: origin,
       keys: listKeys(db),
-      mcp: { url: origin ? `${origin}/mcp` : null, tokenPrefix: getSetting(db, 'mcp_token_prefix'), tools: MCP_TOOL_NAMES },
+      mcp: { url: origin ? `${origin}/mcp` : null, tokenPrefix: getSetting(db, 'mcp_token_prefix'), tools: mcpToolNames() },
       ingestRate: config.ingestRate,
       retentionDays: usage.retentionDays(config.retentionDays),
       history: historyInfo(db, historyCfg()),
@@ -1453,39 +1475,6 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
   });
 
-  // Webhooks from trackers: authenticated by their signature, not the dashboard password. Raw body kept for the HMAC.
-  await app.register(async (hooks) => {
-    hooks.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
-    const githubHook = async (req: FastifyRequest, reply: FastifyReply, slug: string) => {
-      if (!projects.has(slug)) return reply.code(404).send({ error: `Unknown project "${slug}"` });
-      return projects.run(slug, () => githubWebhook(req, reply));
-    };
-    hooks.post('/api/integrations/github/webhook', (req, reply) => githubHook(req, reply, DEFAULT_PROJECT));
-    hooks.post<{ Params: { project: string } }>('/api/integrations/:project/github/webhook', (req, reply) => githubHook(req, reply, req.params.project));
-    const githubWebhook = async (req: FastifyRequest, reply: FastifyReply) => {
-      const raw = req.body as Buffer;
-      if (!verifyGithubSignature(trackerSettings(db).githubWebhookSecret, raw, req.headers['x-hub-signature-256'] as string | undefined)) return reply.code(401).send({ error: 'bad signature' });
-      let payload: Record<string, any>;
-      try { payload = JSON.parse(raw.toString('utf8')) as Record<string, any>; } catch { return reply.code(400).send({ error: 'invalid JSON' }); }
-      const result = handleGithubEvent(db, req.headers['x-github-event'] as string | undefined, payload);
-      return { ok: true, result };
-    };
-    const linearHook = async (req: FastifyRequest, reply: FastifyReply, slug: string) => {
-      if (!projects.has(slug)) return reply.code(404).send({ error: `Unknown project "${slug}"` });
-      return projects.run(slug, () => linearWebhook(req, reply));
-    };
-    hooks.post('/api/integrations/linear/webhook', (req, reply) => linearHook(req, reply, DEFAULT_PROJECT));
-    hooks.post<{ Params: { project: string } }>('/api/integrations/:project/linear/webhook', (req, reply) => linearHook(req, reply, req.params.project));
-    const linearWebhook = async (req: FastifyRequest, reply: FastifyReply) => {
-      const raw = req.body as Buffer;
-      if (!verifyLinearSignature(trackerSettings(db).linearWebhookSecret, raw, req.headers['linear-signature'] as string | undefined)) return reply.code(401).send({ error: 'bad signature' });
-      let payload: Record<string, any>;
-      try { payload = JSON.parse(raw.toString('utf8')) as Record<string, any>; } catch { return reply.code(400).send({ error: 'invalid JSON' }); }
-      // Linear signs a timestamp too: refuse replays older than 5 minutes.
-      if (typeof payload.webhookTimestamp === 'number' && Math.abs(Date.now() - payload.webhookTimestamp) > 5 * 60000) return reply.code(401).send({ error: 'stale webhook' });
-      return { ok: true, result: handleLinearEvent(db, payload) };
-    };
-  });
   // ---------------------------------------------------------------- Ask Obzeri (server-wide model settings)
   app.get('/api/settings/ai', async () => publicAiConfig(root));
   app.put<{ Body: AiInput | null }>('/api/settings/ai', async (req, reply) => {
@@ -1545,7 +1534,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get('/api/ai/usage', async () => aiMeter.report(Date.now(), personName));
   app.put<{ Body: Partial<AiLimits> }>('/api/ai/usage', async (req, reply) => {
     try { aiMeter.save(req.body || {}); return aiMeter.report(Date.now(), personName); }
-    catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
+    catch (e) { return reply.code(e instanceof AiPlusError ? 402 : 400).send({ error: (e as Error).message }); }
   });
 
   app.post('/api/settings/mcp-token', async () => ({ token: newMcpToken(db), prefix: getSetting(db, 'mcp_token_prefix') }));
@@ -1573,7 +1562,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     t.unref();
     timers.push(t);
   };
-  app.addHook('onClose', async () => { for (const t of timers) clearInterval(t); sqlserver.stop(); projects.close(); });
+  app.addHook('onClose', async () => { for (const t of timers) clearInterval(t); for (const f of FEATURES) await f.stop?.(featureCtx); projects.close(); });
   /** Retention for the current project: the plan's window, and on plans past 7 days, span trees of fast successes go at 7. */
   const runRetention = async () => {
     await read('history', 'historyTick', historyCfg());
@@ -1585,22 +1574,25 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const perProject = (label: string, fn: () => unknown) => () => projects.each(fn, (slug, e) => log(`${label} [${slug}]: ${e.message}`));
 
   return {
-    app, db: root, config, alerts, ingest, redaction, accounts, projects, usage, aiMeter, ingestQueue, sqlserver, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
+    app, db: root, config, alerts, ingest, redaction, accounts, projects, usage, aiMeter, ingestQueue, features: FEATURES, generatedPassword, passwordSource, runRetention: () => projects.each(runRetention, () => {}),
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');
       every(config.anomalyIntervalMs, perProject('anomalies', async () => { for (const t of detectAnomalies(db)) await alerts.onAnomaly(t); }), 'anomalies');
-      every(60000, perProject('verify', () => onVerification(db, runVerification(db), log)), 'verify');
-      every(config.ticketSyncMs, perProject('tickets', () => syncTickets(db, log)), 'tickets');
+      every(60000, perProject('verify', async () => {
+        const changes = runVerification(db);
+        // 0.28.1: Plus reports the result on the linked ticket.
+        if (changes.length) for (const f of FEATURES) if (live(f)) await f.verified?.(featureCtx, db, changes);
+      }), 'verify');
       every(60000, perProject('status', () => runAutoIncidents(db, Date.now(), log)), 'status');
       // Roll-ups first, so raw data is summarised before retention removes it.
       every(5 * 60000, perProject('history', () => read('history', 'historyTick', historyCfg())), 'history');
       every(3600e3, perProject('retention', () => runRetention()), 'retention');
-      sqlserver.start();
-      // Features' background work (0.24.1: LLM bills), per project.
+      for (const f of FEATURES) f.start?.(featureCtx);
+      // Features' background work (0.24.1: LLM bills), per project; Plus's only while the license is valid.
       for (const f of FEATURES) for (const b of f.background ?? []) {
-        const run = () => projects.each(() => b.run(featureCtx, currentProjectSlug()), (slug, e) => log(`${b.label} [${slug}]: ${e.message}`));
-        every(b.everyMs, run, b.label);
+        const run = () => (live(f) ? projects.each(() => b.run(featureCtx, currentProjectSlug()), (slug, e) => log(`${b.label} [${slug}]: ${e.message}`)) : undefined);
+        every(typeof b.everyMs === 'function' ? b.everyMs(featureCtx) : b.everyMs, run, b.label);
         if (b.firstAfterMs != null) { const t = setTimeout(() => { void Promise.resolve().then(run).catch(() => {}); }, b.firstAfterMs); t.unref(); timers.push(t); }
       }
       // On first start after an upgrade, roll up the raw days already stored in one go.

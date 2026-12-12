@@ -1,4 +1,5 @@
-// 0.27.3: sign in with Google, Microsoft, GitHub or any OpenID Connect provider.
+// 0.27.3: sign in with Google, Microsoft or GitHub; with Obzerver Plus (0.28.1) also any OpenID Connect provider, and
+// people from the company's email domains join by themselves (IdentityPlus below).
 //
 // The flow is the standard authorization-code flow with PKCE, a one-time `state` and (for OIDC) a `nonce`:
 //   1. /api/auth/sso/:id/start sends the browser to the provider with a fresh state, nonce and code challenge.
@@ -8,11 +9,11 @@
 // its issuer, audience, expiry and nonce are checked rather than its signature.
 //
 // Who may sign in is decided in server.ts: an account linked to this provider's person; else an account with the same
-// *verified* email; else a pending invite; else an email domain the owner lets join.
+// *verified* email; else a pending invite; else (Plus) an email domain the owner lets join.
 import crypto from 'node:crypto';
 import type { Db } from './db.js';
 import { getSetting, setSetting } from './db.js';
-import { isRole, type Role } from './permissions.js';
+import type { Role } from './permissions.js';
 
 export type SsoKind = 'google' | 'microsoft' | 'github' | 'oidc';
 export const SSO_KINDS: SsoKind[] = ['google', 'microsoft', 'github', 'oidc'];
@@ -27,17 +28,31 @@ export interface SsoProvider {
   enabled: boolean;
 }
 export interface SsoJoin { domains: string[]; role: Exclude<Role, 'owner'> }
-export interface SsoSettings { providers: SsoProvider[]; join: SsoJoin }
+export interface SsoSettings { providers: SsoProvider[] }
 
 export interface Endpoints { authorize: string; token: string; issuer?: string; userinfo?: string; api?: string }
 /** Test and self-hosted overrides of the built-in endpoints, per kind. */
 export type EndpointOverrides = Partial<Record<SsoKind, Partial<Endpoints>>>;
 
+/**
+ * What Obzerver Plus adds to sign-in (0.28.1), through a feature's `identity`: any OpenID Connect provider (checked
+ * issuer, discovered endpoints), and who may join by email domain. Without Plus neither is offered or used.
+ */
+export interface IdentityPlus {
+  oidc: { issuer(input: Record<string, unknown>, prev: SsoProvider | null): string; endpoints(issuer: string): Promise<Endpoints> };
+  join(db: Db): SsoJoin;
+  /** The role someone with this verified email joins with, or null. */
+  joinRole(db: Db, email: string): Exclude<Role, 'owner'> | null;
+}
+
+/** Thrown for something only Obzerver Plus does: answered 402. */
+export class SsoPlusError extends Error {}
+
 /** Microsoft's tenant for personal accounts: their emails are verified by Microsoft. */
 export const MSA_TENANT = '9188040d-6c67-4c5b-b112-36a304b66dad';
 
 /** Mail services where anyone can get an address: a domain join on these would let in anybody. */
-export const PUBLIC_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'yandex.com', 'mail.com', 'zoho.com', 'walla.co.il', 'users.noreply.github.com']);
+export const PUBLIC_DOMAINS: ReadonlySet<string> = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'yandex.com', 'mail.com', 'zoho.com', 'walla.co.il', 'users.noreply.github.com']);
 
 export class SsoError extends Error {}
 
@@ -45,18 +60,16 @@ export class SsoError extends Error {}
 
 export function ssoSettings(db: Db): SsoSettings {
   let providers: SsoProvider[] = [];
-  let join: SsoJoin = { domains: [], role: 'member' };
   try { providers = JSON.parse(getSetting(db, 'sso_providers') || '[]'); } catch { /* none */ }
-  try { const j = JSON.parse(getSetting(db, 'sso_join') || 'null'); if (j) join = { domains: Array.isArray(j.domains) ? j.domains : [], role: isRole(j.role) && j.role !== 'owner' ? j.role : 'member' }; } catch { /* none */ }
-  return { providers, join };
+  return { providers };
 }
 export function saveProviders(db: Db, providers: SsoProvider[]): void { setSetting(db, 'sso_providers', JSON.stringify(providers)); }
-export function saveJoin(db: Db, join: SsoJoin): void { setSetting(db, 'sso_join', JSON.stringify(join)); }
 
 /** Checks and tidies a provider from the settings form. `prev`: the stored one, whose secret a masked value keeps. */
-export function cleanProvider(input: Record<string, unknown>, prev: SsoProvider | null, taken: string[]): SsoProvider {
+export function cleanProvider(input: Record<string, unknown>, prev: SsoProvider | null, taken: string[], plus: IdentityPlus | null = null): SsoProvider {
   const kind = (prev?.kind ?? input.kind) as SsoKind;
   if (!SSO_KINDS.includes(kind)) throw new SsoError(`Pick one of ${SSO_KINDS.join(', ')}.`);
+  if (kind === 'oidc' && !plus) throw new SsoPlusError('Sign-in with any OpenID Connect provider is part of Obzerver Plus: Settings → Plus.');
   const clientId = String(input.clientId ?? prev?.clientId ?? '').trim();
   const rawSecret = String(input.clientSecret ?? '').trim();
   const clientSecret = !rawSecret || rawSecret.includes('••••') ? prev?.clientSecret ?? '' : rawSecret;
@@ -67,12 +80,7 @@ export function cleanProvider(input: Record<string, unknown>, prev: SsoProvider 
     name: String(input.name ?? prev?.name ?? '').trim().slice(0, 40) || KIND_NAME[kind],
     enabled: input.enabled === undefined ? prev?.enabled ?? true : !!input.enabled,
   };
-  if (kind === 'oidc') {
-    const issuer = String(input.issuer ?? prev?.issuer ?? '').trim().replace(/\/+$/, '');
-    if (!/^https?:\/\/[^/]+/.test(issuer)) throw new SsoError('Enter the issuer URL, for example https://login.example.com.');
-    if (issuer.startsWith('http:') && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(issuer)) throw new SsoError('The issuer must use https.');
-    out.issuer = issuer;
-  }
+  if (kind === 'oidc') out.issuer = plus!.oidc.issuer(input, prev);
   if (kind === 'microsoft') {
     const tenant = String(input.tenant ?? prev?.tenant ?? 'common').trim() || 'common';
     if (!/^(common|organizations|consumers|[0-9a-f-]{36}|[a-z0-9-]+(\.[a-z0-9-]+)+)$/i.test(tenant)) throw new SsoError('Tenant: common, organizations, consumers, a tenant ID or a domain.');
@@ -85,26 +93,12 @@ function nextId(kind: SsoKind, taken: string[]): string {
   for (let i = 1; ; i++) if (!taken.includes(`${kind}-${i}`)) return `${kind}-${i}`;
 }
 
-export function cleanJoin(input: Record<string, unknown>): SsoJoin {
-  const raw = Array.isArray(input.domains) ? input.domains : String(input.domains ?? '').split(/[\s,]+/);
-  const domains = [...new Set(raw.map((d) => String(d).trim().toLowerCase().replace(/^@/, '')).filter(Boolean))];
-  for (const d of domains) {
-    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d)) throw new SsoError(`"${d}" isn't a domain, like acme.com.`);
-    if (PUBLIC_DOMAINS.has(d)) throw new SsoError(`Anyone can get an address at ${d}: invite those people instead.`);
-  }
-  const role = input.role ?? 'member';
-  if (!isRole(role) || role === 'owner') throw new SsoError('People who join get admin, member or viewer.');
-  return { domains, role };
-}
-
 /** What the dashboard is shown: the secret masked. */
 export const publicProvider = (p: SsoProvider) => ({ ...p, clientSecret: p.clientSecret ? `${p.clientSecret.slice(0, 4)}••••` : '' });
 
 // ---------------------------------------------------------------- endpoints
 
-const discovered = new Map<string, { at: number; e: Endpoints }>();
-
-export async function endpointsOf(p: SsoProvider, overrides: EndpointOverrides = {}): Promise<Endpoints> {
+export async function endpointsOf(p: SsoProvider, overrides: EndpointOverrides = {}, plus: IdentityPlus | null = null): Promise<Endpoints> {
   const o = overrides[p.kind] ?? {};
   if (p.kind === 'google') return { authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', issuer: 'https://accounts.google.com', ...o };
   if (p.kind === 'microsoft') {
@@ -112,16 +106,8 @@ export async function endpointsOf(p: SsoProvider, overrides: EndpointOverrides =
     return { authorize: `${base}/authorize`, token: `${base}/token`, ...o };
   }
   if (p.kind === 'github') return { authorize: 'https://github.com/login/oauth/authorize', token: 'https://github.com/login/oauth/access_token', api: 'https://api.github.com', ...o };
-  const issuer = p.issuer!;
-  const hit = discovered.get(issuer);
-  if (hit && Date.now() - hit.at < 3600e3) return { ...hit.e, ...o };
-  const r = await fetch(`${issuer}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(10000) }).catch(() => null);
-  if (!r?.ok) throw new SsoError(`Couldn't read ${issuer}/.well-known/openid-configuration.`);
-  const d = (await r.json()) as Record<string, string>;
-  if (!d.authorization_endpoint || !d.token_endpoint) throw new SsoError(`${issuer} doesn't look like an OpenID Connect provider.`);
-  const e = { authorize: d.authorization_endpoint, token: d.token_endpoint, issuer: d.issuer || issuer, userinfo: d.userinfo_endpoint };
-  discovered.set(issuer, { at: Date.now(), e });
-  return { ...e, ...o };
+  if (!plus) throw new SsoPlusError('Sign-in with any OpenID Connect provider is part of Obzerver Plus.');
+  return { ...(await plus.oidc.endpoints(p.issuer!)), ...o };
 }
 
 // ---------------------------------------------------------------- the flow
@@ -134,12 +120,12 @@ const STATE_MINUTES = 10;
 
 export class SsoFlows {
   private pending = new Map<string, Pending>();
-  constructor(private overrides: EndpointOverrides = {}) {}
+  constructor(private overrides: EndpointOverrides = {}, private plus: () => IdentityPlus | null = () => null) {}
 
   async start(p: SsoProvider, redirectUri: string, linkUser: number | null = null, now = Date.now()): Promise<string> {
     for (const [k, v] of this.pending) if (v.expires < now) this.pending.delete(k);
     if (this.pending.size > 5000) throw new SsoError('Too many sign-ins in progress. Try again in a few minutes.');
-    const e = await endpointsOf(p, this.overrides);
+    const e = await endpointsOf(p, this.overrides, this.plus());
     const state = b64url(crypto.randomBytes(24));
     const verifier = b64url(crypto.randomBytes(32));
     const nonce = b64url(crypto.randomBytes(16));
@@ -163,7 +149,7 @@ export class SsoFlows {
   }
 
   async finish(p: SsoProvider, code: string, s: Pending, redirectUri: string, now = Date.now()): Promise<Person> {
-    const e = await endpointsOf(p, this.overrides);
+    const e = await endpointsOf(p, this.overrides, this.plus());
     const body = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: p.clientId, client_secret: p.clientSecret, code_verifier: s.verifier });
     const r = await fetch(e.token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body, signal: AbortSignal.timeout(10000) }).catch(() => null);
     const tok = r ? ((await r.json().catch(() => ({}))) as Record<string, string>) : {};

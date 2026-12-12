@@ -1,6 +1,6 @@
 # LLM calls
 
-![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **In 0.28:** tracing every LLM call with its cost stays free; provider billing sync, budgets and cost alerts move to Obzerver Plus. [Free vs Plus](plus.md).
+![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **Since 0.28.1:** tracing every LLM call with its estimated cost, and alerts on it, are free; provider billing sync (billed vs estimated) and budgets are Obzerver Plus. [Free vs Plus](plus.md).
 
 Obzerver records every call your app makes to a large language model. For each call you see what was asked, what came back, how long it took and what it cost, inside the trace of the request or job that made it.
 

@@ -57,7 +57,7 @@ export class Reader {
    * Run `module.fn(db, ...args)`: in the worker when the database is a file, inline otherwise.
    * Arguments and results cross threads as structured clones (plain data).
    */
-  run<T>(file: string | null, db: Db, module: Module, fn: string, args: unknown[], inline: () => T): Promise<T> {
+  run<T>(file: string | null, db: Db, module: Module, fn: string, args: unknown[], inline: () => T | Promise<T>, path?: string): Promise<T> {
     if (!file || !this.threads || this.closed) {
       try { return Promise.resolve(inline()); } catch (e) { return Promise.reject(e); }
     }
@@ -69,7 +69,7 @@ export class Reader {
     this.workers[k].busy++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject, worker: k });
-      this.workers[k].w.postMessage({ id, file, module, fn, args } satisfies Job);
+      this.workers[k].w.postMessage({ id, file, module, fn, args, path } satisfies Job);
     });
   }
 

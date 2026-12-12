@@ -107,7 +107,10 @@ async function main() {
   const server = spawn(process.execPath, [path.join(root, 'packages/server/dist/cli.js'), '--db', dbFile, '--port', String(PORT), '--seed'], {
     stdio: ['ignore', 'pipe', 'pipe'],
     // Localhost only, so the demo needs no dashboard password.
-    env: { ...process.env, HOST: '127.0.0.1', OBZERVER_PASSWORD: '' },
+    // 0.28.1: Plus's pages (SQL Server, LLM billing and budgets, tenant pages, sign-in, ticket sync) need the Plus
+    // package and a license: OBZERVER_PLUS_DIR=../obzerver-plus OBZERVER_LICENSE_FILE=… npm run screenshots.
+    env: { ...process.env, HOST: '127.0.0.1', OBZERVER_PASSWORD: '',
+      ...(process.env.OBZERVER_PLUS_DIR ? { OBZERVER_PLUS_MODULE: path.resolve(process.env.OBZERVER_PLUS_DIR, 'dist/index.js') } : {}) },
   });
   let log = '';
   server.stdout.on('data', (d) => { log += d; });

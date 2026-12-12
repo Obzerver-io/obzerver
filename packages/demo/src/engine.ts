@@ -5,10 +5,10 @@ import './shims/globals';
 import { initSqlite } from './shims/sqlite';
 import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { createServer } from '../../server/src/server';
+import { features as plusFeatures } from 'obzerver-demo-plus';
 import { generate, seedConfig } from '../../server/src/seed';
 import { rebuild, seedHistory } from '../../server/src/history';
 import { replay } from '../../server/src/anomalies';
-import { seedDemoBilling } from '../../server/src/llmbilling';
 import { backfillUsage } from '../../server/src/db';
 import { DEMO_MODEL_URL } from './model';
 
@@ -28,8 +28,9 @@ export function startEngine(onProgress: (fraction: number, label: string) => voi
     mark('start');
     await initSqlite(wasmUrl);
     mark('sqlite');
-    // 0.28.0: the demo shows what Obzerver can do, Plus included, with no limits (it has no license and no Plus package).
-    const plus = { name: 'live-demo', version: 'demo', activate: () => ({ tier: 'plus', licensee: 'Live demo', expires: null, limits: { accounts: null, projects: null, slosPerProject: null, statusPagesPerProject: null, historyDays: 400, statusBranding: true } }) };
+    // The Free demo runs without Plus (its limits apply, its features don't appear); the Plus demo runs the real Plus
+    // features with a demo license.
+    const plus = plusFeatures ? { name: 'live-demo', version: 'demo', features: plusFeatures, activate: () => ({ tier: 'plus', licensee: 'Live demo', expires: null, limits: { accounts: null, projects: null, slosPerProject: null, statusPagesPerProject: null, historyDays: 400, statusBranding: true } }) } : undefined;
     const srv = await createServer({ dbFile: ':memory:', host: '127.0.0.1', port: 0, logger: false, alertIntervalMs: 30000, defaultKey: 'obz_live_demo', plus } as never);
     const now = Date.now();
     const { release } = await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, onProgress: (f) => onProgress(0.05 + f * 0.8, 'Generating 24 hours of telemetry') });
@@ -47,7 +48,7 @@ export function startEngine(onProgress: (fraction: number, label: string) => voi
     mark('history');
     // The late scenarios come after the history, so they are unusual; then anomaly detection over the last hours.
     await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, release, late: true });
-    seedDemoBilling(srv.db, now);
+    for (const f of srv.features) f.seedLate?.(srv.db, now);
     rebuild(srv.db, now - 2 * 3600e3);
     for (const t of replay(srv.db, now - 4 * 3600e3, now)) await srv.alerts.onAnomaly(t);
     mark('anomalies');
