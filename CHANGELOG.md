@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.28.2
+
+The audit log, in Obzerver Plus.
+
+### Added
+- **The audit log** (Plus; Settings → Activity becomes *Audit log*):
+  - Every change, sign-in and failed sign-in: who, when, in which project, from which address.
+  - Search any text, and filter by kind (changes, sign-ins, failed sign-ins), person, project and time range; older entries page by page.
+  - Export what you filtered as CSV or JSON, at most 100,000 entries. Cells are made safe to open in a spreadsheet, and each export is itself written down.
+  - Kept 90 days to 3 years, a year by default. If the license ends, nothing kept is deleted.
+  - `GET /api/audit`, `GET /api/audit/export`, `PUT /api/audit/settings` (owners and admins).
+- **Activity (Free) records sign-ins too:** signing in (and how: a password, Google, an invite…), signing out, and failed sign-ins by the email tried, each with the address it came from. Settings → Activity shows them with the rest of the last 7 days.
+
 ## v0.28.1
 
 What is only in Plus moves into Obzerver Plus. Free keeps the whole loop for one team.

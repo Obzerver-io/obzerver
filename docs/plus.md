@@ -22,7 +22,7 @@ The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a 
 | **Tenants** | Filter any page by tenant | Tenant pages and views, **tenant isolation** |
 | **SQL Server** | Queries from your traces | The collector: blocking, deadlocks, wait stats |
 | **Team** | 10 accounts, 3 projects, the 4 roles, sign-in with Google, Microsoft or GitHub | Unlimited, roles per project and custom roles, any OIDC provider (Okta, Auth0…), join by email domain, required SSO, SCIM |
-| **Audit** | Settings → Activity, the last 7 days | A searchable, exportable **audit log**, 90 days and more |
+| **Audit** | Settings → Activity, the last 7 days, sign-ins included | The **audit log**: searched and filtered, exported (CSV, JSON), kept 90 days to 3 years |
 | **Windows and IIS** | — | IIS metrics and app-pool state, why pools recycled, HTTP.sys 503s, ASP.NET counters |
 
 ## How Plus works (0.28.0)
@@ -48,7 +48,8 @@ Plus is the **`@obzerver/plus`** package installed next to the server, and a **s
   - **AI governance:** a daily share of Ask Obzeri per person, and use by person. Free keeps the budgets and the per-hour limit.
   - **Custom redaction rules:** your own field names and patterns. The built-in rules always apply, and switching personal data on or off stays free.
   - **Two-way ticket sync** (polling, webhooks, closing and reopening tickets, verification results on the ticket). Free keeps creating a ticket in one click.
-- **Later in 0.28:** Windows and IIS, then what Plus adds that was never in Free: Profiler history and comparing releases, tenant isolation, a searchable audit log, Jira, Teams and PagerDuty.
+- **0.28.2:** **the audit log**: every change, sign-in and failed sign-in, with the address it came from; searched, filtered, exported as CSV or JSON (each export written down), kept 90 days to 3 years. Free records the same entries and shows the last 7 days. See [accounts.md](accounts.md#the-audit-log-).
+- **Later in 0.28:** Windows and IIS, Profiler history and comparing releases, tenant isolation, Jira, Teams and PagerDuty.
 
 **When a license ends**, nothing is deleted. Plus's own pages and routes say they need Plus (`402`), and its background work (the SQL Server collector, billing sync, ticket sync) stops. What protects data keeps working: redaction rules and roles per project set while licensed stay in force (they can still be removed), because turning them off would store what they mask or widen who sees what.
 

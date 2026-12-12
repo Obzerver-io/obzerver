@@ -310,6 +310,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // 0.24.0: what features (SQL Server, LLM calls) get from the server. The read path joins it further down.
   const featureCtx = {
     app, projects, config, root,
+    // Made further down, with the accounts.
+    get activity() { return activity; },
     log: (m: string) => process.stdout.write(`[obzerver] ${m}\n`), isPlus: () => plan.isPlus(), options: opts as Record<string, unknown>,
     mail: (to: string, subject: string, text: string, path?: string) => sendMail(root, { to: parseRecipients(to), subject, text,
       html: `<p>${text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>${config.publicUrl && path ? `<p><a href="${config.publicUrl}${path}">Open in Obzerver</a></p>` : ''}` }),
@@ -386,7 +388,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       if (!u || !need || need === 'public' || (need === 'self' && !DESCRIBE[`${req.method} ${req.routeOptions.url}`])) return done();
       activity.record({
         route: `${req.method} ${req.routeOptions.url}`, params: (req.params ?? {}) as Record<string, string>, body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
-        userId: u.id, userName: u.name, project: typeof need === 'object' && need.scope === 'project' ? (req as FastifyRequest & { obzProject?: string }).obzProject ?? null : null,
+        userId: u.id, userName: u.name, ip: req.ip, project: typeof need === 'object' && need.scope === 'project' ? (req as FastifyRequest & { obzProject?: string }).obzProject ?? null : null,
       });
     } catch (e) { req.log.error(e); }
     done();
@@ -551,10 +553,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (e instanceof AccountError) return reply.code(e.status).send({ error: e.message });
     throw e;
   };
-  const signIn = (req: FastifyRequest, reply: FastifyReply, u: User) => {
+  /** `how`: for the activity log (0.28.2), e.g. "with a password", "with Google". */
+  const signIn = (req: FastifyRequest, reply: FastifyReply, u: User, how = 'with a password') => {
     const s = accounts.startSession(u.id, { userAgent: String(req.headers['user-agent'] || ''), ip: req.ip });
     reply.header('set-cookie', sessionCookie(s.token, s.maxAge));
+    activity.event({ action: 'auth.login', text: `signed in ${how}`, userId: u.id, userName: u.name, ip: req.ip });
   };
+  /** A sign-in that failed (0.28.2), by the email or account tried. */
+  const signInFailed = (req: FastifyRequest, who: string, why: string) => activity.event({ action: 'auth.failed', text: `failed to sign in: ${why}`, userId: null, userName: who || 'someone', ip: req.ip });
   /** Email a link when SMTP is set up; the link is returned either way, to pass on by hand. */
   const mailLink = async (to: string, subject: string, text: string, link: string): Promise<boolean> => {
     if (!mailReady()) return false;
@@ -589,6 +595,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       const u = accounts.check(email, password);
       if (u) { limits.login.reset(req.ip); limits.login.reset(`email:${email}`); signIn(req, reply, u); return { ok: true, user: publicUser(u) }; }
       limits.login.take(req.ip); limits.login.take(`email:${email}`);
+      signInFailed(req, email, 'wrong email or password');
       return reply.code(401).send({ ok: false, error: 'Wrong email or password' });
     }
     const given = Buffer.from(hashSecret(password));
@@ -610,11 +617,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     }
     try {
       const u = accounts.create(String(req.body?.email || ''), String(req.body?.name || ''), String(req.body?.password || ''), 'owner');
-      signIn(req, reply, u);
+      signIn(req, reply, u, 'for the first time, creating the owner account');
       return { ok: true, user: publicUser(u) };
     } catch (e) { return accountError(reply, e); }
   });
   app.post('/api/auth/logout', async (req, reply) => {
+    const out = accounts.session(cookieToken(req.headers.cookie))?.user;
+    if (out) activity.event({ action: 'auth.logout', text: 'signed out', userId: out.id, userName: out.name, ip: req.ip });
     accounts.endSession(cookieToken(req.headers.cookie));
     reply.header('set-cookie', 'obz_session=; Path=/; Max-Age=0');
     return { ok: true };
@@ -645,6 +654,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (wait) return ssoBack(reply, '/', `Too many attempts. Try again in ${Math.ceil(wait / 1000)} seconds.`);
     const p = ssoProvider(req.params.id);
     let back = '/';
+    let tried = '';
     try {
       if (!p) throw new SsoError('That sign-in option is turned off.');
       const st = sso.take(String(req.query.state || ''), p.id);
@@ -652,6 +662,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       if (req.query.error) throw new SsoError(req.query.error === 'access_denied' ? 'Sign-in was cancelled.' : `${p.name}: ${req.query.error_description || req.query.error}`);
       if (!req.query.code) throw new SsoError(`${p.name} sent no code back.`);
       const who = await sso.finish(p, String(req.query.code), st, callbackUrl(req, p.id));
+      tried = who.email ?? '';
       const linked = accounts.byIdentity(p.id, who.subject);
       // Connecting to the account that is signed in.
       if (st.linkUser) {
@@ -674,11 +685,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       if (u.disabled) throw new SsoError('This account is disabled. Ask an admin.');
       accounts.link(u.id, p.id, who.subject, who.email);
       limits.login.reset(req.ip);
-      signIn(req, reply, accounts.get(u.id)!);
+      signIn(req, reply, accounts.get(u.id)!, `with ${p.name}`);
       return reply.redirect('/');
     } catch (e) {
       if (!(e instanceof SsoError || e instanceof AccountError)) req.log.error(e);
       limits.login.take(req.ip);
+      if (p) signInFailed(req, tried, `with ${p.name}: ${e instanceof SsoError || e instanceof AccountError ? e.message : 'an unexpected error'}`);
       return ssoBack(reply, back, e instanceof SsoError || e instanceof AccountError ? e.message : 'Sign-in failed. Try again.');
     }
   });
@@ -773,14 +785,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     try {
       plan.check('accounts', accounts.count());
       const u = accounts.acceptInvite(req.params.token, String(req.body?.name || ''), String(req.body?.password || ''));
-      signIn(req, reply, u);
+      signIn(req, reply, u, 'for the first time, from an invite');
       return { ok: true, user: publicUser(u) };
     } catch (e) { if (e instanceof LimitError) return limitFail(reply, e); return accountError(reply, e); }
   });
   app.post<{ Params: { token: string }; Body: { password?: string } }>('/api/auth/reset/:token', async (req, reply) => {
     try {
       const u = accounts.reset(req.params.token, String(req.body?.password || ''));
-      signIn(req, reply, u);
+      signIn(req, reply, u, 'after resetting their password');
       return { ok: true, user: publicUser(u) };
     } catch (e) { return accountError(reply, e); }
   });

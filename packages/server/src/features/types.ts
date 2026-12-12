@@ -7,6 +7,7 @@ import type { FeatureFacts } from './catalog.js';
 import type { IngestCounts } from '../ingest.js';
 import type { Need } from '../permissions.js';
 import type { VerificationChange } from '../issues.js';
+import type { Activity } from '../activity.js';
 
 export type WQ = { Querystring: Q.WindowQuery & Record<string, string | undefined> };
 export type IdParam = { Params: { id: string } };
@@ -27,6 +28,8 @@ export interface FeatureContext {
   log: (m: string) => void;
   /** Is the license valid right now (Plus features check it on every request and run). */
   isPlus: () => boolean;
+  /** Who did what (0.28.2: Plus's audit log reads it, and records its own exports). */
+  activity: Activity;
   /** The server-wide database (accounts, sign-in settings), not a project's. */
   root: Db;
   /** The options the server was started with (a feature reads its own, e.g. mssql). */

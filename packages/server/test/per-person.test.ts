@@ -113,11 +113,13 @@ test('activity: who did what, on the page of the thing, and in Settings → Acti
       'Dana Levi: created read API key "ci" [default]',
       `Yossi Cohen: set issue #${issue.id} to resolved [default]`,
       'Yossi Cohen: created issue "Checkout 500s" [default]',
+      'Yossi Cohen: signed in for the first time, from an invite',
       'Dana Levi: invited yossi@acme.io as member',
+      'Dana Levi: signed in for the first time, creating the owner account',
     ]);
     // One person's.
     const his = (await t.owner.req('GET', `/api/activity?user=${yossi.id}`)).json().entries;
-    assert.equal(his.length, 3);
+    assert.equal(his.length, 4);
     // Members don't see the feed.
     assert.equal((await yossi.req('GET', '/api/activity')).status, 403);
   } finally { await t.close(); }
@@ -158,4 +160,37 @@ test('without Plus: no daily share per person and no by-person view of Ask Obzer
   assert.equal(r.byPerson, null);
   assert.equal((await srv.app.inject({ method: 'PUT', url: '/api/ai/usage', payload: { perPersonDaily: null } })).statusCode, 200, 'turning it off is fine');
   await srv.app.close();
+});
+
+test('0.28.2: sign-ins, failed sign-ins and sign-outs are activity, with the address; entries are kept as long as set', async () => {
+  const t = await team();
+  try {
+    const bad = await t.browser().req('POST', '/api/auth/login', { email: 'dana@acme.io', password: 'not it' });
+    assert.equal(bad.status, 401);
+    await t.owner.req('POST', '/api/auth/logout');
+    const again = t.browser();
+    assert.equal((await again.req('POST', '/api/auth/login', { email: 'dana@acme.io', password: PW })).status, 200);
+    const feed = (await again.req('GET', '/api/activity')).json().entries as Json[];
+    assert.deepEqual(feed.slice(0, 3).map((e) => [e.action, e.userName, e.text]), [
+      ['auth.login', 'Dana Levi', 'signed in with a password'],
+      ['auth.logout', 'Dana Levi', 'signed out'],
+      ['auth.failed', 'dana@acme.io', 'failed to sign in: wrong email or password'],
+    ]);
+    assert.ok(feed.slice(0, 3).every((e) => typeof e.ip === 'string' && e.ip.length > 0), 'with the address');
+  } finally { await t.close(); }
+
+  // Kept 90 days, or longer when Plus's audit log set it (a license that ends deletes nothing).
+  const { Activity, activityKeepDays } = await import('../dist/activity.js');
+  const { setSetting } = await import('../dist/db.js');
+  const db = new Db(':memory:');
+  const a = new Activity(db);
+  const now = Date.now();
+  for (const days of [10, 100, 300]) a.event({ action: 'x', text: `${days} days ago`, userId: null, userName: 'n' }, now - days * 86400e3);
+  a.prune(now);
+  assert.deepEqual(a.list({ since: 0 }).map((e: Json) => e.text), ['10 days ago']);
+  setSetting(db, 'activity_keep_days', '365');
+  assert.equal(activityKeepDays(db), 365);
+  a.event({ action: 'x', text: '300 days ago', userId: null, userName: 'n' }, now - 300 * 86400e3);
+  a.prune(now);
+  assert.deepEqual(a.list({ since: 0 }).map((e: Json) => e.text), ['10 days ago', '300 days ago']);
 });

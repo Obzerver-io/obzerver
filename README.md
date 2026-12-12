@@ -367,7 +367,7 @@ CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--po
 
 ### Accounts, the team and roles (0.27.0, 0.27.1)
 
-![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) Free: 10 accounts and the 4 roles, with Google, Microsoft or GitHub sign-in. Plus: unlimited accounts, roles per project, any OIDC provider, join by email domain, required SSO and SCIM, and the audit log. [Free vs Plus](docs/plus.md).
+![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) Free: 10 accounts and the 4 roles, with Google, Microsoft or GitHub sign-in. Plus: unlimited accounts, roles per project, any OIDC provider, join by email domain, required SSO and SCIM, and the **audit log** (0.28.2: searched, exported as CSV or JSON, kept up to 3 years). [Free vs Plus](docs/plus.md).
 
 Everyone signs in with their own account. The first one, the **owner**, is created when the dashboard is first opened; on a server that had a dashboard password, only by someone who knows it. From then on the shared password signs nobody in.
 

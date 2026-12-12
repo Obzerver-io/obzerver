@@ -1,8 +1,9 @@
 // 0.27.4: who did what. Every change made through the API by a signed-in person (or their MCP token) is written down
 // with who, when, in which project, and in words: "resolved error TypeError: Cannot read…", "rotated API key ci".
 // Pages show it where it matters ("Resolved by Dana · 2h ago"); Settings → Activity shows the last 7 days.
-// Kept 90 days. The searchable, exportable audit log on top of it is Obzerver Plus.
-import type { Db } from './db.js';
+// Kept 90 days (0.28.2: or what Obzerver Plus's audit log set, up to 3 years). Sign-ins and failed sign-ins are written
+// down too (0.28.2), with the address they came from. The searchable, exportable audit log on top of it is Plus.
+import { getSetting, type Db } from './db.js';
 
 export const ACTIVITY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS activity (
@@ -13,10 +14,12 @@ CREATE INDEX IF NOT EXISTS activity_ts ON activity(ts);
 CREATE INDEX IF NOT EXISTS activity_target ON activity(target, ts);
 `;
 export const ACTIVITY_DAYS = 90;
+/** How long entries are kept: Plus's audit log sets it (activity_keep_days); a license that ends deletes nothing. */
+export const activityKeepDays = (db: Db): number => Math.max(ACTIVITY_DAYS, Number(getSetting(db, 'activity_keep_days')) || ACTIVITY_DAYS);
 /** What Settings → Activity shows without Plus. */
 export const ACTIVITY_VIEW_DAYS = 7;
 
-export interface ActivityEntry { id: number; ts: number; userId: number | null; userName: string; via: string; project: string | null; action: string; target: string | null; text: string }
+export interface ActivityEntry { id: number; ts: number; userId: number | null; userName: string; via: string; project: string | null; action: string; target: string | null; text: string; ip: string | null }
 
 type P = Record<string, string>;
 type B = Record<string, unknown>;
@@ -108,20 +111,32 @@ export const DESCRIBE: Record<string, Describe> = {
 
 export class Activity {
   private writes = 0;
-  constructor(private db: Db, private who: (id: number) => string | null = () => null) { db.exec(ACTIVITY_SCHEMA); }
+  constructor(private db: Db, private who: (id: number) => string | null = () => null) {
+    db.exec(ACTIVITY_SCHEMA);
+    // 0.28.2: where a change or sign-in came from.
+    if (!db.all<{ name: string }>('PRAGMA table_info(activity)').some((c) => c.name === 'ip')) db.exec('ALTER TABLE activity ADD COLUMN ip TEXT');
+  }
 
   /** One change. Returns false when the route isn't worth a line. */
-  record(e: { route: string; params: P; body: B; userId: number | null; userName: string; via?: string; project: string | null }, now = Date.now()): boolean {
+  record(e: { route: string; params: P; body: B; userId: number | null; userName: string; via?: string; project: string | null; ip?: string | null }, now = Date.now()): boolean {
     const d = DESCRIBE[e.route];
     const what = d ? d(e.params, e.body ?? {}, this.who) : { text: e.route.toLowerCase() };
     if (!what) return false;
-    this.db.run('INSERT INTO activity(ts, user_id, user_name, via, project, action, target, text) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
-      now, e.userId, e.userName, e.via ?? 'dashboard', e.project, e.route, what.target ?? null, what.text);
-    if (++this.writes % 500 === 0) this.prune(now);
+    this.event({ action: e.route, text: what.text, target: what.target ?? null, userId: e.userId, userName: e.userName, via: e.via, project: e.project, ip: e.ip ?? null }, now);
     return true;
   }
 
-  prune(now = Date.now()): void { this.db.run('DELETE FROM activity WHERE ts < ?', now - ACTIVITY_DAYS * 86400e3); }
+  /**
+   * Anything else worth a line (0.28.2): sign-ins (`auth.login`), failed ones (`auth.failed`, by the email tried),
+   * sign-outs, and what Plus records itself (an audit export).
+   */
+  event(e: { action: string; text: string; target?: string | null; userId: number | null; userName: string; via?: string; project?: string | null; ip?: string | null }, now = Date.now()): void {
+    this.db.run('INSERT INTO activity(ts, user_id, user_name, via, project, action, target, text, ip) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      now, e.userId, e.userName.slice(0, 200), e.via ?? 'dashboard', e.project ?? null, e.action, e.target ?? null, e.text.slice(0, 500), e.ip ?? null);
+    if (++this.writes % 500 === 0) this.prune(now);
+  }
+
+  prune(now = Date.now()): void { this.db.run('DELETE FROM activity WHERE ts < ?', now - activityKeepDays(this.db) * 86400e3); }
 
   /** The newest first, from `since`; optionally one person's or one project's (account-wide entries included). */
   list(o: { since: number; userId?: number; project?: string; limit?: number }): ActivityEntry[] {
@@ -150,5 +165,5 @@ export class Activity {
   }
 }
 
-interface Row { id: number; ts: number; user_id: number | null; user_name: string; via: string; project: string | null; action: string; target: string | null; text: string }
-const toEntry = (r: Row): ActivityEntry => ({ id: r.id, ts: r.ts, userId: r.user_id, userName: r.user_name, via: r.via, project: r.project, action: r.action, target: r.target, text: r.text });
+export interface Row { id: number; ts: number; user_id: number | null; user_name: string; via: string; project: string | null; action: string; target: string | null; text: string; ip: string | null }
+export const toEntry = (r: Row): ActivityEntry => ({ id: r.id, ts: r.ts, userId: r.user_id, userName: r.user_name, via: r.via, project: r.project, action: r.action, target: r.target, text: r.text, ip: r.ip ?? null });

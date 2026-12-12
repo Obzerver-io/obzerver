@@ -122,14 +122,32 @@ The project's shared token (Integrations → MCP server) still works, but anyone
 
 ### Who did what
 
-Every change made through the dashboard or the API by a signed-in person is written down: who, when, in which project, and what, in words ("resolved an error", "rotated API key #3", "invited noa@acme.io as admin"). Refused and failed requests are not.
+Every change made through the dashboard or the API by a signed-in person is written down: who, when, in which project, from which address, and what, in words ("resolved an error", "rotated API key #3", "invited noa@acme.io as admin"). Refused and failed requests are not. Since 0.28.2, sign-ins, sign-outs and **failed sign-ins** (by the email tried) are written down too.
 
 - **On the page of the thing:** errors, secret leaks and issues say who last changed them: *Resolved by Dana Levi · 2h ago*.
 - **Settings → Activity** (owners and admins): every change in the last 7 days, by day, filtered by person or project.
 
-Kept for 90 days. A searchable, exportable audit log with the full history comes with Obzerver Plus.
+Kept for 90 days.
 
 ![Settings → Activity](screenshots/settings-activity.png)
+
+### The audit log ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square)
+
+With Obzerver Plus (0.28.2), Settings → Activity becomes the **audit log**:
+- **Everything kept**, not only the last 7 days: 90 days to 3 years (a year by default), set at the bottom of the log.
+- **Search** (any text: "issue #12", "API key", an IP address), and filters: changes, sign-ins or failed sign-ins; a person; a project; a time range.
+- **Export** what you filtered as **CSV** or **JSON**, for an auditor or a SIEM. Cells are made safe to open in a spreadsheet. Each export is itself written down ("exported 1,204 audit log entries (CSV)").
+- If the license ends, nothing kept is deleted; the tab shows the last 7 days again.
+
+| Endpoint | |
+|---|---|
+| `GET /api/audit` | `kind` (`all`, `changes`, `signins`, `failed`), `q`, `user`, `who` (an email, for failed sign-ins), `project`, `from`, `to`, `limit`, `before` (an entry's id, for the next page) |
+| `GET /api/audit/export` | The same filters, and `format` (`csv` or `json`); at most 100,000 entries |
+| `PUT /api/audit/settings` | `{ keepDays }`, 90 to 1095 |
+
+Owners and admins only (`settings.manage`).
+
+![The audit log](screenshots/audit-log.png)
 
 ### Ask Obzeri per person
 

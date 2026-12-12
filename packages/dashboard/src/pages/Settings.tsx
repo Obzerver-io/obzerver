@@ -16,6 +16,8 @@ import { RedactionCard } from '../components/RedactionCard';
 import { TeamCard } from '../components/TeamCard';
 import { SsoCard } from '../components/SsoCard';
 import { ActivityCard } from '../components/Activity';
+import { AuditLog } from '../components/AuditLog';
+import { hasPlus } from '../lib/plus';
 import { PlusCard } from '../components/PlusCard';
 import { useAuth, useCan } from '../lib/auth';
 
@@ -24,7 +26,8 @@ type Tab = { id: string; label: string; Icon: LucideIcon; count?: number };
 
 export default function SettingsPage() {
   const link = useLinkQS();
-  const uses = useWin().meta?.uses;
+  const meta = useWin().meta;
+  const uses = meta?.uses;
   const projects = useApi<Array<{ slug: string; name: string }>>('/api/projects');
   const project = projects.data?.find((p) => p.slug === currentProject());
   const { data, error, reload } = useApi<any>('/api/settings');
@@ -42,7 +45,7 @@ export default function SettingsPage() {
     { id: 'integrations', label: 'Integrations', Icon: Blocks },
     ...features.map((f) => ({ id: f.id, label: f.nav.label, Icon: f.nav.Icon })),
     // 0.27.4: who changed what (owners and admins, once there are accounts).
-    ...(canSeeActivity ? [{ id: 'activity', label: 'Activity', Icon: ActivityIcon }] : []),
+    ...(canSeeActivity ? [{ id: 'activity', label: hasPlus(meta, 'audit') ? 'Audit log' : 'Activity', Icon: ActivityIcon }] : []),
     // 0.28.0: Free or Plus, the limits and the license.
     { id: 'plus', label: 'Plus', Icon: Gem },
   ];
@@ -71,7 +74,7 @@ export default function SettingsPage() {
         {tab === 'team' && <TeamCard />}
         {/* 0.27.3: Google, Microsoft, GitHub, OIDC; joining by email domain. */}
         {tab === 'sign-in' && <SsoCard />}
-        {tab === 'activity' && <ActivityCard />}
+        {tab === 'activity' && (hasPlus(meta, 'audit') ? <AuditLog /> : <ActivityCard />)}
         {tab === 'plus' && <PlusCard />}
         {tab === 'keys' && <>
           <KeysCard keys={data.keys} endpoint={serverOrigin(data.endpoint)} ingestRate={data.ingestRate} reload={reload} />

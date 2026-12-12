@@ -393,7 +393,11 @@ async function main() {
   await viewer.close();
   // 0.27.4: a personal MCP token (listed on Account), a few changes by others for Activity.
   await post('/api/account/tokens', { name: 'Claude Code on my laptop' });
-  await shot('settings-activity', '/settings?mode=advanced&tab=activity');
+  if (process.env.OBZERVER_PLUS_DIR) {
+    // 0.28.2: with Plus the tab is the audit log; a failed sign-in shows how one looks.
+    await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'admin@acme.io', password: 'hunter2' }) });
+    await shot('audit-log', '/settings?mode=advanced&tab=activity');
+  } else await shot('settings-activity', '/settings?mode=advanced&tab=activity');
   // 0.28.0: Free, with how much of each limit is used.
   await shot('settings-plus', '/settings?mode=advanced&tab=plus');
   await shot('account', '/account?mode=advanced', async () => {

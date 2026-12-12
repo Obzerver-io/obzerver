@@ -1,5 +1,5 @@
 // 0.27.4: who did what. <ChangedBy> on a page ("Resolved by Dana · 2h ago"), and Settings → Activity: every change
-// in the last 7 days, by whom. The searchable, exportable audit log on top of it is Obzerver Plus.
+// in the last 7 days, by whom, sign-ins included (0.28.2). With Obzerver Plus the tab is the audit log (AuditLog.tsx).
 import { useState } from 'react';
 import { History, Bot } from 'lucide-react';
 import { useApi } from '../lib/api';
@@ -7,7 +7,7 @@ import { useAuth } from '../lib/auth';
 import { Ago, Card, ErrorBox, Spinner } from './ui';
 import { Select } from './form';
 
-export interface ActivityEntry { id: number; ts: number; userId: number | null; userName: string; via: string; project: string | null; action: string; target: string | null; text: string }
+export interface ActivityEntry { id: number; ts: number; userId: number | null; userName: string; via: string; project: string | null; action: string; target: string | null; text: string; ip?: string | null }
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -64,7 +64,6 @@ export function ActivityCard() {
             ))}
           </div>
         ))}
-        <div className="text-mute text-[12px] border-t border-line pt-2">Kept for 90 days. A searchable, exportable audit log with the full history comes with Obzerver Plus.</div>
       </div>
     </Card>
   );
