@@ -1,5 +1,7 @@
 # Accounts and roles (0.27.0, 0.27.1)
 
+![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **In 0.28:** up to 10 accounts with the 4 roles stay free; unlimited accounts, roles per project, the per-person Ask Obzeri share and the audit log move to Obzerver Plus. [Free vs Plus](plus.md).
+
 Everyone signs in to Obzerver with their own email and password. There is no shared dashboard password once the first account exists.
 
 ![Sign in](screenshots/sign-in.png)

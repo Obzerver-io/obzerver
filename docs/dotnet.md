@@ -1,5 +1,7 @@
 # Connect a .NET app
 
+![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **Windows/IIS monitoring (0.28) is part of Obzerver Plus.** Connecting .NET apps over OpenTelemetry stays free. [Free vs Plus](plus.md).
+
 ASP.NET Core apps report to Obzerver through the official OpenTelemetry SDK for .NET, over OTLP/HTTP. For **.NET Framework** apps on IIS (no `Program.cs`), see [.NET Framework: ASP.NET on IIS](#net-framework-aspnet-on-iis-0263). You get requests, SQL Server queries (EF Core and Dapper included), outbound HTTP calls, exceptions, logs, the Runtime page with the thread pool, and your own metrics.
 
 ## 1. Packages

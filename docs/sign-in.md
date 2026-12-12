@@ -1,5 +1,7 @@
 # Sign in with Google, Microsoft or GitHub (0.27.3)
 
+![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **In 0.28:** Google, Microsoft and GitHub stay free; any OpenID Connect provider and joining by email domain move to Obzerver Plus. [Free vs Plus](plus.md).
+
 People sign in to Obzerver with an account they already have, instead of (or as well as) a password. Any OpenID Connect provider works too: Okta, Auth0, Keycloak, Authentik, Google Workspace and others.
 
 Set it up in **Settings → Sign-in → Auth providers** (owners and admins). It is one setting for the whole Obzerver, not per project.

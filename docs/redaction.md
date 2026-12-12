@@ -1,5 +1,7 @@
 # Redaction (0.25.4)
 
+![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **In 0.28:** the built-in rules stay free; your own redaction rules move to Obzerver Plus. [Free vs Plus](plus.md).
+
 Obzerver takes sensitive data out **before it is stored**, not when it is shown. Whatever never reaches the database can't come back out through the API, the MCP server, an export or a backup. Nothing has to be remembered by the developer: it is on by default.
 
 It happens in two places:
