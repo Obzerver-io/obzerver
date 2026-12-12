@@ -1,4 +1,4 @@
-import { Settings as SettingsIcon, History, Plug, Users, KeyRound, ShieldCheck, Blocks, LogIn, type LucideIcon } from 'lucide-react';
+import { Settings as SettingsIcon, History, Plug, Users, KeyRound, ShieldCheck, Blocks, LogIn, History as ActivityIcon, type LucideIcon } from 'lucide-react';
 import { KeysCard } from '../components/Keys';
 import { useApi, currentProject, serverOrigin } from '../lib/api';
 import { bytes, time } from '../lib/format';
@@ -15,6 +15,8 @@ export { SetupSnippets } from './Setup';
 import { RedactionCard } from '../components/RedactionCard';
 import { TeamCard } from '../components/TeamCard';
 import { SsoCard } from '../components/SsoCard';
+import { ActivityCard } from '../components/Activity';
+import { useAuth, useCan } from '../lib/auth';
 
 // 0.27.1: one section at a time, in tabs (?tab=…), instead of every card on one long page.
 type Tab = { id: string; label: string; Icon: LucideIcon; count?: number };
@@ -27,6 +29,9 @@ export default function SettingsPage() {
   const { data, error, reload } = useApi<any>('/api/settings');
   const [sp, setSp] = useSearchParams();
   const { hash } = useLocation();
+  const { auth } = useAuth();
+  const can = useCan();
+  const canSeeActivity = !!auth?.user && can('settings.manage', 'account');
   const features = FEATURES.filter((f) => usedBy(uses, f.id) && f.settingsCards?.length);
   const tabs: Tab[] = [
     { id: 'team', label: 'Team', Icon: Users },
@@ -35,6 +40,8 @@ export default function SettingsPage() {
     { id: 'data', label: 'Data and privacy', Icon: ShieldCheck },
     { id: 'integrations', label: 'Integrations', Icon: Blocks },
     ...features.map((f) => ({ id: f.id, label: f.nav.label, Icon: f.nav.Icon })),
+    // 0.27.4: who changed what (owners and admins, once there are accounts).
+    ...(canSeeActivity ? [{ id: 'activity', label: 'Activity', Icon: ActivityIcon }] : []),
   ];
   // Old links to a card (#llm-prices, #team) open its tab.
   const fromHash = hash.startsWith('#llm') ? 'llm' : hash === '#team' ? 'team' : null;
@@ -61,6 +68,7 @@ export default function SettingsPage() {
         {tab === 'team' && <TeamCard />}
         {/* 0.27.3: Google, Microsoft, GitHub, OIDC; joining by email domain. */}
         {tab === 'sign-in' && <SsoCard />}
+        {tab === 'activity' && <ActivityCard />}
         {tab === 'keys' && <>
           <KeysCard keys={data.keys} endpoint={serverOrigin(data.endpoint)} ingestRate={data.ingestRate} reload={reload} />
           <Link to={link('/setup')} className="-mt-2 self-start text-[12.5px] link inline-flex items-center gap-1.5"><Plug size={13} />How do I connect an app? Setup for Node.js, Python, .NET, Java, Go and Next.js →</Link>

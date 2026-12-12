@@ -41,7 +41,8 @@ import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule, simpleRelea
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
-import { Accounts, AccountError, type User } from './accounts.js';
+import { Accounts, AccountError, PAT_PREFIX, type User } from './accounts.js';
+import { Activity, ACTIVITY_VIEW_DAYS, DESCRIBE } from './activity.js';
 import { SsoFlows, SsoError, ssoSettings, saveProviders, saveJoin, cleanProvider, cleanJoin, publicProvider, KIND_NAME, SSO_KINDS, type EndpointOverrides } from './sso.js';
 import { needOf, can, deniedText, isRole, isProjectRole, ROLE_PERMISSIONS, ROLE_INFO, ROLES, PROJECT_ROLES } from './permissions.js';
 import { AiMeter, type AiLimits } from './aiusage.js';
@@ -354,6 +355,22 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // 0.27.0: accounts. Until the first one exists, the dashboard password (if any) is how people sign in; from then on,
   // only accounts are: the password can then still prove who may create the owner, nothing more.
   const accounts = new Accounts(root);
+  // 0.27.4: who did what (activity.ts).
+  const activity = new Activity(root, (id) => accounts.get(id)?.name ?? null);
+  app.addHook('onResponse', (req, reply, done) => {
+    try {
+      if (req.method === 'GET' || req.method === 'HEAD' || !req.url.startsWith('/api/') || reply.statusCode >= 300 || !req.routeOptions.url) return done();
+      const need = needOf(req.method, req.routeOptions.url);
+      const u = userOf(req);
+      // Changes to your own account count when activity.ts describes them (tokens, password); sign-in pages never do.
+      if (!u || !need || need === 'public' || (need === 'self' && !DESCRIBE[`${req.method} ${req.routeOptions.url}`])) return done();
+      activity.record({
+        route: `${req.method} ${req.routeOptions.url}`, params: (req.params ?? {}) as Record<string, string>, body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        userId: u.id, userName: u.name, project: typeof need === 'object' && need.scope === 'project' ? (req as FastifyRequest & { obzProject?: string }).obzProject ?? null : null,
+      });
+    } catch (e) { req.log.error(e); }
+    done();
+  });
   const legacyOn = !!pwHash;
   const authOn = (): boolean => legacyOn || accounts.count() > 0;
   const sign = (exp: number | string): string => `${exp}.${crypto.createHmac('sha256', secret + (pwHash ?? '')).update(String(exp)).digest('hex')}`;
@@ -472,6 +489,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (!projects.has(slug)) { reply.code(404).send({ error: `Unknown project "${slug}"` }); return; }
     const no = refusal(req, slug);
     if (no) { reply.code(403).send({ error: no }); return; }
+    (req as FastifyRequest & { obzProject?: string }).obzProject = slug;
     projects.run(slug, () => done());
   });
 
@@ -671,6 +689,35 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.put<{ Body: Record<string, unknown> }>('/api/settings/sso/join', async (req, reply) => {
     try { const j = cleanJoin(req.body ?? {}); saveJoin(root, j); return { ok: true, join: j }; } catch (e) { return ssoFail(reply, e); }
   });
+  // ---------------------------------------------------------------- 0.27.4: personal MCP tokens
+  // Each person's own: they act as that person, with their role, in any project they can see (?project= on the URL).
+  const mcpUrl = (req: FastifyRequest) => linkTo(req, '/mcp');
+  app.get('/api/account/tokens', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    return { tokens: accounts.tokens(u.id), url: mcpUrl(req), projects: projects.list().filter((p) => accounts.roleIn(u, p.slug) !== 'none').map((p) => ({ slug: p.slug, name: p.name })) };
+  });
+  app.post<{ Body: { name?: string } }>('/api/account/tokens', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    try { const { token, info } = accounts.createToken(u.id, String(req.body?.name || '')); return { ok: true, token, info }; } catch (e) { return accountError(reply, e); }
+  });
+  app.delete<{ Params: { id: string } }>('/api/account/tokens/:id', async (req, reply) => {
+    const u = needUser(req, reply); if (!u) return;
+    return accounts.revokeToken(u.id, Number(req.params.id)) ? { ok: true } : reply.code(404).send({ error: 'No such token' });
+  });
+
+  // ---------------------------------------------------------------- 0.27.4: activity
+  // Settings → Activity (owners and admins): the last ACTIVITY_VIEW_DAYS days; the full history is the Plus audit log.
+  app.get<{ Querystring: { user?: string; project?: string } }>('/api/activity', async (req) => {
+    const since = Date.now() - ACTIVITY_VIEW_DAYS * 86400e3;
+    const people = accounts.list().map((u) => ({ id: u.id, name: u.name }));
+    return { days: ACTIVITY_VIEW_DAYS, entries: activity.list({ since, userId: Number(req.query.user) || undefined, project: req.query.project || undefined, limit: 500 }), people, projects: projects.list().map((p) => ({ slug: p.slug, name: p.name })) };
+  });
+  // The latest change to things on a page ("Resolved by Dana · 2h ago"), in this project.
+  app.get<{ Querystring: { targets?: string } }>('/api/activity/last', async (req) => {
+    const targets = String(req.query.targets || '').split(',').map((t) => t.trim()).filter(Boolean).slice(0, 500);
+    return activity.lastOf(currentProjectSlug(), targets);
+  });
+
   app.delete<{ Params: { id: string } }>('/api/account/identities/:id', async (req, reply) => {
     const u = needUser(req, reply); if (!u) return;
     try { accounts.unlink(u.id, Number(req.params.id)); return { ok: true }; } catch (e) { return accountError(reply, e); }
@@ -925,7 +972,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     // The token decides the project: an agent only ever sees the project its token belongs to.
     const wait = limits.badKey.peek(req.ip);
     if (wait) return tooMany(reply, wait);
-    const slug = projects.byMcpToken(token);
+    // 0.27.4: a personal token acts as its person, in the project named on the URL (?project=) or their first one.
+    let slug: string | null;
+    if (token.startsWith(PAT_PREFIX)) {
+      const asked = String((req.query as Record<string, unknown>)?.project || req.headers['x-obzerver-project'] || DEFAULT_PROJECT);
+      const u = projects.has(asked) ? accounts.byToken(token, asked) : null;
+      if (!u) {
+        limits.badKey.take(req.ip);
+        return reply.code(401).send({ jsonrpc: '2.0', id: null, error: { code: -32001, message: projects.has(asked) ? 'Unauthorized: this token was revoked, or its account is disabled' : `Unknown project "${asked}"` } });
+      }
+      if (!can(accounts.roleIn(u, asked), 'data.view')) return reply.code(403).send({ jsonrpc: '2.0', id: null, error: { code: -32003, message: `${u.email} has no access to project "${asked}"` } });
+      slug = asked;
+    } else slug = projects.byMcpToken(token);
     if (!slug) {
       limits.badKey.take(req.ip);
       return reply.code(401).send({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized: pass the MCP token as a Bearer token' } });
@@ -1419,7 +1477,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     // Who is asking, for the per-hour limit: the signed-in browser's session, or its address without a password.
     const session = cookieToken(req.headers.cookie);
     const asker = userOf(req);
-    const block = aiMeter.check(asker ? `u:${asker.id}` : session ? `s:${crypto.createHash('sha256').update(session).digest('hex').slice(0, 24)}` : `ip:${req.ip}`);
+    const block = aiMeter.check(asker ? `u:${asker.id}` : session ? `s:${crypto.createHash('sha256').update(session).digest('hex').slice(0, 24)}` : `ip:${req.ip}`, Date.now(), asker?.id ?? null);
     if (block) {
       if (block.retryAfter) reply.header('retry-after', String(block.retryAfter));
       return reply.code(block.status).send({ error: block.error, limit: block.kind });
@@ -1437,7 +1495,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     };
     try {
       await ask(db, cfg, { project: projects.get(project)?.name || project, question, history: Array.isArray(req.body?.history) ? req.body!.history : [], plain: req.body?.mode === 'simple', emit: send, signal: ac.signal, tools: toolOpts,
-        limits, onTokens: (t, first) => aiMeter.record(project, cfg.model, t, first), overBudget: () => !!aiMeter.overBudget() });
+        limits, onTokens: (t, first) => aiMeter.record(project, cfg.model, t, first, Date.now(), asker?.id ?? null), overBudget: () => !!aiMeter.overBudget() });
     } catch (e) {
       if (!ac.signal.aborted) send({ type: 'error', message: (e as Error).message });
     }
@@ -1445,9 +1503,10 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     reply.raw.end();
   });
 
-  app.get('/api/ai/usage', async () => aiMeter.report());
+  const personName = (id: number) => accounts.get(id)?.name ?? null;
+  app.get('/api/ai/usage', async () => aiMeter.report(Date.now(), personName));
   app.put<{ Body: Partial<AiLimits> }>('/api/ai/usage', async (req, reply) => {
-    try { aiMeter.save(req.body || {}); return aiMeter.report(); }
+    try { aiMeter.save(req.body || {}); return aiMeter.report(Date.now(), personName); }
     catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
   });
 

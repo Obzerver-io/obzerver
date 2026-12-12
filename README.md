@@ -380,6 +380,8 @@ Details: [docs/accounts.md](docs/accounts.md).
 
 ![Settings → Sign-in](docs/screenshots/settings-sign-in.png)
 
+**Per person (0.27.4):** everyone has their own **MCP tokens** (Account → MCP tokens) that act as them, with their role; errors, leaks and issues say **who changed them** ("Resolved by Dana · 2h ago"), and **Settings → Activity** lists every change of the last 7 days; **Ask Obzeri** is counted per person, with an optional daily share each.
+
 **Email for invites and resets:** Integrations → Email takes any SMTP server, with the settings for Resend, Postmark, Amazon SES and Gmail filled in by one click, and a test send.
 
 ### Security and API keys

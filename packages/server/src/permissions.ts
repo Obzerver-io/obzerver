@@ -69,7 +69,9 @@ export const ROUTES: Record<string, Need> = {
 
   // you
   'GET /api/account': 'self', 'POST /api/account/password': 'self', 'DELETE /api/account/sessions/:id': 'self',
-  'POST /api/account/sessions/revoke-others': 'self', 'DELETE /api/account/identities/:id': 'self', 'GET /api/team': 'self', 'GET /api/projects': 'self',
+  'POST /api/account/sessions/revoke-others': 'self', 'DELETE /api/account/identities/:id': 'self',
+  'GET /api/account/tokens': 'self', 'POST /api/account/tokens': 'self', 'DELETE /api/account/tokens/:id': 'self',
+  'GET /api/activity': A('settings.manage'), 'GET /api/team': 'self', 'GET /api/projects': 'self',
 
   // the team and projects (account-wide)
   'POST /api/team/invites': A('team.manage'), 'DELETE /api/team/invites/:id': A('team.manage'), 'POST /api/team/:id/reset': A('team.manage'),

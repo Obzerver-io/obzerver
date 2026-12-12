@@ -2,6 +2,30 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.27.4
+
+Per person: your own MCP tokens, who did what, and Ask Obzeri per person.
+
+### Added
+- **Personal MCP tokens** (Account → MCP tokens):
+  - Each person makes their own tokens for Claude Code, Cursor or any MCP client.
+  - A token acts as its person, with their role, in the projects they can see (`?project=` on the MCP URL).
+  - It stops when the account is disabled or removed, or the token is revoked.
+  - Each token shows when and in which project it was last used.
+  - The project's shared token still works; Integrations → MCP server now points to personal ones.
+- **Who did what:**
+  - Every change by a signed-in person is recorded with who, when, which project, and what in words. Refused and failed requests aren't recorded.
+  - Errors, secret leaks and issues show *Resolved by Dana Levi · 2h ago*.
+  - **Settings → Activity** (owners and admins): the last 7 days, by day, filtered by person or project.
+  - Kept 90 days.
+- **Ask Obzeri per person:**
+  - Usage → Ask Obzeri lists questions, tokens and cost per person this month.
+  - An optional **daily share per person**: past it, that person waits for 00:00 UTC while others keep asking.
+- The Ask Obzeri conversation in a tab is cleared on sign-out.
+
+### Changed
+- **Account no longer lists sign-in providers** to connect or disconnect. A provider is connected by signing in with it, and an account made through one can still set a password on Account.
+
 ## v0.27.3
 
 Sign in with Google, Microsoft, GitHub or any OpenID Connect provider.

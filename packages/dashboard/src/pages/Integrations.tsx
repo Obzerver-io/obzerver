@@ -329,6 +329,8 @@ function EmailSettings({ email, onSaved }: { email: EmailInfo; onSaved: () => vo
 
 function McpDetail({ ctx }: { ctx: Ctx }) {
   const manageKeys = useCan()('keys.manage');
+  const signedIn = !!useAuth().auth?.user;
+  const link = useLinkQS();
   const m = { ...ctx.settings.mcp, url: ctx.settings.mcp.url || `${serverOrigin(null)}/mcp` };
   // The token is stored as a hash: it can only be shown right after it is made.
   const [fresh, setFresh] = useState<string | null>(null);
@@ -344,6 +346,8 @@ function McpDetail({ ctx }: { ctx: Ctx }) {
         }}>{m.tokenPrefix ? 'New token' : 'Create token'}</button>}>
         <div className="flex flex-col gap-3">
           <div className="text-ink2 text-[12.5px]">Let Claude Code, Cursor or any MCP client investigate regressions, follow a trace into its logs, or check whether an error is still happening, using the same data you see here.</div>
+          {/* 0.27.4: with accounts, each person has their own tokens. */}
+          {signedIn && <div className="rounded-md border border-line bg-[#101016] px-3 py-2 text-[12.5px]">Prefer <b>your own token</b>: <Link className="link" to={link('/account')}>Account → MCP tokens</Link>. It acts as you, with your role, and stops working if your account does. The shared token below is the project's: anyone who has it gets in.</div>}
           {fresh ? (
             <div className="rounded-lg border border-[#3b3315] bg-[#1d1a0e] p-3 flex flex-col gap-2">
               <div className="text-[12.5px]"><b>Copy the token now.</b> <span className="text-ink2">Only its hash is stored, so it can't be shown again.</span></div>

@@ -388,7 +388,14 @@ async function main() {
   await wait(300);
   console.log(`  viewer.png ${await keep(path.join(out, 'viewer.png'), await vp.screenshot())}`);
   await viewer.close();
-  await shot('account', '/account?mode=advanced');
+  // 0.27.4: a personal MCP token (listed on Account), a few changes by others for Activity.
+  await post('/api/account/tokens', { name: 'Claude Code on my laptop' });
+  await shot('settings-activity', '/settings?mode=advanced&tab=activity');
+  await shot('account', '/account?mode=advanced', async () => {
+    await page.getByText('MCP tokens').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
+    await page.mouse.wheel(0, -24);
+    await wait(300);
+  });
   const out2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await out2.goto(`${BASE}/`, { waitUntil: 'networkidle' });
   await wait(800);

@@ -1,6 +1,7 @@
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ClipboardPlus, CheckCircle2, EyeOff, RotateCcw, Microscope } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { ChangedBy } from '../components/Activity';
 import { Can } from '../lib/auth';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time, enc } from '../lib/format';
@@ -37,6 +38,8 @@ export default function ErrorGroup() {
           </div>
           <div className="mt-1.5 text-[13.5px]">{g.message}</div>
           <div className="text-mute mt-1 text-[12px]">{g.service} · {g.operation ? <OpName name={g.operation} /> : 'no operation'} · fingerprint <span className="mono">{g.fingerprint}</span></div>
+          {/* 0.27.4: who changed its status, and when. */}
+          <ChangedBy key={g.status} target={`error:${g.fingerprint}`} className="mt-1" />
         </div>
         <div className="flex gap-2 shrink-0">
           {inv?.group && <button className="btn btn-primary" onClick={() => nav(link(`/investigations/${inv.group!.groupId}`))}><Microscope size={13} />Investigate</button>}

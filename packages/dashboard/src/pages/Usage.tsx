@@ -303,7 +303,7 @@ function ByProject({ report }: { report: UsageReport }) {
 
 interface AiLimits {
   perQuestion: number; perHour: number; daily: number | null; monthly: number | null; budgetUnit: 'tokens' | 'usd';
-  prices: { input: number | null; output: number | null }; thresholds: number[]; notify: string; historyTurns: number;
+  prices: { input: number | null; output: number | null }; thresholds: number[]; notify: string; historyTurns: number; perPersonDaily: number | null;
 }
 interface AiSum { input: number; output: number; questions: number; tokens: number; cost: number | null }
 interface AiReport {
@@ -311,6 +311,8 @@ interface AiReport {
   spent: { month: number; today: number }; pct: { month: number | null; today: number | null };
   blocked: { kind: string; error: string } | null; notified: number[];
   byModel: (AiSum & { name: string })[]; byProject: (AiSum & { name: string })[]; resetsAt: number;
+  /** 0.27.4: this month per person; `today` against the per-person daily share. */
+  byPerson?: (AiSum & { userId: number; name: string; today: number })[];
 }
 const dollars = (n: number | null | undefined) => (n == null ? null : `$${n < 1 ? n.toFixed(n < 0.01 ? 4 : 2) : n.toFixed(2)}`);
 const str = (n: number | null | undefined) => (n == null ? '' : String(n));
@@ -327,7 +329,7 @@ function AskObzeriUsage() {
     setF({
       perQuestion: str(l.perQuestion), perHour: str(l.perHour), historyTurns: str(l.historyTurns), budgetUnit: l.budgetUnit,
       daily: str(l.daily), monthly: str(l.monthly), priceIn: str(l.prices.input), priceOut: str(l.prices.output),
-      thresholds: l.thresholds.join(', '), notify: l.notify,
+      thresholds: l.thresholds.join(', '), notify: l.notify, perPersonDaily: str(l.perPersonDaily),
     });
   }, [data]);
   if (error) return <ErrorBox error={error} />;
@@ -340,7 +342,7 @@ function AskObzeriUsage() {
     try {
       await api('/api/ai/usage', { method: 'PUT', json: {
         perQuestion: f.perQuestion, perHour: f.perHour || 0, historyTurns: f.historyTurns, budgetUnit: f.budgetUnit,
-        daily: f.daily.trim() || null, monthly: f.monthly.trim() || null,
+        daily: f.daily.trim() || null, monthly: f.monthly.trim() || null, perPersonDaily: (f.perPersonDaily ?? '').trim() || null,
         prices: { input: f.priceIn.trim() || null, output: f.priceOut.trim() || null },
         thresholds: f.thresholds.split(/[\s,%]+/).filter(Boolean).map(Number), notify: f.notify,
       } });
@@ -410,13 +412,15 @@ function AskObzeriUsage() {
           <Field label={`Monthly budget${f.budgetUnit === 'usd' ? ' ($)' : ''}`} hint="Empty: none. Resets on the 1st.">
             <Input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.monthly ?? ''} onChange={set('monthly')} />
           </Field>
+          <Field label={`Daily share per person${f.budgetUnit === 'usd' ? ' ($)' : ''}`} hint="What one person may use a day. Empty: no limit.">
+            <Input className="input h-8 w-full" inputMode="decimal" placeholder="No limit" value={f.perPersonDaily ?? ''} onChange={set('perPersonDaily')} />
+          </Field>
           <Field label="Price per million input tokens ($)" hint="From your provider's price list for this model.">
             <Input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceIn ?? ''} onChange={set('priceIn')} />
           </Field>
           <Field label="Price per million output tokens ($)">
             <Input className="input h-8 w-full" inputMode="decimal" placeholder="—" value={f.priceOut ?? ''} onChange={set('priceOut')} />
           </Field>
-          <div />
           <Field label="Notify at, % of the monthly budget (up to five)">
             <Input className="input h-8 w-full" placeholder="50, 80, 100" value={f.thresholds ?? ''} onChange={set('thresholds')} />
           </Field>
@@ -430,6 +434,28 @@ function AskObzeriUsage() {
         </div>
         {err && <div className="text-[12.5px]" style={{ color: '#f2a0a0' }}>{err}</div>}
 
+        {/* 0.27.4: who asks how much. */}
+        {d.byPerson && d.byPerson.length > 0 && (
+          <div className="text-[12.5px]">
+            <div className="text-[11.5px] text-mute mb-1">By person, this month</div>
+            <table className="w-full">
+              <thead><tr className="text-mute text-left text-[11.5px]"><th className="font-normal py-1">Person</th><th className="font-normal text-right">Questions</th><th className="font-normal text-right">Tokens</th>{d.byPerson.some((r) => r.cost != null) && <th className="font-normal text-right">Cost</th>}<th className="font-normal text-right w-[220px]">Today{l.perPersonDaily != null ? ', of the daily share' : ''}</th></tr></thead>
+              <tbody>{d.byPerson.map((r) => (
+                <tr key={r.userId} className="border-t border-line">
+                  <td className="py-1.5">{r.name}</td>
+                  <td className="text-right tabular-nums text-ink2">{r.questions}</td>
+                  <td className="text-right tabular-nums text-ink2">{events(r.tokens)}</td>
+                  {d.byPerson!.some((x) => x.cost != null) && <td className="text-right tabular-nums text-ink2">{dollars(r.cost) ?? '—'}</td>}
+                  <td className="text-right">
+                    {l.perPersonDaily != null
+                      ? <div className="inline-flex items-center gap-2 w-[200px]"><div className="flex-1"><UsageBar used={r.today} included={l.perPersonDaily} height={6} /></div><span className="tabular-nums text-ink2 text-[11.5px] w-[38px] text-right">{Math.min(999, Math.round((r.today / l.perPersonDaily) * 100))}%</span></div>
+                      : <span className="tabular-nums text-ink2">{usd ? dollars(r.today) : events(r.today)}</span>}
+                  </td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
         {(d.byModel.length > 0 || d.byProject.length > 1) && (
           <div className="grid grid-cols-1 @3xl:grid-cols-2 gap-4 text-[12.5px]">
             {[['By model', d.byModel], ['By project', d.byProject]].filter(([, rows]) => (rows as unknown[]).length > 0).map(([title, rows]) => (

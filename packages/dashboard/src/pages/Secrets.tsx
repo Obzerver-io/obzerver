@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck, ExternalLink, FileCode2 } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { ChangedBy } from '../components/Activity';
 import { Can } from '../lib/auth';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time } from '../lib/format';
@@ -58,6 +59,7 @@ export default function Secrets() {
                     {detail.data.status !== 'open' && <button className="btn btn-ghost h-7" onClick={() => setGroupStatus(detail.data.fingerprint, 'open')}>Reopen</button>}</Can>
                     {detail.data.issueId && <button className="btn btn-ghost h-7" onClick={() => nav(link(`/issues/${detail.data.issueId}`))}><ExternalLink size={12} />Issue #{detail.data.issueId}</button>}
                   </div>
+                  <ChangedBy key={detail.data.status} target={`secret:${detail.data.fingerprint}`} />
                 </div>
               </div>
               <div>

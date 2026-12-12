@@ -30,16 +30,18 @@ export interface AiLimits {
   notify: string;
   /** Earlier turns sent with each question (each side counts as one). */
   historyTurns: number;
+  /** 0.27.4: what one person may use per UTC day, in budgetUnit; null = no limit per person. */
+  perPersonDaily: number | null;
 }
 
 export const DEFAULT_LIMITS: AiLimits = {
   perQuestion: 150_000, perHour: 30, daily: null, monthly: null, budgetUnit: 'tokens',
-  prices: { input: null, output: null }, thresholds: [50, 80, 100], notify: '', historyTurns: 6,
+  prices: { input: null, output: null }, thresholds: [50, 80, 100], notify: '', historyTurns: 6, perPersonDaily: null,
 };
 /** Each earlier turn is cut to this many characters before it is sent again. */
 export const HISTORY_CHARS = 1500;
 
-export type AiBlock = { status: number; error: string; kind: 'rate' | 'daily' | 'monthly'; retryAfter?: number };
+export type AiBlock = { status: number; error: string; kind: 'rate' | 'daily' | 'monthly' | 'person'; retryAfter?: number };
 
 const DAY = 86400000;
 
@@ -47,7 +49,10 @@ export class AiMeter {
   private limiter: RateLimiter | null = null;
   private limiterRate = -1;
 
-  constructor(private root: Db, private opts: { log?: (m: string) => void; email?: (to: string, subject: string, text: string) => Promise<void> } = {}) {}
+  constructor(private root: Db, private opts: { log?: (m: string) => void; email?: (to: string, subject: string, text: string) => Promise<void> } = {}) {
+    // 0.27.4: the same counts per person (signed-in questions only).
+    root.exec('CREATE TABLE IF NOT EXISTS ai_usage_person_daily (day TEXT NOT NULL, user_id INTEGER NOT NULL, questions INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, user_id))');
+  }
 
   limits(): AiLimits {
     let s: Partial<AiLimits> = {};
@@ -75,6 +80,7 @@ export class AiMeter {
       next.budgetUnit = patch.budgetUnit;
     }
     if (patch.daily !== undefined) next.daily = num(patch.daily, 'The daily budget');
+    if (patch.perPersonDaily !== undefined) next.perPersonDaily = num(patch.perPersonDaily, 'The daily budget per person');
     if (patch.monthly !== undefined) next.monthly = num(patch.monthly, 'The monthly budget');
     if (patch.prices) next.prices = { input: num(patch.prices.input, 'The input price'), output: num(patch.prices.output, 'The output price') };
     if (patch.thresholds !== undefined) {
@@ -84,7 +90,7 @@ export class AiMeter {
     }
     if (patch.notify !== undefined) next.notify = String(patch.notify || '').slice(0, 1000);
     if (patch.historyTurns !== undefined) next.historyTurns = Math.max(0, Math.min(20, Math.round(Number(patch.historyTurns) || 0)));
-    if (next.budgetUnit === 'usd' && (next.daily != null || next.monthly != null) && !this.priced(next)) {
+    if (next.budgetUnit === 'usd' && (next.daily != null || next.monthly != null || next.perPersonDaily != null) && !this.priced(next)) {
       throw new Error('Dollar budgets need both prices (USD per million input and output tokens)');
     }
     setSetting(this.root, 'ai_limits', JSON.stringify(next));
@@ -111,11 +117,21 @@ export class AiMeter {
   today(now = Date.now()) { const d = dayKey(now); return this.sum(d, d); }
   month(now = Date.now()) { return this.sum(`${monthKey(now)}-01`); }
 
-  /** Why a new question can't start right now, or null. `who` identifies the signed-in browser. */
-  check(who: string, now = Date.now()): AiBlock | null {
+  /** One person's use today. */
+  personToday(userId: number, now = Date.now()): Tokens & { questions: number } {
+    const r = this.root.get<{ i: number; o: number; q: number }>('SELECT input i, output o, questions q FROM ai_usage_person_daily WHERE day = ? AND user_id = ?', dayKey(now), userId);
+    return { input: r?.i ?? 0, output: r?.o ?? 0, questions: r?.q ?? 0 };
+  }
+
+  /** Why a new question can't start right now, or null. `who` identifies the signed-in browser; `userId` the person. */
+  check(who: string, now = Date.now(), userId: number | null = null): AiBlock | null {
     const l = this.limits();
     const budget = this.overBudget(now, l);
     if (budget) return budget;
+    if (userId != null && l.perPersonDaily != null && this.spend(this.personToday(userId, now), l) >= l.perPersonDaily) {
+      const share = l.budgetUnit === 'usd' ? `$${l.perPersonDaily.toFixed(2)}` : `${Math.round(l.perPersonDaily).toLocaleString('en-US')} tokens`;
+      return { status: 402, kind: 'person', error: `You've used your daily share of Ask Obzeri (${share}). It's back at 00:00 UTC, or an admin can raise it in Usage → Ask Obzeri.` };
+    }
     if (l.perHour > 0) {
       if (this.limiterRate !== l.perHour || !this.limiter) {
         this.limiter = new RateLimiter({ capacity: l.perHour, perSecond: l.perHour / 3600 });
@@ -143,7 +159,12 @@ export class AiMeter {
   }
 
   /** Count one model call as it happens (so a stopped question still counts). */
-  record(project: string, model: string, t: Tokens, question: boolean, now = Date.now()): void {
+  record(project: string, model: string, t: Tokens, question: boolean, now = Date.now(), userId: number | null = null): void {
+    if (userId != null) {
+      this.root.run(`INSERT INTO ai_usage_person_daily(day, user_id, questions, input, output) VALUES(?, ?, ?, ?, ?)
+        ON CONFLICT(day, user_id) DO UPDATE SET questions = questions + excluded.questions, input = input + excluded.input, output = output + excluded.output`,
+        dayKey(now), userId, question ? 1 : 0, Math.round(t.input), Math.round(t.output));
+    }
     this.root.run(`INSERT INTO ai_usage_daily(day, project, model, questions, input, output) VALUES(?, ?, ?, ?, ?, ?)
       ON CONFLICT(day, project, model) DO UPDATE SET questions = questions + excluded.questions, input = input + excluded.input, output = output + excluded.output`,
       dayKey(now), project, model, question ? 1 : 0, Math.round(t.input), Math.round(t.output));
@@ -178,7 +199,7 @@ export class AiMeter {
   }
 
   /** Everything the Usage page shows for the assistant. */
-  report(now = Date.now()) {
+  report(now = Date.now(), nameOf: (id: number) => string | null = () => null) {
     const l = this.limits();
     const month = this.month(now);
     const today = this.today(now);
@@ -203,6 +224,13 @@ export class AiMeter {
       spent, pct: { month: l.monthly ? (spent.month / l.monthly) * 100 : null, today: l.daily ? (spent.today / l.daily) * 100 : null },
       blocked: block ? { kind: block.kind, error: block.error } : null, notified: this.notified(now),
       daily, byProject: group('project'), byModel: group('model'), resetsAt: nextMonth(now),
+      // 0.27.4: this month per person, and today's use against the per-person share.
+      byPerson: this.root.all<{ user_id: number; q: number; i: number; o: number }>('SELECT user_id, SUM(questions) q, SUM(input) i, SUM(output) o FROM ai_usage_person_daily WHERE day >= ? GROUP BY user_id', from)
+        .map((r) => {
+          const t = { input: r.i, output: r.o };
+          const td = this.personToday(r.user_id, now);
+          return { userId: r.user_id, name: nameOf(r.user_id) ?? `Removed account #${r.user_id}`, questions: r.q, ...t, tokens: tokenTotal(t), cost: this.cost(t, l), today: this.spend(td, l) };
+        }).sort((a, b) => b.tokens - a.tokens),
     };
   }
 }

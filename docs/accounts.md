@@ -104,3 +104,40 @@ In Docker: `docker exec obzerver node dist/cli.js users reset dana@acme.io`.
 Read keys can't reach `/api/account` or `/api/team`.
 
 A request your role doesn't allow gets `403` with what it takes, for example `Your role (viewer) can't do this: it takes a member or above.`
+
+## Per person (0.27.4)
+
+### Your own MCP tokens
+
+**Account → MCP tokens.** Each person makes their own tokens for Claude Code, Cursor or any MCP client. A personal token:
+- acts as its person, with their role, in the projects they can see: add `?project=<slug>` to the MCP URL for one other than Default (one MCP server entry per project);
+- stops working when the account is disabled or removed, or the token is revoked;
+- shows when and where it was last used.
+
+The project's shared token (Integrations → MCP server) still works, but anyone who has it gets in: prefer personal ones.
+
+![Account → MCP tokens](screenshots/account.png)
+
+### Who did what
+
+Every change made through the dashboard or the API by a signed-in person is written down: who, when, in which project, and what, in words ("resolved an error", "rotated API key #3", "invited noa@acme.io as admin"). Refused and failed requests are not.
+
+- **On the page of the thing:** errors, secret leaks and issues say who last changed them: *Resolved by Dana Levi · 2h ago*.
+- **Settings → Activity** (owners and admins): every change in the last 7 days, by day, filtered by person or project.
+
+Kept for 90 days. A searchable, exportable audit log with the full history comes with Obzerver Plus.
+
+![Settings → Activity](screenshots/settings-activity.png)
+
+### Ask Obzeri per person
+
+- **Usage → Ask Obzeri → By person:** questions, tokens and cost this month, per person, and today's use.
+- **Daily share per person:** what one person may use a day (in tokens, or dollars with prices). Past it, they're told so until 00:00 UTC; the team's daily and monthly budgets still apply.
+- The conversation in a tab is cleared on sign-out, so the next person starts fresh.
+
+| Endpoint | |
+|---|---|
+| `GET /api/account/tokens`, `POST /api/account/tokens` (`{ name }`), `DELETE /api/account/tokens/:id` | Your MCP tokens |
+| `GET /api/activity` (`?user=`, `?project=`) | The last 7 days (owners and admins) |
+| `GET /api/activity/last?targets=error:<fp>,issue:<id>` | The latest change to each, in this project |
+

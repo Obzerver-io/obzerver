@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ShieldCheck, RefreshCw, Unlink } from 'lucide-react';
 import { api, useApi } from '../lib/api';
+import { ChangedBy } from '../components/Activity';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { time, tenantLink } from '../lib/format';
 import { Card, Spinner, ErrorBox, StateTag, KV, CopyButton, Field, Ago } from '../components/ui';
@@ -49,6 +50,7 @@ export default function IssueDetail() {
         <div>
           <div className="flex items-center gap-2.5"><span className="text-mute text-[19px]">#{data.id}</span><h1 className="text-[19px] font-semibold tracking-tight">{data.title}</h1></div>
           <div className="flex items-center gap-2 mt-1.5"><StateTag kind={ISSUE_STATUS[data.status]?.kind || 'neutral'}>{ISSUE_STATUS[data.status]?.label || data.status}</StateTag><span className="text-mute text-[12px]">opened <Ago ts={data.created} />{data.sourceType ? ` from ${data.sourceType}` : ''}</span>{sourceLink && <button className="link text-[12px]" onClick={() => nav(link(sourceLink))}>view source →</button>}</div>
+          <ChangedBy key={`${data.status}-${data.updated ?? ''}`} target={`issue:${data.id}`} className="mt-1" />
         </div>
         <div className="flex gap-2">
           <CopyButton text={summary} label="Copy summary" />

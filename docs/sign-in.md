@@ -52,7 +52,7 @@ Anyone else is told there is no account for their email, and to ask an admin for
 
 ## Your account
 
-On **Account**, everyone sees the providers they sign in with, and can **connect** another one (its email doesn't have to match: you are signed in, so it's you) or **disconnect** one. An account that signs in only through a provider can **set a password** without a current one. The last way to sign in can't be disconnected.
+An account that signs in only through a provider can **set a password** on **Account**, without a current one. (0.27.4 took the connect/disconnect list off Account: a provider is connected by signing in with it.)
 
 **Settings → Team** shows how each person signs in, for example *Password · Google*.
 

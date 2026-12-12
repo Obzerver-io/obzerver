@@ -16,6 +16,9 @@ import { isProjectRole, type ProjectRole, type Role } from './permissions.js';
 
 export type { Role, ProjectRole };
 export interface User { id: number; email: string; name: string; role: Role; created: number; lastLogin: number | null; disabled: boolean; projects: Record<string, ProjectRole>; password: boolean; signIns: string[] }
+/** 0.27.4: a personal MCP token. It acts as its person, with their role, in any project they can see. */
+export interface PersonalToken { id: number; name: string; prefix: string; created: number; lastUsed: number | null; lastProject: string | null }
+export const PAT_PREFIX = 'obz_pat_';
 export interface Identity { id: number; provider: string; email: string | null; created: number; lastUsed: number | null }
 export interface SessionInfo { id: string; created: number; lastSeen: number; expires: number; userAgent: string | null; ip: string | null; current: boolean }
 export interface Invite { id: number; email: string; role: Role; created: number; expires: number; createdBy: string | null }
@@ -43,6 +46,11 @@ CREATE TABLE IF NOT EXISTS user_identities (
   created INTEGER NOT NULL, last_used INTEGER, UNIQUE (provider, subject)
 );
 CREATE INDEX IF NOT EXISTS user_identities_user ON user_identities(user_id);
+CREATE TABLE IF NOT EXISTS personal_tokens (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL,
+  created INTEGER NOT NULL, last_used INTEGER, last_project TEXT
+);
+CREATE INDEX IF NOT EXISTS personal_tokens_user ON personal_tokens(user_id);
 CREATE TABLE IF NOT EXISTS user_tokens (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, email TEXT, user_id INTEGER, role TEXT,
   created INTEGER NOT NULL, expires INTEGER NOT NULL, used INTEGER, created_by INTEGER
@@ -135,6 +143,32 @@ export class Accounts {
     return this.get(id)!;
   }
 
+  // ---------------------------------------------------------------- personal MCP tokens (0.27.4)
+
+  /** A new token for this person; the plain token is returned once and only its hash is kept. */
+  createToken(userId: number, name: string, now = Date.now()): { token: string; info: PersonalToken } {
+    name = name.trim().slice(0, 60) || 'MCP';
+    if (this.tokens(userId).length >= 20) throw new AccountError('Up to 20 tokens per person: revoke one you no longer use.', 409);
+    const token = `${PAT_PREFIX}${crypto.randomBytes(24).toString('base64url')}`;
+    const id = Number(this.db.run('INSERT INTO personal_tokens(user_id, name, hash, prefix, created) VALUES(?, ?, ?, ?, ?)', userId, name, sha(token), token.slice(0, PAT_PREFIX.length + 6), now).lastId);
+    return { token, info: this.tokens(userId).find((t) => t.id === id)! };
+  }
+  tokens(userId: number): PersonalToken[] {
+    return this.db.all<{ id: number; name: string; prefix: string; created: number; last_used: number | null; last_project: string | null }>('SELECT id, name, prefix, created, last_used, last_project FROM personal_tokens WHERE user_id = ? ORDER BY created DESC', userId)
+      .map((r) => ({ id: r.id, name: r.name, prefix: r.prefix, created: r.created, lastUsed: r.last_used, lastProject: r.last_project }));
+  }
+  revokeToken(userId: number, id: number): boolean { return this.db.run('DELETE FROM personal_tokens WHERE id = ? AND user_id = ?', id, userId).changes > 0; }
+  /** The (enabled) person a token belongs to, noting when and where it was used. */
+  byToken(token: string, project: string, now = Date.now()): User | null {
+    if (!token.startsWith(PAT_PREFIX)) return null;
+    const r = this.db.get<{ id: number; user_id: number; last_used: number | null }>('SELECT id, user_id, last_used FROM personal_tokens WHERE hash = ?', sha(token));
+    if (!r) return null;
+    const u = this.get(r.user_id);
+    if (!u || u.disabled) return null;
+    if (!r.last_used || now - r.last_used > 60e3) this.db.run('UPDATE personal_tokens SET last_used = ?, last_project = ? WHERE id = ?', now, project, r.id);
+    return u;
+  }
+
   // ---------------------------------------------------------------- identities (0.27.3)
 
   /** The account a provider's person is linked to. */
@@ -204,6 +238,7 @@ export class Accounts {
     this.db.run("DELETE FROM user_tokens WHERE user_id = ? AND kind = 'reset'", userId);
     this.db.run('DELETE FROM project_roles WHERE user_id = ?', userId);
     this.db.run('DELETE FROM user_identities WHERE user_id = ?', userId);
+    this.db.run('DELETE FROM personal_tokens WHERE user_id = ?', userId);
     this.db.run('DELETE FROM users WHERE id = ?', userId);
   }
 

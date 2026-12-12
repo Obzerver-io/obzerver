@@ -40,6 +40,8 @@ export const ROLE_LABEL: Record<Role | ProjectRole, string> = { owner: 'Owner', 
 
 export async function signOut(): Promise<void> {
   try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* signed out anyway */ }
+  // 0.27.4: Ask Obzeri's conversation in this tab is the person's own: the next one to sign in starts fresh.
+  try { for (const k of Object.keys(sessionStorage)) if (k.startsWith('obz.ask.')) sessionStorage.removeItem(k); } catch { /* blocked */ }
   window.location.assign(`${import.meta.env.BASE_URL.replace(/\/$/, '')}/`);
 }
 
