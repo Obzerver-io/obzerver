@@ -2,7 +2,7 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut, Eye } from 'lucide-react';
+import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut, Eye, Menu, X } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
@@ -71,6 +71,46 @@ function NavBadge({ to, n, red }: { to: string; n: number; red: boolean }) {
 }
 
 /** Simple mode: a handful of places, named for what people want to know. */
+/** 0.28.3: phones and tablets (as NestJS Observe): below this width the sidebar is a drawer under a compact header. */
+const NARROW = '(max-width: 1023px)';
+export function useNarrow(): boolean {
+  const [n, setN] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(NARROW).matches);
+  useEffect(() => {
+    const mq = window.matchMedia?.(NARROW);
+    if (!mq) return;
+    const on = () => setN(mq.matches);
+    on(); mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, []);
+  return n;
+}
+
+/** The drawer's open state: closed on every navigation, on Escape, and when the screen gets wide again. */
+function useDrawer(narrow: boolean) {
+  const [open, setOpen] = useState(false);
+  const loc = useLocation();
+  useEffect(() => { setOpen(false); }, [loc.pathname, loc.search]);
+  useEffect(() => { if (!narrow) setOpen(false); }, [narrow]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    // The page behind doesn't scroll while the drawer is open.
+    document.documentElement.classList.add('drawer-open');
+    return () => { window.removeEventListener('keydown', onKey); document.documentElement.classList.remove('drawer-open'); };
+  }, [open]);
+  return { open, setOpen, toggle: () => setOpen((o) => !o) };
+}
+
+/** The compact header's menu button (narrow screens only). */
+function MenuButton({ open, onClick }: { open: boolean; onClick: () => void }) {
+  return (
+    <button type="button" className="btn btn-ghost h-9 w-9 !px-0 justify-center narrow-only" onClick={onClick} aria-label={open ? 'Close the menu' : 'Open the menu'} aria-expanded={open} aria-controls="sidebar">
+      {open ? <X size={18} /> : <Menu size={18} />}
+    </button>
+  );
+}
+
 const SIMPLE_NAV = [
   { to: '/', label: 'Home', hint: 'Is my app healthy?', Icon: HeartPulse, end: true },
   { to: '/alerts', label: 'Alerts', hint: 'What broke, and who gets told', Icon: Bell, badge: 'simpleAlerts' },
@@ -172,10 +212,14 @@ function SimpleLayout() {
   const link = useLinkQS();
   const { setMode } = useMode();
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
+  const narrow = useNarrow();
+  const drawer = useDrawer(narrow);
   const badge = (win.meta?.unreadAlerts || 0) + (win.meta?.openSecrets || 0);
+  const ranges = narrow || askOpen;
   return (
     <div className="flex h-full simple">
-      <aside className="w-[220px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14]">
+      {drawer.open && <div className="drawer-overlay" onClick={() => drawer.setOpen(false)} aria-hidden />}
+      <aside id="sidebar" className={`sidebar w-[220px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14] ${drawer.open ? 'open' : ''}`}>
         {/* Same proportions as the brand banner: word at 0.73× the mark, gap 0.2×. */}
         <div className="h-[56px] flex items-center gap-1.5 px-4 border-b border-line">
           <Logo size={28} />
@@ -200,16 +244,21 @@ function SimpleLayout() {
           </button>
         </nav>
         <div className="p-3 border-t border-line">
+          <NavLink to={link('/settings')} className={({ isActive }) => `narrow-only flex items-center gap-3 h-[40px] px-3 mb-2 rounded-lg text-[14px] ${isActive ? 'bg-[#1f1f2a] text-ink font-medium' : 'text-ink2'}`}>
+            <Settings size={17} /><span className="flex-1">Settings</span>
+          </NavLink>
           <button className="w-full text-left rounded-lg border border-line hover:border-line2 bg-[#121219] px-3 py-2.5 group" onClick={() => setMode('advanced')}>
             <div className="text-[12.5px] font-medium flex items-center gap-1.5">Need every detail? <ArrowRight size={13} className="text-mute group-hover:text-ink transition-transform group-hover:translate-x-0.5" /></div>
             <div className="text-[11.5px] text-mute mt-0.5 leading-snug">Advanced mode has traces, queries, the profiler, releases and more.</div>
           </button>
         </div>
       </aside>
-      <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen ? 480 : 0 }}>
-        <header className="h-[56px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14]">
-          <ModeToggle />
+      <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen && !narrow ? 480 : 0 }}>
+        <header className="h-[56px] shrink-0 border-b border-line flex items-center gap-3 px-5 bg-[#0e0e14] app-header">
+          <span className="narrow-only shrink-0"><Logo size={26} /></span>
+          <ModeToggle compact={narrow} />
           <div className="flex-1" />
+          <div className="filters contents">
           <EnvPicker tall />
           {(apps.length > 1 || win.service) && (
             <Select className="select h-8" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="App">
@@ -218,7 +267,7 @@ function SimpleLayout() {
             </Select>
           )}
           {win.service && <AppFrameworks app={win.service} web />}
-          {askOpen ? (
+          {ranges ? (
             <Select className="select h-8" value={SIMPLE_RANGES.some((r) => r.id === win.range) ? win.range : ''} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
               {!SIMPLE_RANGES.some((r) => r.id === win.range) && <option value="">{win.range === 'custom' ? 'Custom' : win.range}</option>}
               {SIMPLE_RANGES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
@@ -228,17 +277,34 @@ function SimpleLayout() {
               {SIMPLE_RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
             </div>
           )}
-          <ConnectButton noApps={!win.meta?.services?.length} compact={askOpen} tall />
-          <button className={`btn ask-btn h-8 ${askOpen ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
-            <Sparkles size={14} className="text-brand" />{!askOpen && 'Ask Obzeri'}
+          </div>
+          <span className="wide-only"><ConnectButton noApps={!win.meta?.services?.length} compact={askOpen} tall /></span>
+          <button className={`btn ask-btn h-8 ${askOpen || narrow ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
+            <Sparkles size={14} className="text-brand" />{!askOpen && !narrow && 'Ask Obzeri'}
           </button>
-          <button className="btn btn-ghost h-8 px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={14} /></button>
-          <NavLink to={link('/settings')} className="btn btn-ghost h-8 px-2" title="Settings" aria-label="Settings"><Settings size={14} /></NavLink>
+          <button className="btn btn-ghost h-8 px-2 wide-only" onClick={win.refresh} title="Refresh"><RefreshCw size={14} /></button>
+          <NavLink to={link('/settings')} className="btn btn-ghost h-8 px-2 wide-only" title="Settings" aria-label="Settings"><Settings size={14} /></NavLink>
+          <MenuButton open={drawer.open} onClick={drawer.toggle} />
         </header>
+        {/* Narrow screens: what the page shows, on a row of its own that scrolls sideways. */}
+        {narrow && (
+          <div className="filter-row">
+            <EnvPicker tall />
+            {(apps.length > 1 || win.service) && (
+              <Select className="select h-8" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="App">
+                <option value="">All apps</option>
+                {apps.map((s) => <option key={s.id} value={s.id}>{s.id}</option>)}
+              </Select>
+            )}
+            <div className="seg seg-lg">
+              {SIMPLE_RANGES.map((r) => <button key={r.id} className={win.range === r.id ? 'on' : ''} onClick={() => win.setRange(r.id)}>{r.label}</button>)}
+            </div>
+          </div>
+        )}
         <UsageBanner />
         <ViewerBanner />
         <main className="flex-1 overflow-y-auto @container">
-          <div className="max-w-[1240px] mx-auto px-6 py-6"><Outlet /></div>
+          <div className="max-w-[1240px] mx-auto px-6 py-6 page-pad"><Outlet /></div>
         </main>
         <AskPanel open={askOpen} onClose={() => setAskOpen(false)} pending={pending} onPending={clearPending} simple />
       </div>
@@ -253,6 +319,8 @@ function AdvancedLayout() {
   const nav = useNavigate();
   const [traceQ, setTraceQ] = useState('');
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
+  const narrow = useNarrow();
+  const drawer = useDrawer(narrow);
   const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, secrets: win.meta?.openSecrets || 0, anomalies: win.meta?.openAnomalies || 0 };
   // Features (LLM calls, SQL Server) appear once the project uses them, and while you are on their page.
   const here = useLocation().pathname;
@@ -268,7 +336,8 @@ function AdvancedLayout() {
   }, []);
   return (
     <div className="flex h-full">
-      <aside className="w-[214px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14]">
+      {drawer.open && <div className="drawer-overlay" onClick={() => drawer.setOpen(false)} aria-hidden />}
+      <aside id="sidebar" className={`sidebar w-[214px] shrink-0 border-r border-line flex flex-col bg-[#0e0e14] ${drawer.open ? 'open' : ''}`}>
         <div className="h-[52px] flex items-center gap-2 px-4 border-b border-line">
           <Logo size={28} />
           <div className="flex flex-col gap-[5px]">
@@ -300,6 +369,14 @@ function AdvancedLayout() {
           ))}
         </nav>
         <div className="px-2 py-2 border-t border-line flex flex-col gap-0.5">
+          {/* Narrow screens: what the header has no room for. */}
+          <div className="narrow-only flex items-center gap-2 pb-2 mb-1 border-b border-line">
+            <ConnectButton noApps={!win.meta?.services?.length} compact={false} />
+            <button className="btn" onClick={() => win.setLive(!win.live)} title="Auto-refresh every 30s">
+              <span className={`w-1.5 h-1.5 rounded-full ${win.live && win.range !== 'custom' ? 'live-dot' : ''}`} style={{ background: win.live && win.range !== 'custom' ? '#0ca30c' : '#55556a' }} />
+              {win.live && win.range !== 'custom' ? 'Live' : 'Paused'}
+            </button>
+          </div>
           <NavLink to={link('/integrations')} className={({ isActive }) => `flex items-center gap-2.5 h-[30px] px-2 rounded-md text-[12.8px] ${isActive ? 'bg-[#1d1d27] text-ink' : 'text-ink2 hover:bg-[#16161e]'}`}>
             <Plug size={15} /> Integrations
           </NavLink>
@@ -313,30 +390,32 @@ function AdvancedLayout() {
           <AccountChip />
         </div>
       </aside>
-      <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen ? 480 : 0 }}>
+      <div className="flex-1 min-w-0 flex flex-col transition-[margin] duration-150" style={{ marginRight: askOpen && !narrow ? 480 : 0 }}>
         {/* Two rows: search and actions on top, then what the page shows (environment, app, time). */}
         <header className="shrink-0 border-b border-line bg-[#0e0e14]">
-          <div className="h-[52px] flex items-center gap-3 px-5">
-            <ModeToggle />
-            <form className="relative flex-1 min-w-[200px] max-w-[560px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
+          <div className="h-[52px] flex items-center gap-3 px-5 app-header">
+            <span className="narrow-only shrink-0"><Logo size={26} /></span>
+            <ModeToggle compact={narrow} />
+            <form className="relative flex-1 min-w-0 sm:min-w-[200px] max-w-[560px]" onSubmit={(e) => { e.preventDefault(); const q = traceQ.trim(); if (!q) return; nav(link(/^[0-9a-f]{32}$/i.test(q) ? `/traces/${q.toLowerCase()}` : `/traces?q=${encodeURIComponent(q)}`)); setTraceQ(''); }}>
               <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" />
               <Input id="global-search" className="input pl-8 pr-7 w-full" placeholder="Trace id, path, user, error…" value={traceQ} onChange={(e) => setTraceQ(e.target.value)} />
-              {!traceQ && <span className="kbd absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">/</span>}
+              {!traceQ && !narrow && <span className="kbd absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">/</span>}
             </form>
-            <div className="flex-1" />
+            <div className="flex-1 wide-only" />
             {/* With the panel open the bar is narrower: the button keeps only its icon (the panel says what it is). */}
-            <ConnectButton noApps={!win.meta?.services?.length} compact={askOpen} />
-            <button className={`btn ask-btn ${askOpen ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
-              <Sparkles size={13} className="text-brand" />{!askOpen && 'Ask Obzeri'}
+            <span className="wide-only"><ConnectButton noApps={!win.meta?.services?.length} compact={askOpen} /></span>
+            <button className={`btn ask-btn ${askOpen || narrow ? 'on px-2' : ''}`} onClick={() => setAskOpen((o) => !o)} title="Ask Obzeri (⌘I / Ctrl+I)" aria-label="Ask Obzeri" aria-pressed={askOpen}>
+              <Sparkles size={13} className="text-brand" />{!askOpen && !narrow && 'Ask Obzeri'}
             </button>
-            <button className="btn" onClick={() => win.setLive(!win.live)} title="Auto-refresh every 30s">
+            <button className="btn wide-only" onClick={() => win.setLive(!win.live)} title="Auto-refresh every 30s">
               <span className={`w-1.5 h-1.5 rounded-full ${win.live && win.range !== 'custom' ? 'live-dot' : ''}`} style={{ background: win.live && win.range !== 'custom' ? '#0ca30c' : '#55556a' }} />
               {win.live && win.range !== 'custom' ? 'Live' : 'Paused'}
             </button>
-            <button className="btn px-2" onClick={win.refresh} title="Refresh"><RefreshCw size={13} /></button>
+            <button className="btn px-2 wide-only" onClick={win.refresh} title="Refresh"><RefreshCw size={13} /></button>
+            <MenuButton open={drawer.open} onClick={drawer.toggle} />
           </div>
-          <div className="h-[42px] flex items-center gap-2.5 px-5 border-t border-[#1b1b24] bg-[#0c0c11]">
-            <span className="text-[11px] uppercase tracking-wider text-mute font-semibold mr-1">Showing</span>
+          <div className="h-[42px] flex items-center gap-2.5 px-5 border-t border-[#1b1b24] bg-[#0c0c11] filter-row-adv">
+            <span className="text-[11px] uppercase tracking-wider text-mute font-semibold mr-1 wide-only">Showing</span>
             <EnvPicker />
             <Select className="select" value={win.service} onChange={(e) => win.setService(e.target.value)} aria-label="Application">
               <option value="">All applications</option>
@@ -344,8 +423,8 @@ function AdvancedLayout() {
             </Select>
             {win.service && <AppFrameworks app={win.service} />}
             <ScopePicker />
-            <div className="flex-1" />
-            {askOpen ? (
+            <div className="flex-1 wide-only" />
+            {askOpen || narrow ? (
               // Narrow bar while the assistant is open: the same ranges as a compact list.
               <Select className="select w-[74px]" value={win.range === 'custom' ? '' : win.range} onChange={(e) => e.target.value && win.setRange(e.target.value)} aria-label="Time range">
                 {win.range === 'custom' && <option value="">custom</option>}
@@ -362,7 +441,7 @@ function AdvancedLayout() {
         <UsageBanner />
         <ViewerBanner />
         <main className="flex-1 overflow-y-auto @container">
-          <div className="max-w-[1500px] mx-auto px-5 py-5"><Outlet /></div>
+          <div className="max-w-[1500px] mx-auto px-5 py-5 page-pad"><Outlet /></div>
         </main>
         <AskPanel open={askOpen} onClose={() => setAskOpen(false)} pending={pending} onPending={clearPending} />
       </div>

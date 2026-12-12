@@ -2,6 +2,20 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.28.3
+
+The dashboard on phones and tablets.
+
+### Changed
+- **Below 1024px wide** (phones, tablets, a narrow window), the dashboard works the way NestJS Observe's does:
+  - A compact header: the logo, the Simple/Advanced switch, search (Advanced), Ask Obzeri and a menu button.
+  - The sidebar becomes a drawer under the header, with a dark overlay. It's full width on phones, and closes when you pick a page, tap outside or press Escape.
+  - What the page shows (environment, app, tenant, time range) gets a row of its own that scrolls sideways.
+  - Connect an app, Live/Paused and Settings move into the drawer.
+  - Ask Obzeri takes the whole screen.
+- **Pages fit the screen:** less padding; page and card headers put their actions and legends under the title; segmented controls, tab strips and wide tables scroll sideways inside their card instead of widening the page.
+- Above 1024px nothing changes.
+
 ## v0.28.2
 
 The audit log, in Obzerver Plus.

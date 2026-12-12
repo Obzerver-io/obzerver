@@ -60,10 +60,10 @@ export default function SettingsPage() {
     <div className="flex flex-col gap-4">
       <PageHeader icon={<SettingsIcon size={18} className="text-brand" />} title="Settings" sub={`Collector at ${serverOrigin(data.endpoint)} · data kept for ${data.retentionDays} days${data.accounts ? ' · sign-in with accounts' : data.passwordProtected ? ' · dashboard password protected' : ''}`}
         right={<Link to={link('/projects')} className="text-[12px] text-ink2 hover:text-ink">Settings for project <b className="text-ink">{project?.name ?? '…'}</b></Link>} />
-      <div className="flex gap-1 border-b border-line -mt-1" role="tablist" aria-label="Settings">
+      <div className="tab-strip flex gap-1 border-b border-line -mt-1" role="tablist" aria-label="Settings">
         {tabs.map(({ id, label, Icon, count }) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => open(id)}
-            className={`flex items-center gap-2 h-10 px-3.5 -mb-px border-b-2 text-[13px] font-medium transition-colors ${tab === id ? 'border-brand text-ink' : 'border-transparent text-ink2 hover:text-ink hover:border-line2'}`}>
+            className={`flex items-center gap-2 h-10 px-3.5 -mb-px border-b-2 text-[13px] whitespace-nowrap shrink-0 font-medium transition-colors ${tab === id ? 'border-brand text-ink' : 'border-transparent text-ink2 hover:text-ink hover:border-line2'}`}>
             <Icon size={14} className={tab === id ? 'text-brand' : 'text-mute'} />{label}
             {count != null && count > 0 && <span className={`text-[11px] px-1.5 rounded-full tabular-nums ${tab === id ? 'bg-[rgba(255,61,127,.18)] text-ink' : 'bg-[#1d1d27] text-mute'}`}>{count}</span>}
           </button>

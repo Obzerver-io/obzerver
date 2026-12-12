@@ -146,3 +146,56 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 [data-sonner-toast][data-type='warning'] [data-icon] { color: #f5b942; }
 [data-sonner-toast][data-type='info'] [data-icon] { color: #5b9dff; }
 [data-sonner-toast] [data-description] { color: var(--color-ink2) !important; }
+
+/* 0.28.3: phones and tablets. Below 1024px the sidebar is a drawer under a compact header (as NestJS Observe); what
+   the page shows (environment, app, tenant, time) moves to a row of its own that scrolls sideways; pages get less padding. */
+@media (min-width: 1024px) {
+  .narrow-only { display: none !important; }
+}
+@media (max-width: 1023px) {
+  .wide-only { display: none !important; }
+  .app-header { gap: 8px !important; padding-left: 12px !important; padding-right: 8px !important; position: relative; z-index: 52; }
+  .app-header .filters { display: none !important; }
+  .sidebar { position: fixed; z-index: 51; top: 52px; bottom: 0; left: 0; width: min(320px, 86vw) !important;
+    transform: translateX(-100%); visibility: hidden; transition: transform .25s ease-in-out, visibility .25s; box-shadow: 0 0 60px rgba(0, 0, 0, .7); }
+  .sidebar.open { transform: none; visibility: visible; }
+  /* The compact header keeps the logo; the drawer starts under it. */
+  .sidebar > div:first-child { display: none; }
+  .simple .sidebar { top: 56px; }
+  /* Plain tables (settings, investigations) scroll sideways inside their card. */
+  .card table:not(.tbl), main :not(.overflow-auto) > table.tbl { display: block; overflow-x: auto; max-width: 100%; }
+  /* Bigger targets to tap. */
+  .sidebar nav a, .sidebar > div a { min-height: 40px; font-size: 14px; }
+  .drawer-overlay { position: fixed; inset: 0; z-index: 50; background: rgba(6, 6, 10, .62); backdrop-filter: blur(2px); animation: fade-in .2s ease-out; }
+  html.drawer-open, html.drawer-open body { overflow: hidden; }
+  /* Ask Obzeri takes the whole screen, over the header. */
+  aside[aria-label="Ask Obzeri"] { z-index: 70 !important; width: 100vw !important; padding-top: env(safe-area-inset-top); }
+  .filter-row, .filter-row-adv { display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 12px !important; overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none; border-bottom: 1px solid var(--color-line); background: #0c0c11; flex-shrink: 0; }
+  .filter-row-adv { border-bottom: 0; }
+  .filter-row::-webkit-scrollbar, .filter-row-adv::-webkit-scrollbar { display: none; }
+  .filter-row > *, .filter-row-adv > * { flex-shrink: 0; }
+  /* A page's title and its actions: the actions drop under the title. */
+  .page-header { flex-wrap: wrap; align-items: flex-start; }
+  .page-header-right { flex-wrap: wrap; max-width: 100%; flex-shrink: 1 !important; }
+  /* Segmented controls and tab strips scroll sideways instead of widening the page. */
+  main .seg { max-width: 100%; min-width: 0; flex-shrink: 1; overflow-x: auto; scrollbar-width: none; }
+  main .seg button { flex-shrink: 0; white-space: nowrap; }
+  .tab-strip { overflow-x: auto; scrollbar-width: none; }
+  /* Card headers: the legend or the card's actions go under the title. */
+  .card-h { flex-wrap: wrap; row-gap: 6px; }
+  .card-h > * { min-width: 0; max-width: 100%; }
+  .card-h > div:last-child { flex-wrap: wrap; }
+  /* Toolbars with a segmented control, and rows of buttons, wrap. */
+  main .flex:has(> .seg), main .flex:has(> .btn ~ .btn) { flex-wrap: wrap; }
+  .tab-strip::-webkit-scrollbar, main .seg::-webkit-scrollbar { display: none; }
+  .page-pad { padding: 14px 12px calc(28px + env(safe-area-inset-bottom)) !important; }
+  /* Wide tables scroll inside their card instead of pushing the page sideways. */
+  .card { max-width: 100%; }
+  .tbl { min-width: 560px; }
+  .overflow-x-auto { -webkit-overflow-scrolling: touch; }
+}
+@media (max-width: 640px) {
+  .sidebar { width: 100vw !important; }
+}
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }

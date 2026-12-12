@@ -19,12 +19,12 @@ export function Card({ title, sub, right, children, className = '', pad = true }
 /** No margin of its own: every page lays its header and cards out in a column with a gap. */
 export function PageHeader({ title, sub, right, icon }: { title: ReactNode; sub?: ReactNode; right?: ReactNode; icon?: ReactNode }) {
   return (
-    <div className="flex items-end justify-between gap-4">
+    <div className="page-header flex items-end justify-between gap-4">
       <div className="min-w-0">
         <h1 className="text-[19px] font-semibold tracking-tight flex items-center gap-2 min-w-0">{icon}<span className="truncate">{title}</span></h1>
         {sub && <div className="text-ink2 mt-1 text-[12.5px]">{sub}</div>}
       </div>
-      {right && <div className="flex items-center gap-2 shrink-0">{right}</div>}
+      {right && <div className="page-header-right flex items-center gap-2 shrink-0">{right}</div>}
     </div>
   );
 }

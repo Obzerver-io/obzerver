@@ -8,6 +8,8 @@
 
 **Free and Plus.** Obzerver is free for your team: the whole loop of seeing, understanding and fixing, AI included, with no limit on data. **Obzerver Plus** (a license and the `@obzerver/plus` package; Settings → Plus) adds what a company needs: months of history and trends, unlimited people and projects, enterprise sign-in and an audit log, tenant isolation, and Windows/IIS. Free has up to 10 accounts, 3 projects, 1 SLO and 1 status page per project and 30 days of history. Features marked ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) are Plus (since 0.28.1 their code is in the `@obzerver/plus` package). **[Free vs Plus →](docs/plus.md)**
 
+**On your phone (0.28.3):** below 1024px the dashboard has a compact header, the sidebar as a drawer, and pages that fit the screen. ![On a phone](docs/screenshots/mobile.png)
+
 Apps in other languages (Python, .NET, Java, Go…) and Next.js report through the official **OpenTelemetry** SDKs: see [Any language](#any-language-opentelemetry).
 
 Obzerver is modelled on the product shape of [NestJS Observe](https://www.observe.nestjs.com/), adapted to plain Express 4/5 and Fastify 4/5 apps and fully self-hosted. It is an independent project, not affiliated with NestJS.
