@@ -2,7 +2,7 @@
 
 **Free** has everything one team needs to know its app is healthy, find what broke and fix it, self-hosted, with no limit on data.
 
-**Plus** (coming in 0.28) is for running Obzerver as a company: more people and projects, history and trends over months, compliance, customers watching, enterprise sign-in, and Windows/IIS.
+**Plus** is for running Obzerver as a company: more people and projects, history and trends over months, compliance, customers watching, enterprise sign-in, and Windows/IIS.
 
 The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a company.**
 
@@ -15,7 +15,7 @@ The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a 
 | **Profiler** | The last 24 hours: a flame graph per route or job, hot functions | 30–90 days of history, **comparing releases**, always-on on every server, from an anomaly straight to its profile |
 | **SLOs** | 1 SLO | Unlimited, with error budgets and burn-rate alerts |
 | **Status pages** | 1 page, *Powered by Obzerver* | Unlimited, no branding, your own domain |
-| **History** | 14 days | 90–365 days |
+| **History** (and the baselines anomalies are judged against) | 30 days | 90–365 days |
 | **Alerts** | Email, Slack, webhooks | Microsoft Teams, PagerDuty, Opsgenie |
 | **Issue trackers** | Create a ticket in one click (GitHub, Linear, ClickUp, Trello) | **Two-way sync**, Jira |
 | **LLM calls** | Every call traced, with its tokens and cost | Provider billing sync, budgets, cost alerts |
@@ -25,6 +25,22 @@ The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a 
 | **Audit** | Settings → Activity, the last 7 days | A searchable, exportable **audit log**, 90 days and more |
 | **Windows and IIS** | — | IIS metrics and app-pool state, why pools recycled, HTTP.sys 503s, ASP.NET counters |
 
-Plus will be a signed license file and the `@obzerver/plus` package next to the free server: nothing to migrate, and your data stays on your servers.
+## How Plus works (0.28.0)
 
-Features marked ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) in the README and docs move to Plus in 0.28.
+Plus is the **`@obzerver/plus`** package installed next to the server, and a **signed license** for it. Nothing to migrate, and your data stays on your servers: the license is checked on the server, with nothing sent anywhere.
+
+1. Install `@obzerver/plus` where the server runs (or set `OBZERVER_PLUS_MODULE` to its path) and restart.
+2. Add the license in **Settings → Plus** (owners), or set `OBZERVER_LICENSE` (the text) or `OBZERVER_LICENSE_FILE` (a path).
+
+**Settings → Plus** shows the plan, and how much of each limit of Free is used.
+
+![Settings → Plus](screenshots/settings-plus.png)
+
+**Free's limits** (0.28.0): 10 accounts (pending invites count), 3 projects, 1 SLO and 1 status page per project, 30 days of history and baselines, *Powered by Obzerver* on status pages. Past a limit, the dashboard and API say so (`402`, with what lifts it); nothing that already exists is deleted or turned off.
+
+**Releases:**
+- **0.28.0:** the license, the package, and Free's limits.
+- **0.28.1:** the features that are only in Plus move into the package: the SQL Server collector, Profiler history and release comparison, LLM billing and budgets, tenant pages and isolation, identity (OIDC, join by domain, roles per project), AI governance, custom redaction rules, two-way ticket sync and Jira, and the audit log.
+- **0.28.2 and on:** Windows and IIS.
+
+Features marked ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) in the README and docs are, or are becoming, Plus.

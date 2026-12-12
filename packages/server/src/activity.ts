@@ -94,6 +94,8 @@ export const DESCRIBE: Record<string, Describe> = {
   'POST /api/team/:id': (p, b, who) => ({ text: b.role ? `made ${who(+p.id) ?? 'an account'} ${str(b.role)}` : `${b.disabled === true ? 'disabled' : 'enabled'} ${who(+p.id) ?? 'an account'}`, target: `user:${p.id}` }),
   'PUT /api/team/:id/projects': (p, b, who) => ({ text: `gave ${who(+p.id) ?? 'an account'} ${roleWord(b.role)} in ${str(b.project)}`, target: `user:${p.id}` }),
   'DELETE /api/team/:id': (p) => ({ text: 'removed an account', target: `user:${p.id}` }),
+  'PUT /api/plus/license': () => ({ text: 'added an Obzerver Plus license' }),
+  'DELETE /api/plus/license': () => ({ text: 'removed the Obzerver Plus license' }),
   // your own account
   'POST /api/account/tokens': (_p, b) => ({ text: `made a personal MCP token "${str(b.name) || 'MCP'}"` }),
   'DELETE /api/account/tokens/:id': () => ({ text: 'revoked a personal MCP token' }),

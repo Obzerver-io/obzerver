@@ -276,7 +276,7 @@ const HEADLINE: Record<ComponentStatus, string> = {
 const fmtDate = (ts: number): string => new Date(ts).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', hour12: false }) + ' UTC';
 
 /** A self-contained, server-rendered page: works without JavaScript and refreshes itself. */
-export function renderStatusHtml(v: ReturnType<typeof publicView>): string {
+export function renderStatusHtml(v: ReturnType<typeof publicView>, branding = true): string {
   const comp = v.components.map((c) => `
     <div class="comp">
       <div class="row"><span class="name">${esc(c.name)}</span><span class="st" style="color:${COLOR[c.status]}">${LABEL[c.status]}</span></div>
@@ -311,6 +311,6 @@ footer{margin-top:36px;font-size:12px;color:#a1a1aa;text-align:center}
 ${active.length ? `<h2>Active incidents</h2><div class="card">${active.map(incident).join('')}</div>` : ''}
 <div class="card">${comp || '<div class="comp small">No components yet.</div>'}</div>
 <h2>Past incidents</h2>${past.length ? `<div class="card">${past.map(incident).join('')}</div>` : '<p class="small">No incidents in the last 14 days.</p>'}
-<footer>Updated ${fmtDate(v.generatedAt)} · Powered by Obzerver</footer>
+<footer>Updated ${fmtDate(v.generatedAt)}${branding ? ' · Powered by Obzerver' : ''}</footer>
 </main></body></html>`;
 }

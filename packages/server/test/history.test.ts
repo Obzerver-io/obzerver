@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { Db, bootstrap, retention, getSetting } from '../dist/db.js';
 import { HOUR, DAY, WEEK, histAdd, quantile, rollup, rollHour, compact, baseline, history, band, rebuild } from '../dist/history.js';
 import { createServer } from '../dist/server.js';
+import { UNLIMITED_PLAN } from './fixtures/unlimited-plan.ts';
 
 type Json = Record<string, any>;
 const floorHour = (t: number) => Math.floor(t / HOUR) * HOUR;
@@ -165,7 +166,7 @@ test('anomaly alerts ignore the jump that happens at this hour every week, and s
 });
 
 test('the API, the dashboard data and MCP expose what is normal and the long-term history', async () => {
-  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0, historyDays: 400 });
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0, historyDays: 400, plus: UNLIMITED_PLAN });
   const db = srv.db;
   const now = Date.now();
   const H = floorHour(now) - HOUR;

@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from '../dist/server.js';
+import { UNLIMITED_PLAN } from './fixtures/unlimited-plan.ts';
 import { priceOf, costOf, canonicalModel } from '../dist/pricing.js';
 import { GRACE_MS } from '../dist/otlp.js';
 
@@ -206,7 +207,7 @@ test('0.23.2: who spends (tenant, user, route), the tenant picker, budgets and t
 });
 
 test('0.23.3: LLM alerts (cost spike, failures, 429s, first token), LLM SLOs, and features shown once used', async () => {
-  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0, plus: UNLIMITED_PLAN });
   const now = Date.now();
   const meta = async () => (await srv.app.inject({ url: '/api/meta' })).json();
   assert.deepEqual((await meta()).uses, { llm: false, sqlserver: false }, 'nothing used yet: hidden');

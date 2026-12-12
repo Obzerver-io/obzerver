@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { createServer } from '../dist/server.js';
+import { UNLIMITED_PLAN } from './fixtures/unlimited-plan.ts';
 import { Db, bootstrap } from '../dist/db.js';
 
 type Json = Record<string, any>;
@@ -25,7 +26,7 @@ function payload(service: string, n: number, opts: { fail?: boolean; ts?: number
 }
 
 async function harness(dbFile = ':memory:') {
-  const srv = await createServer({ dbFile, defaultKey: 'key_default', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0, publicUrl: 'https://obz.acme.io' });
+  const srv = await createServer({ dbFile, defaultKey: 'key_default', alertIntervalMs: 1e9, ticketSyncMs: 1e9, port: 0, publicUrl: 'https://obz.acme.io', plus: UNLIMITED_PLAN });
   const req = async (method: string, url: string, body?: unknown, project?: string, headers: Record<string, string> = {}) => {
     const r = await srv.app.inject({ method: method as 'GET', url, payload: body as never, headers: { ...(project ? { 'x-obzerver-project': project } : {}), ...headers } });
     return { status: r.statusCode, json: () => r.json() as Json, body: r.body };

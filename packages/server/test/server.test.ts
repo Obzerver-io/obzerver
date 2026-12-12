@@ -5,6 +5,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { createServer } from '../dist/server.js';
+import { UNLIMITED_PLAN } from './fixtures/unlimited-plan.ts';
 import { generate } from '../dist/seed.js';
 import { runAutoIncidents } from '../dist/status.js';
 import net from 'node:net';
@@ -12,7 +13,7 @@ import net from 'node:net';
 type Json = Record<string, any>;
 
 test('collector, API, alerts, issues and MCP', async (t) => {
-  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k_test', alertIntervalMs: 1e9, port: 0 });
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k_test', alertIntervalMs: 1e9, port: 0, plus: UNLIMITED_PLAN });
   const { app } = srv;
   const get = async (url: string) => { const r = await app.inject({ url }); return { status: r.statusCode, json: () => r.json() as Json, body: r.body }; };
   const send = async (method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown, headers?: Record<string, string>) => {
@@ -92,7 +93,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const call = (body: unknown) => send('POST', '/mcp', body, { authorization: `Bearer ${token}` });
     const init = (await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
     assert.equal(init.result.serverInfo.name, 'obzerver');
-    assert.equal(init.result.serverInfo.version, '0.27.4');
+    assert.equal(init.result.serverInfo.version, '0.28.0');
     assert.equal((await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
     const tools = (await call({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json().result.tools as Json[];
     assert.ok(tools.length >= 20 && tools.every((x) => x.annotations.readOnlyHint));
@@ -296,7 +297,7 @@ test('collector, API, alerts, issues and MCP', async (t) => {
     const locked = await createServer({ dbFile: ':memory:', password: 'pw', port: 0 });
     const h = await locked.app.inject({ url: '/healthz' });
     assert.equal(h.statusCode, 200);
-    assert.deepEqual([h.json().ok, h.json().version], [true, '0.27.4']);
+    assert.deepEqual([h.json().ok, h.json().version], [true, '0.28.0']);
     await locked.app.close();
   });
 

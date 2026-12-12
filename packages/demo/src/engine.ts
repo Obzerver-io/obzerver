@@ -28,7 +28,9 @@ export function startEngine(onProgress: (fraction: number, label: string) => voi
     mark('start');
     await initSqlite(wasmUrl);
     mark('sqlite');
-    const srv = await createServer({ dbFile: ':memory:', host: '127.0.0.1', port: 0, logger: false, alertIntervalMs: 30000, defaultKey: 'obz_live_demo' } as never);
+    // 0.28.0: the demo shows what Obzerver can do, Plus included, with no limits (it has no license and no Plus package).
+    const plus = { name: 'live-demo', version: 'demo', activate: () => ({ tier: 'plus', licensee: 'Live demo', expires: null, limits: { accounts: null, projects: null, slosPerProject: null, statusPagesPerProject: null, historyDays: 400, statusBranding: true } }) };
+    const srv = await createServer({ dbFile: ':memory:', host: '127.0.0.1', port: 0, logger: false, alertIntervalMs: 30000, defaultKey: 'obz_live_demo', plus } as never);
     const now = Date.now();
     const { release } = await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, onProgress: (f) => onProgress(0.05 + f * 0.8, 'Generating 24 hours of telemetry') });
     mark('generate');

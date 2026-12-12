@@ -43,6 +43,7 @@ import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, del
 import { mailConfig, maskSmtpUrl, parseRecipients, sendMail, resetMailTransports, alertEmail } from './mailer.js';
 import { Accounts, AccountError, PAT_PREFIX, type User } from './accounts.js';
 import { Activity, ACTIVITY_VIEW_DAYS, DESCRIBE } from './activity.js';
+import { Plan, LimitError, loadPlusModule, FREE_LIMITS, type PlusModule } from './plus.js';
 import { SsoFlows, SsoError, ssoSettings, saveProviders, saveJoin, cleanProvider, cleanJoin, publicProvider, KIND_NAME, SSO_KINDS, type EndpointOverrides } from './sso.js';
 import { needOf, can, deniedText, isRole, isProjectRole, ROLE_PERMISSIONS, ROLE_INFO, ROLES, PROJECT_ROLES } from './permissions.js';
 import { AiMeter, type AiLimits } from './aiusage.js';
@@ -57,6 +58,8 @@ import { UsageMeter, pruneSpanTrees, SPAN_TREE_DAYS, type Feature, type UsageSet
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export interface ServerOptions {
+  /** 0.28.0: Obzerver Plus. Undefined: @obzerver/plus (or OBZERVER_PLUS_MODULE) if installed; null: none (Free). */
+  plus?: PlusModule | null;
   /** 0.27.3: other endpoints for the sign-in providers (tests). */
   ssoEndpoints?: EndpointOverrides;
   port?: number | string;
@@ -220,6 +223,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // One SQLite file per project; `db` resolves to the current request's project (see projects.ts).
   const projects = new Projects(config.dbFile, { defaultKey: config.defaultKey });
   const root = projects.root;
+  // 0.28.0: Free's limits, lifted by Obzerver Plus (plus.ts).
+  const plan = new Plan(root, opts.plus !== undefined ? opts.plus : await loadPlusModule(env), env);
+  const limitFail = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof LimitError) return reply.code(402).send({ error: e.message, limit: e.limit });
+    throw e;
+  };
   const db = projects.scoped();
   const log0 = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
   // Usage in Observability Events, metered across every project, against the plan's allowance.
@@ -241,7 +250,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     : `${FEATURE_TEXT[f].label} aren't included in the ${usage.plan().name} plan. They come with ${FEATURE_TEXT[f].from} and up (Usage → Plan).`);
   // On a plan, long-term roll-ups are kept for the plan's retention window too; Self-hosted keeps OBZERVER_HISTORY_DAYS.
   const historyCfg = () => {
-    const days = usage.plan().retentionDays == null ? config.historyDays : Math.min(config.historyDays, usage.retentionDays(config.retentionDays));
+    const fromUsage = usage.plan().retentionDays == null ? config.historyDays : Math.min(config.historyDays, usage.retentionDays(config.retentionDays));
+    // Free keeps 30 days of history (four of each weekday for the baselines); Plus as long as OBZERVER_HISTORY_DAYS says.
+    const days = Math.min(fromUsage, plan.limits().historyDays);
     return { hourlyDays: Math.min(config.historyHourlyDays, days), days };
   };
   const log = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
@@ -503,11 +514,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   }));
   app.post<{ Body: { name?: string; slug?: string } }>('/api/projects', async (req, reply) => {
     try {
+      plan.check('projects', projects.list().length);
       const p = projects.create(String(req.body?.name || ''), req.body?.slug || undefined);
       // Shown once: only their hashes are stored.
       const first = projects.firstSecrets(p.slug);
       return { ...p, ingestKey: first.ingestKey, mcpToken: first.mcpToken };
-    } catch (e) { return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
+    } catch (e) { if (e instanceof LimitError) return limitFail(reply, e); return reply.code(e instanceof ProjectError ? e.status : 500).send({ error: (e as Error).message }); }
   });
   app.patch<{ Params: { slug: string }; Body: { name?: string } }>('/api/projects/:slug', async (req, reply) => {
     try { return projects.rename(req.params.slug, String(req.body?.name || '')); }
@@ -643,6 +655,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
           const join = ssoSettings(root).join;
           const role = accounts.takeInvite(who.email) ?? (join.domains.includes(domain) ? join.role : null);
           if (!role) throw new SsoError(`There is no Obzerver account for ${who.email}. Ask an admin to invite you.`);
+          try { plan.check('accounts', accounts.count()); } catch (e) { throw new SsoError((e as Error).message.replace('Settings → Plus', 'ask an admin')); }
           u = accounts.createExternal(who.email, who.name, role);
         }
       }
@@ -718,6 +731,23 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return activity.lastOf(currentProjectSlug(), targets);
   });
 
+  // ---------------------------------------------------------------- 0.28.0: Free and Plus
+  /** The plan, and how much of each Free limit is used. */
+  const planReport = () => {
+    const info = plan.info();
+    const per = (table: string) => Math.max(0, ...projects.list().map((p) => projects.db(p.slug).get<{ n: number }>(`SELECT COUNT(*) n FROM ${table}`)?.n ?? 0));
+    const { text, from } = plan.licenseText();
+    return {
+      ...info, free: FREE_LIMITS, licenseFrom: text ? from : null,
+      used: { accounts: accounts.count() + accounts.invites().length, projects: projects.list().length, slosPerProject: per('slos'), statusPagesPerProject: per('status_pages'), historyDays: historyCfg().days },
+    };
+  };
+  app.get('/api/plus', async () => planReport());
+  app.put<{ Body: { license?: string } }>('/api/plus/license', async (req, reply) => {
+    try { plan.install(String(req.body?.license || '')); return planReport(); } catch (e) { return limitFail(reply, e); }
+  });
+  app.delete('/api/plus/license', async () => { plan.remove(); return planReport(); });
+
   app.delete<{ Params: { id: string } }>('/api/account/identities/:id', async (req, reply) => {
     const u = needUser(req, reply); if (!u) return;
     try { accounts.unlink(u.id, Number(req.params.id)); return { ok: true }; } catch (e) { return accountError(reply, e); }
@@ -731,10 +761,11 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
   app.post<{ Params: { token: string }; Body: { name?: string; password?: string } }>('/api/auth/invite/:token', async (req, reply) => {
     try {
+      plan.check('accounts', accounts.count());
       const u = accounts.acceptInvite(req.params.token, String(req.body?.name || ''), String(req.body?.password || ''));
       signIn(req, reply, u);
       return { ok: true, user: publicUser(u) };
-    } catch (e) { return accountError(reply, e); }
+    } catch (e) { if (e instanceof LimitError) return limitFail(reply, e); return accountError(reply, e); }
   });
   app.post<{ Params: { token: string }; Body: { password?: string } }>('/api/auth/reset/:token', async (req, reply) => {
     try {
@@ -802,11 +833,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const role = isRole(req.body?.role) ? req.body.role : 'member';
     const no = ownerGuard(u, null, role); if (no) return reply.code(403).send({ error: no });
     try {
+      // Accounts and pending invites count toward Free's limit (a new invite to the same address replaces the old one).
+      const to = String(req.body?.email || '').trim().toLowerCase();
+      plan.check('accounts', accounts.count() + accounts.invites().filter((i) => i.email.toLowerCase() !== to).length);
       const { token, invite } = accounts.invite(String(req.body?.email || ''), role, u.id);
       const link = linkTo(req, `/invite/${token}`);
       const emailed = await mailLink(invite.email, `${u.name} invited you to Obzerver`, `${u.name} invited you to Obzerver. Create your account with this link (it works once, for 7 days):`, link);
       return { ok: true, invite, link, emailed };
-    } catch (e) { return accountError(reply, e); }
+    } catch (e) { if (e instanceof LimitError) return limitFail(reply, e); return accountError(reply, e); }
   });
   app.delete<{ Params: { id: string } }>('/api/team/invites/:id', async (req, reply) => {
     const u = needUser(req, reply); if (!u) return;
@@ -1058,7 +1092,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
   app.get<WQ>('/api/history', async (req) => {
     const { kind, service, name, days } = req.query;
-    return history(db, { kind: (kind as HistoryKind) || 'http', service: service || null, name: name || null, days: Math.min(Number(days) || 30, config.historyDays) });
+    return history(db, { kind: (kind as HistoryKind) || 'http', service: service || null, name: name || null, days: Math.min(Number(days) || 30, historyCfg().days) });
   });
   app.get<WQ>('/api/baseline', async (req) => {
     const { series, kind, service, name, at } = req.query;
@@ -1276,7 +1310,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
   app.post<{ Body: SloInput }>('/api/slos', async (req, reply) => {
     const err = validateSlo(req.body || {});
-    return err ? reply.code(400).send({ error: err }) : { id: saveSlo(db, req.body) };
+    if (err) return reply.code(400).send({ error: err });
+    try { plan.check('slosPerProject', db.get<{ n: number }>('SELECT COUNT(*) n FROM slos')!.n); } catch (e) { return limitFail(reply, e); }
+    return { id: saveSlo(db, req.body) };
   });
   app.put<IdParam & { Body: SloInput }>('/api/slos/:id', async (req, reply) => {
     if (!db.get('SELECT id FROM slos WHERE id = ?', Number(req.params.id))) return notFound(reply);
@@ -1300,7 +1336,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
   app.post<{ Body: PageInput }>('/api/status-pages', async (req, reply) => {
     const err = validatePage(db, req.body || {}) || slugTakenElsewhere(req.body?.slug || req.body?.title);
-    return err ? reply.code(400).send({ error: err }) : { id: savePage(db, req.body) };
+    if (err) return reply.code(400).send({ error: err });
+    try { plan.check('statusPagesPerProject', db.get<{ n: number }>('SELECT COUNT(*) n FROM status_pages')!.n); } catch (e) { return limitFail(reply, e); }
+    return { id: savePage(db, req.body) };
   });
   app.put<IdParam & { Body: PageInput }>('/api/status-pages/:id', async (req, reply) => {
     const id = Number(req.params.id);
@@ -1347,7 +1385,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const v = project ? projects.run(project, () => publicPage(req.params.slug)) : null;
     reply.header('cache-control', 'public, max-age=30');
     if (!v) return reply.code(404).type('text/html').send('<!doctype html><meta charset="utf-8"><title>Not found</title><p style="font-family:sans-serif;padding:40px">Status page not found.</p>');
-    return reply.type('text/html; charset=utf-8').send(renderStatusHtml(v));
+    return reply.type('text/html; charset=utf-8').send(renderStatusHtml(v, plan.limits().statusBranding));
   });
 
   // ---------------------------------------------------------------- settings

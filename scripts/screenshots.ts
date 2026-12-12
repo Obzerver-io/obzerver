@@ -391,6 +391,8 @@ async function main() {
   // 0.27.4: a personal MCP token (listed on Account), a few changes by others for Activity.
   await post('/api/account/tokens', { name: 'Claude Code on my laptop' });
   await shot('settings-activity', '/settings?mode=advanced&tab=activity');
+  // 0.28.0: Free, with how much of each limit is used.
+  await shot('settings-plus', '/settings?mode=advanced&tab=plus');
   await shot('account', '/account?mode=advanced', async () => {
     await page.getByText('MCP tokens').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
     await page.mouse.wheel(0, -24);

@@ -2,6 +2,27 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.28.0
+
+Obzerver Free and Obzerver Plus: the license, and Free's limits.
+
+### Added
+- **Obzerver Plus:**
+  - Plus is the `@obzerver/plus` package (a separate, private repository) installed next to the server, plus a signed license (Ed25519).
+  - The server finds the package on its own, or at `OBZERVER_PLUS_MODULE`.
+  - The license goes in Settings → Plus (owners), `OBZERVER_LICENSE` or `OBZERVER_LICENSE_FILE`.
+  - It's checked on the server, with nothing sent anywhere.
+  - A license without the package, or the package without a license, does nothing, and Settings → Plus says why.
+- **Settings → Plus:** the plan, who it's licensed to and until when, how much of each limit is used, and what Plus adds.
+- **Free's limits:**
+  - 10 accounts (pending invites count), 3 projects, 1 SLO and 1 status page per project.
+  - 30 days of history and baselines (four of each weekday, so anomaly detection still has its baselines).
+  - *Powered by Obzerver* on public status pages; Plus hides it.
+  - Past a limit, the dashboard and API say so (`402`) and what lifts it. Nothing that exists is deleted or turned off.
+- **Activity:** adding and removing the license are recorded.
+- **The live demo runs with no limits**, to show what Obzerver can do.
+- `docs/plus.md`: how Plus works, and what moves to it in 0.28.1.
+
 ## v0.27.4
 
 Per person: your own MCP tokens, who did what, and Ask Obzeri per person.

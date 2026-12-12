@@ -71,7 +71,9 @@ export const ROUTES: Record<string, Need> = {
   'GET /api/account': 'self', 'POST /api/account/password': 'self', 'DELETE /api/account/sessions/:id': 'self',
   'POST /api/account/sessions/revoke-others': 'self', 'DELETE /api/account/identities/:id': 'self',
   'GET /api/account/tokens': 'self', 'POST /api/account/tokens': 'self', 'DELETE /api/account/tokens/:id': 'self',
-  'GET /api/activity': A('settings.manage'), 'GET /api/team': 'self', 'GET /api/projects': 'self',
+  'GET /api/activity': A('settings.manage'),
+  // Free and Plus (0.28.0): everyone sees the plan; owners add or remove the license
+  'GET /api/plus': 'self', 'PUT /api/plus/license': A('projects.manage'), 'DELETE /api/plus/license': A('projects.manage'), 'GET /api/team': 'self', 'GET /api/projects': 'self',
 
   // the team and projects (account-wide)
   'POST /api/team/invites': A('team.manage'), 'DELETE /api/team/invites/:id': A('team.manage'), 'POST /api/team/:id/reset': A('team.manage'),
