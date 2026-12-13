@@ -31,7 +31,7 @@ import { issueRow, verifyFix, runVerification, MEASURABLE, type TimelineEntry } 
 import {
   PROVIDERS, PROVIDER_LABEL, TrackerError, createTicket, publicTrackerSettings, saveTrackerSettings,
   testTracker, trackerSettings,
-  type Provider, type TrackerSettingsInput,
+  type Provider, type TrackerSettingsInput, type TrackerPlus,
 } from './trackers.js';
 import * as Q from './queries.js';
 import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule, simpleReleases } from './simple.js';
@@ -259,10 +259,12 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return { hourlyDays: Math.min(config.historyHourlyDays, days), days };
   };
   const log = (m: string) => process.stdout.write(`[obzerver] ${m}\n`);
+  // 0.29.0: Jira and Azure DevOps are Plus's (the tickets feature's), passed in only while the license is valid.
+  const plusTrackers = (): TrackerPlus[] => (plan.isPlus() ? plusFeatures.flatMap((f) => (f.trackers as TrackerPlus[] | undefined) ?? []) : []);
   // Issues opened by alerts also get a ticket when auto-create is on.
   const autoTicket = (issueId: number) => {
-    const provider = trackerSettings(db).autoCreate;
-    if (provider) createTicket(db, issueId, provider, config.publicUrl).catch((e: Error) => log(`auto ticket #${issueId}: ${e.message}`));
+    const provider = trackerSettings(db, plusTrackers()).autoCreate;
+    if (provider) createTicket(db, issueId, provider, config.publicUrl, plusTrackers()).catch((e: Error) => log(`auto ticket #${issueId}: ${e.message}`));
   };
   const alerts = createAlerts(db, { publicUrl: config.publicUrl, log, onIssueOpened: autoTicket, mailDb: root, enabled: (f) => usage.feature(f) });
   // Ingest prepares statements against one database, so there is one per project.
@@ -1284,7 +1286,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (b.tracker) {
       if (!PROVIDERS.includes(b.tracker)) throw badRequest(`tracker must be one of ${PROVIDERS.join(', ')}`);
       try {
-        const ticket = await createTicket(db, id, b.tracker, config.publicUrl);
+        const ticket = await createTicket(db, id, b.tracker, config.publicUrl, plusTrackers());
         return { id, ticket };
       } catch (e) {
         return { id, ticketError: (e as Error).message };
@@ -1321,7 +1323,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.post<IdParam & { Body: { provider?: Provider } }>('/api/issues/:id/ticket', async (req, reply) => {
     const provider = req.body?.provider;
     if (!provider || !PROVIDERS.includes(provider)) return reply.code(400).send({ error: `provider must be one of ${PROVIDERS.join(', ')}` });
-    try { return await createTicket(db, Number(req.params.id), provider, config.publicUrl); }
+    try { return await createTicket(db, Number(req.params.id), provider, config.publicUrl, plusTrackers()); }
     catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
   });
   app.delete<IdParam>('/api/issues/:id/ticket', async (req) => {
@@ -1473,17 +1475,17 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       return reply.code(502).send({ error: (e as Error).message });
     }
   });
-  app.get('/api/settings/trackers', async () => publicTrackerSettings(db));
+  app.get('/api/settings/trackers', async () => publicTrackerSettings(db, plusTrackers()));
   app.put<{ Body: TrackerSettingsInput }>('/api/settings/trackers', async (req, reply) => {
     const b = req.body || {};
-    const src = trackerSettings(db).source;
+    const src = trackerSettings(db, plusTrackers()).source;
     for (const p of PROVIDERS) if (b[p] !== undefined && src[p] === 'env') return reply.code(409).send({ error: `${PROVIDER_LABEL[p]} is configured with environment variables; change it there` });
-    try { saveTrackerSettings(db, b); return publicTrackerSettings(db); }
+    try { saveTrackerSettings(db, b, plusTrackers()); return publicTrackerSettings(db, plusTrackers()); }
     catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
   });
   app.post<{ Params: { provider: Provider }; Body: TrackerSettingsInput }>('/api/settings/trackers/:provider/test', async (req, reply) => {
     if (!PROVIDERS.includes(req.params.provider)) return reply.code(404).send({ error: 'unknown tracker' });
-    try { return await testTracker(db, req.params.provider, req.body || {}); }
+    try { return await testTracker(db, req.params.provider, req.body || {}, plusTrackers()); }
     catch (e) { return reply.code(e instanceof TrackerError ? e.status : 500).send({ error: (e as Error).message }); }
   });
 

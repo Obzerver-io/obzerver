@@ -6,7 +6,7 @@ import { llmTargetOf, recordOf, applyResponse, StreamReader, errorOf, contentFor
 import type { ObzerverPlugin, PluginApi, PluginSpan } from './api';
 import { INTEGRATIONS } from './integrations';
 
-export const PLUGIN_VERSION = '0.28.4';
+export const PLUGIN_VERSION = '0.29.0';
 
 export interface LlmPluginOptions {
   /** Keep the conversation (prompts, responses, tool calls) with each call. Default: the SDK's `llm.captureContent` (true). */

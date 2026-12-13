@@ -298,6 +298,12 @@ async function main() {
     await wait(400);
   });
   await shot('integrations', '/integrations');
+  if (process.env.OBZERVER_PLUS_DIR) {
+    // 0.29.0: Jira, connected (saving checks nothing against Jira, so a made-up site works here).
+    await fetch(`${BASE}/api/settings/trackers`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jira: {
+      url: 'acme.atlassian.net', email: 'kfir@acme.io', token: 'ATATT3xFfGF0-made-up-token-for-the-screenshot', project: 'SHOP', projectName: 'Shop', issueType: 'Bug', labels: 'obzerver' } }) });
+    await shot('integrations-jira', '/integrations/jira?mode=advanced');
+  }
   // 0.22.2: a deadlock, opened.
   const dls = await (await fetch(`${BASE}/api/sqlserver/deadlocks?range=86400000`)).json() as { groups: Array<{ lastId: number }> };
   if (dls.groups[0]) {

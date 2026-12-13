@@ -48,6 +48,8 @@ export interface ServerFeature extends FeatureFacts {
   workerModules?: Record<string, WorkerModule>;
   /** Sign-in additions (Obzerver Plus): see IdentityPlus in sso.ts. */
   identity?: unknown;
+  /** Issue trackers (Obzerver Plus, 0.29.0: Jira, Azure DevOps): see TrackerPlus in trackers.ts. */
+  trackers?: unknown;
   /** Started with the server's listen(), stopped on close. */
   start?(ctx: FeatureContext): void;
   stop?(ctx: FeatureContext): void | Promise<void>;

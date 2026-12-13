@@ -2,6 +2,20 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.29.0
+
+Jira and Azure DevOps, in Obzerver Plus.
+
+### Added
+- **Jira** (Plus): connect with the site, your Atlassian email and an API token, then pick the project and the issue type.
+  - Tickets carry the error, stack, affected users, release and a link back, in Jira's own markup.
+  - Two-way, through your workflow: a ticket in a *Done* status starts fix verification here. A *Won't Do*, *Duplicate* or *Cannot Reproduce* resolution closes the issue without verifying. Resolving here moves the ticket to done; a fix that didn't hold moves it back, with the evidence as a comment.
+- **Azure DevOps** (Plus): connect with the organization (or any `dev.azure.com` URL) and a personal access token, then pick the project and the work item type (Bug, Issue, Task…).
+  - Work items get the same context as HTML, in Repro Steps too for a Bug, and are tagged `obzerver`.
+  - States are read by their category, so Agile, Scrum, Basic, CMMI and custom processes all work: *Resolved* and *Closed* count as done, *Removed* as dropped.
+- Both sync by polling (behind a firewall too), can open tickets for alert-opened issues automatically, and can be set with environment variables (`OBZERVER_JIRA_*`, `OBZERVER_AZURE_DEVOPS_*`).
+- **In Free**, Integrations lists Jira and Azure DevOps with a Plus tag: their page says what they do and leads to Settings → Plus. Connecting them answers `402`; disconnecting always works.
+
 ## v0.28.4
 
 Phones, screen by screen.

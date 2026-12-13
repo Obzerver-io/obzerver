@@ -1,21 +1,22 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus, Sparkles } from 'lucide-react';
+import { Plug, Mail, Send, ChevronRight, ArrowLeft, Plus, Sparkles, Gem, Check } from 'lucide-react';
 import { api, useApi, serverOrigin } from '../lib/api';
 import { useCan, RoleNote, useAuth } from '../lib/auth';
 import { useLinkQS } from '../lib/ctx';
 import { Card, Spinner, ErrorBox, PageHeader, CopyButton, Field, StateTag, DataTable, Empty } from '../components/ui';
 import { useTrackers, type TrackerSettings, type Provider } from '../lib/trackers';
-import { GithubForm, LinearForm, ClickupForm, TrelloForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
+import { GithubForm, LinearForm, ClickupForm, TrelloForm, JiraForm, AzureForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
 import { Combobox, Input } from '../components/form';
 import { confirm } from '../components/feedback';
 import { hasPlus } from '../lib/plus';
 import { PlusTag } from '../components/PlusTag';
 import { useWin } from '../lib/ctx';
 
-type Id = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'email' | 'slack' | 'webhook' | 'mcp' | 'ai';
+type Id = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'azure' | 'email' | 'slack' | 'webhook' | 'mcp' | 'ai';
 type Kind = 'good' | 'neutral' | 'warn';
-interface Item { id: Id; name: string; mono: string; color: string; blurb: string; soon?: boolean }
+/** `plus`: part of Obzerver Plus (0.29.0: Jira, Azure DevOps). Shown on every server, locked without the license. */
+interface Item { id: Id; name: string; mono: string; color: string; blurb: string; soon?: boolean; plus?: boolean }
 
 const GROUPS: Array<{ title: string; sub: string; items: Item[] }> = [
   { title: 'Issue trackers', sub: 'turn issues into tickets; closing a ticket starts fix verification here', items: [
@@ -23,7 +24,8 @@ const GROUPS: Array<{ title: string; sub: string; items: Item[] }> = [
     { id: 'linear', name: 'Linear', mono: 'L', color: '#7c83f7', blurb: 'Create Linear tickets in a team. Done starts verification; a failed fix moves the ticket back.' },
     { id: 'clickup', name: 'ClickUp', mono: 'CU', color: '#7b68ee', blurb: 'Create ClickUp tasks in a list. A closed status starts verification; a failed fix moves the task back to open.' },
     { id: 'trello', name: 'Trello', mono: 'T', color: '#0c66e4', blurb: 'Create Trello cards on a board. Moving a card to your done list starts verification.' },
-    { id: 'jira', name: 'Jira', mono: 'J', color: '#3b82f6', blurb: 'Jira Cloud tickets with the same two-way sync.', soon: true },
+    { id: 'jira', name: 'Jira', mono: 'J', color: '#3b82f6', plus: true, blurb: 'Create Jira tickets in a project with the error, stack and affected users. Done starts verification; a failed fix moves the ticket back.' },
+    { id: 'azure', name: 'Azure DevOps', mono: 'AZ', color: '#0078d4', plus: true, blurb: 'Create Bugs or Issues on Azure Boards with the same context. Closing one starts verification; a failed fix sets it back to New.' },
   ] },
   { title: 'Notifications', sub: 'where alert rules and SLO burn alerts send messages', items: [
     { id: 'email', name: 'Email', mono: '@', color: '#f59e0b', blurb: 'Send alerts through any SMTP server: Gmail, SES, Resend, Postmark, Mailgun.' },
@@ -55,7 +57,11 @@ function status(id: Id, c: Ctx): { kind: Kind; text: string } {
     case 'linear': return c.trackers?.linear ? { kind: 'good', text: `Connected · ${c.trackers.linear.teamName || 'team'}` } : { kind: 'neutral', text: 'Not connected' };
     case 'clickup': return c.trackers?.clickup ? { kind: 'good', text: `Connected · ${c.trackers.clickup.listName || 'list'}` } : { kind: 'neutral', text: 'Not connected' };
     case 'trello': return c.trackers?.trello ? { kind: 'good', text: `Connected · ${c.trackers.trello.boardName || 'board'}` } : { kind: 'neutral', text: 'Not connected' };
-    case 'jira': return { kind: 'neutral', text: 'Coming soon' };
+    case 'jira': case 'azure': {
+      if (c.trackers?.locked.includes(id)) return { kind: 'neutral', text: 'Needs Obzerver Plus' };
+      if (id === 'jira') return c.trackers?.jira ? { kind: 'good', text: `Connected · ${c.trackers.jira.projectName || c.trackers.jira.project}` } : { kind: 'neutral', text: 'Not connected' };
+      return c.trackers?.azure ? { kind: 'good', text: `Connected · ${c.trackers.azure.org}/${c.trackers.azure.project}` } : { kind: 'neutral', text: 'Not connected' };
+    }
     case 'email': return c.settings?.email?.configured ? { kind: 'good', text: `Configured${c.settings.email.source === 'env' ? ' via env' : ''}` } : { kind: 'neutral', text: 'Not configured' };
     case 'slack': case 'webhook': {
       const n = rulesUsing(c.rules, id).length;
@@ -120,9 +126,11 @@ function Catalog({ ctx }: { ctx: Ctx }) {
           <div className="grid grid-cols-1 @lg:grid-cols-2 @5xl:grid-cols-3 gap-3">
             {g.items.map((i) => {
               const st = status(i.id, ctx);
+              // 0.29.0: a Plus tracker without the license is shown dimmed, full strength on hover.
+              const locked = i.plus && ctx.trackers?.locked.includes(i.id as Provider);
               const body = (
-                <div className={`h-full rounded-xl border border-line bg-panel p-4 flex flex-col gap-3 ${i.soon ? 'opacity-60' : 'hover:border-line2 hover:bg-panel2 transition-colors'}`}>
-                  <div className="flex items-center gap-3"><Mono item={i} /><div className="flex-1 min-w-0"><div className="font-medium">{i.name}</div></div>{!i.soon && <ChevronRight size={15} className="text-mute" />}</div>
+                <div className={`h-full rounded-xl border border-line bg-panel p-4 flex flex-col gap-3 ${i.soon ? 'opacity-60' : 'hover:border-line2 hover:bg-panel2 transition'} ${locked ? 'opacity-55 hover:opacity-100' : ''}`}>
+                  <div className="flex items-center gap-3"><Mono item={i} /><div className="flex-1 min-w-0"><div className="font-medium inline-flex items-center gap-2">{i.name}{i.plus && <PlusTag />}</div></div>{!i.soon && <ChevronRight size={15} className="text-mute" />}</div>
                   <div className="text-ink2 text-[12.5px] flex-1">{i.blurb}</div>
                   <div><StateTag kind={st.kind}>{st.text}</StateTag></div>
                 </div>
@@ -150,21 +158,25 @@ function Detail({ item, ctx }: { item: Item; ctx: Ctx }) {
       <div className="flex items-start gap-3.5">
         <Mono item={item} size={44} />
         <div className="flex-1">
-          <div className="flex items-center gap-2.5"><h1 className="text-[19px] font-semibold tracking-tight">{item.name}</h1><StateTag kind={st.kind}>{st.text}</StateTag></div>
+          <div className="flex items-center gap-2.5 flex-wrap"><h1 className="text-[19px] font-semibold tracking-tight">{item.name}</h1>{item.plus && <PlusTag />}<StateTag kind={st.kind}>{st.text}</StateTag></div>
           <div className="text-ink2 text-[12.5px] mt-1">{item.blurb}</div>
         </div>
       </div>
+      {item.plus && ctx.trackers?.locked.includes(item.id as Provider) ? <PlusLocked item={item} /> : <>
       {editable && !manage && <RoleNote perm="settings.manage" account={serverWide} what={`changing ${item.name}`} />}
       <fieldset disabled={editable && !manage} className="contents">
       {item.id === 'github' && <TrackerDetail provider="github" ctx={ctx} />}
       {item.id === 'linear' && <TrackerDetail provider="linear" ctx={ctx} />}
       {item.id === 'clickup' && <TrackerDetail provider="clickup" ctx={ctx} />}
       {item.id === 'trello' && <TrackerDetail provider="trello" ctx={ctx} />}
+      {item.id === 'jira' && <TrackerDetail provider="jira" ctx={ctx} />}
+      {item.id === 'azure' && <TrackerDetail provider="azure" ctx={ctx} />}
       {item.id === 'email' && <EmailDetail ctx={ctx} />}
       {(item.id === 'slack' || item.id === 'webhook') && <ChannelDetail type={item.id} ctx={ctx} />}
       {item.id === 'mcp' && <McpDetail ctx={ctx} />}
       {item.id === 'ai' && (ctx.ai ? <AiDetail key={`${ctx.ai.source}:${ctx.ai.provider}:${ctx.ai.apiKey}`} ctx={ctx} /> : <div className="text-mute text-[12.5px]">Loading…</div>)}
       </fieldset>
+      </>}
     </div>
   );
 }
@@ -180,12 +192,12 @@ function TrackerDetail({ provider, ctx }: { provider: Provider; ctx: Ctx }) {
   const webhook = provider === 'github' || provider === 'linear';
   return (
     <>
-      <Card title="Connection">
         {provider === 'github' && <GithubForm key={key} settings={t} onSaved={ctx.reload} />}
         {provider === 'linear' && <LinearForm key={key} settings={t} onSaved={ctx.reload} />}
         {provider === 'clickup' && <ClickupForm key={key} settings={t} onSaved={ctx.reload} />}
         {provider === 'trello' && <TrelloForm key={key} settings={t} onSaved={ctx.reload} />}
-      </Card>
+        {provider === 'jira' && <JiraForm key={key} settings={t} onSaved={ctx.reload} />}
+        {provider === 'azure' && <AzureForm key={key} settings={t} onSaved={ctx.reload} />}
       {connected && (
         <>
           <Card title="Automation"><AutoCreateToggle provider={provider} settings={t} onSaved={ctx.reload} /></Card>
@@ -199,6 +211,29 @@ function TrackerDetail({ provider, ctx }: { provider: Provider; ctx: Ctx }) {
         </>
       )}
     </>
+  );
+}
+
+/** 0.29.0: a Plus tracker on a server without the license: what it does, and where Plus is. */
+function PlusLocked({ item }: { item: Item }) {
+  const link = useLinkQS();
+  const noun = item.id === 'azure' ? 'work items' : 'tickets';
+  const points = [
+    `Create ${item.name} ${noun} from any issue, error or alert, with the error, stack, affected users and the release that introduced it.`,
+    `When a ${noun.slice(0, -1)} is done in ${item.name}, Obzerver checks the fix against live traffic and posts the result on it.`,
+    `A fix that didn't hold moves it back, with the evidence. Resolving an issue here closes it there.`,
+    'Status syncs by polling, so it works with Obzerver behind your firewall.',
+  ];
+  return (
+    <Card title={<span className="inline-flex items-center gap-2"><Gem size={14} className="text-[#ff7aa6]" />Part of Obzerver Plus</span>}>
+      <div className="flex flex-col gap-3 text-[12.5px] max-w-[720px]">
+        <div className="text-ink2">{item.name} is for teams that run their work there, so it comes with Obzerver Plus. GitHub, Linear, ClickUp and Trello stay free.</div>
+        <ul className="flex flex-col gap-1.5">
+          {points.map((p) => <li key={p} className="flex gap-2"><Check size={14} className="text-[#5fd38a] shrink-0 mt-[2px]" /><span>{p}</span></li>)}
+        </ul>
+        <div><Link className="btn btn-primary inline-flex" to={link('/settings?tab=plus')}><Gem size={13} />See Obzerver Plus</Link></div>
+      </div>
+    </Card>
   );
 }
 

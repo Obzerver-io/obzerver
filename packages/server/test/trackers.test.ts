@@ -239,3 +239,16 @@ test('env-configured trackers are read-only', async () => {
     delete process.env.OBZERVER_GITHUB_TOKEN; delete process.env.OBZERVER_GITHUB_REPO;
   }
 });
+
+test('0.29.0: Jira and Azure DevOps are Plus: listed as locked, and 402 without it', async () => {
+  const { srv, req } = await harness();
+  const s = (await req('GET', '/api/settings/trackers')).json();
+  assert.deepEqual([s.jira, s.azure, s.locked], [null, null, ['jira', 'azure']]);
+  const r = await req('PUT', '/api/settings/trackers', { azure: { org: 'acme', project: 'Shop', token: 'pat' } });
+  assert.deepEqual([r.status, r.json().error], [402, 'Azure DevOps is part of Obzerver Plus: Settings → Plus.']);
+  assert.equal((await req('POST', '/api/settings/trackers/jira/test', { jira: { url: 'acme', email: 'a@b.c', token: 't' } })).status, 402);
+  const issue = (await req('POST', '/api/issues', { title: 'x', tracker: 'jira' })).json();
+  assert.equal(issue.ticketError, 'Jira is part of Obzerver Plus: Settings → Plus.');
+  assert.equal((await req('PUT', '/api/settings/trackers', { jira: null })).status, 200, 'disconnecting needs no license');
+  await srv.app.close();
+});

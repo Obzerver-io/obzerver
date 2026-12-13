@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { PlugZap, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
-import { Field, StateTag, CopyButton } from '../components/ui';
+import { Card, Field, StateTag, CopyButton } from '../components/ui';
 import { PROVIDER_LABEL, type Provider, type TrackerSettings } from '../lib/trackers';
 import { Input, Select } from '../components/form';
 import { confirm } from '../components/feedback';
 
 type Msg = { ok: boolean; text: string } | null;
 
-const NOUN: Record<Provider, string> = { github: 'issue', linear: 'ticket', clickup: 'task', trello: 'card' };
+const NOUN: Record<Provider, string> = { github: 'issue', linear: 'ticket', clickup: 'task', trello: 'card', jira: 'ticket', azure: 'work item' };
 
 /** Use this tracker for issues opened by alerts (one tracker at a time). */
 export function AutoCreateToggle({ provider, settings, onSaved }: { provider: Provider; settings: TrackerSettings; onSaved: () => void }) {
@@ -35,6 +35,8 @@ const CLOSE_WORDS: Record<Provider, { done: string; cancel: string }> = {
   linear: { done: 'Tickets moved to a completed state', cancel: 'Canceled tickets' },
   clickup: { done: 'Tasks moved to a closed or done status', cancel: '' },
   trello: { done: 'Cards moved to the done list', cancel: 'Cards archived outside the done list' },
+  jira: { done: 'Tickets moved to a Done status', cancel: "Ones done as Won't Do, Duplicate or Cannot Reproduce" },
+  azure: { done: 'Work items moved to a Resolved or Closed state', cancel: 'Removed work items' },
 };
 
 /** How status gets back from the tracker. */
@@ -130,12 +132,12 @@ export function LinearForm({ settings, onSaved }: { settings: TrackerSettings; o
   );
 }
 
+/** The Connection card: what it's connected to beside the title, Disconnect on the other side of the header. */
 function ProviderHead({ status, action, children }: { p: Provider; status?: React.ReactNode; action?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div className="flex flex-col gap-3">
-      {(status || action) && <div className="flex items-center gap-2">{status}<span className="flex-1" />{action}</div>}
-      {children}
-    </div>
+    <Card title="Connection" sub={status} right={action}>
+      <div className="flex flex-col gap-3">{children}</div>
+    </Card>
   );
 }
 
@@ -272,5 +274,140 @@ export function LinearWebhook({ settings, onSaved }: { settings: TrackerSettings
       <Note msg={msg} />
       <div className="text-mute">Checked against its signature and timestamp; it never needs the dashboard password.</div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- 0.29.0: Obzerver Plus's trackers
+
+const Disconnect = ({ p, what, onSaved, run }: { p: Provider; what: string; onSaved: () => void; run: (fn: () => Promise<string>) => void }) => (
+  <button className="btn btn-ghost h-7" onClick={() => run(async () => {
+    if (!await confirm(`Disconnect ${PROVIDER_LABEL[p]}? Linked ${what} stay linked but stop syncing.`)) return 'Kept.';
+    await api('/api/settings/trackers', { method: 'PUT', json: { [p]: null } }); onSaved(); return 'Disconnected.';
+  })}><Trash2 size={13} />Disconnect</button>
+);
+
+type Project = { id: string; key?: string; name: string };
+
+export function JiraForm({ settings, onSaved }: { settings: TrackerSettings; onSaved: () => void }) {
+  const j = settings.jira;
+  const [url, setUrl] = useState(j?.url || '');
+  const [email, setEmail] = useState(j?.email || '');
+  const [token, setToken] = useState(j?.token || '');
+  const [projects, setProjects] = useState<Project[]>(j ? [{ id: j.project, key: j.project, name: j.projectName || j.project }] : []);
+  const [project, setProject] = useState(j?.project || '');
+  const [types, setTypes] = useState<string[]>(j ? [j.issueType] : []);
+  const [issueType, setIssueType] = useState(j?.issueType || '');
+  const [labels, setLabels] = useState((j?.labels || []).join(', '));
+  const { msg, busy, run } = useAction();
+  if (j?.source === 'env') {
+    return <ProviderHead p="jira" status={<StateTag kind="good">connected via env</StateTag>}>
+      <div className="text-ink2 text-[12.5px]">Set by <span className="mono">OBZERVER_JIRA_URL</span>, <span className="mono">_EMAIL</span>, <span className="mono">_TOKEN</span> and <span className="mono">_PROJECT</span> = <span className="mono">{j.project}</span>. Change the environment variables to update it.</div>
+    </ProviderHead>;
+  }
+  const loadTypes = (key: string) => run(async () => {
+    const r = await api<{ detail: string; types: string[] }>('/api/settings/trackers/jira/test', { method: 'POST', json: { jira: { url, email, token, project: key } } });
+    setTypes(r.types); setIssueType(r.types.includes('Bug') ? 'Bug' : r.types[0] || '');
+    return `${r.detail}. Pick the issue type.`;
+  });
+  const name = projects.find((p) => p.key === project)?.name;
+  return (
+    <ProviderHead p="jira" status={j ? <span className="text-ink2 text-[12.5px]">Creating <span className="text-ink">{j.issueType}</span> tickets in <span className="text-ink">{j.projectName || j.project}</span> (<span className="mono">{j.project}</span>)</span> : null}
+      action={j && <Disconnect p="jira" what="tickets" onSaved={onSaved} run={run} />}>
+      <div className="grid grid-cols-1 @lg:grid-cols-[1fr_1fr_1fr_auto] gap-3 items-end">
+        <Field label="Site" hint="your-company.atlassian.net, or any Jira page's URL">
+          <Input className="input mono" placeholder="acme.atlassian.net" value={url} onChange={(e) => setUrl(e.target.value)} />
+        </Field>
+        <Field label="Email" hint="the Atlassian account the token belongs to">
+          <Input className="input" type="email" autoComplete="off" placeholder="you@company.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </Field>
+        <Field label="API token" hint={<>From <span className="mono">id.atlassian.com</span> → Security → API tokens</>}>
+          <Input className="input mono" type="password" autoComplete="off" placeholder="ATATT…" value={token} onChange={(e) => setToken(e.target.value)} />
+        </Field>
+        <button className="btn mb-[18px]" disabled={busy || !url || !email || !token} onClick={() => run(async () => {
+          const r = await api<{ detail: string; projects: Project[] }>('/api/settings/trackers/jira/test', { method: 'POST', json: { jira: { url, email, token } } });
+          setProjects(r.projects); return r.detail;
+        })}><PlugZap size={13} />Connect</button>
+      </div>
+      <div className="grid grid-cols-1 @lg:grid-cols-3 gap-3">
+        <Field label="Project" hint="new tickets are created here">
+          <Select className="select" value={project} disabled={!projects.length} onChange={(e) => { setProject(e.target.value); if (e.target.value) loadTypes(e.target.value); }}>
+            <option value="">{projects.length ? 'Pick a project' : 'Connect first'}</option>
+            {projects.map((p) => <option key={p.key || p.id} value={p.key || p.id}>{p.name}{p.key ? ` (${p.key})` : ''}</option>)}
+          </Select>
+        </Field>
+        <Field label="Issue type">
+          <Select className="select" value={issueType} disabled={!types.length} onChange={(e) => setIssueType(e.target.value)}>
+            {!types.length && <option value="">Pick a project first</option>}
+            {types.map((t) => <option key={t} value={t}>{t}</option>)}
+          </Select>
+        </Field>
+        <Field label="Labels" hint="optional, comma-separated"><Input className="input" placeholder="obzerver" value={labels} onChange={(e) => setLabels(e.target.value)} /></Field>
+      </div>
+      <div className="flex items-center gap-2">
+        <button className="btn btn-primary" disabled={busy || !url || !email || !token || !project || !issueType} onClick={() => run(async () => {
+          await api('/api/settings/trackers', { method: 'PUT', json: { jira: { url, email, token, project, projectName: name, issueType, labels } } }); onSaved(); return 'Saved.';
+        })}>Save</button>
+        <Note msg={msg} />
+      </div>
+    </ProviderHead>
+  );
+}
+
+export function AzureForm({ settings, onSaved }: { settings: TrackerSettings; onSaved: () => void }) {
+  const a = settings.azure;
+  const [org, setOrg] = useState(a?.org || '');
+  const [token, setToken] = useState(a?.token || '');
+  const [projects, setProjects] = useState<Project[]>(a ? [{ id: a.project, name: a.project }] : []);
+  const [project, setProject] = useState(a?.project || '');
+  const [types, setTypes] = useState<string[]>(a ? [a.type] : []);
+  const [type, setType] = useState(a?.type || '');
+  const { msg, busy, run } = useAction();
+  if (a?.source === 'env') {
+    return <ProviderHead p="azure" status={<StateTag kind="good">connected via env</StateTag>}>
+      <div className="text-ink2 text-[12.5px]">Set by <span className="mono">OBZERVER_AZURE_DEVOPS_ORG</span>, <span className="mono">_PROJECT</span> and <span className="mono">_TOKEN</span> = <span className="mono">{a.org}/{a.project}</span>. Change the environment variables to update it.</div>
+    </ProviderHead>;
+  }
+  const loadTypes = (p: string) => run(async () => {
+    const r = await api<{ detail: string; types: string[] }>('/api/settings/trackers/azure/test', { method: 'POST', json: { azure: { org, token, project: p } } });
+    setTypes(r.types); setType(['Bug', 'Issue', 'Task'].find((t) => r.types.includes(t)) || r.types[0] || '');
+    return `${r.detail}. Pick the work item type.`;
+  });
+  return (
+    <ProviderHead p="azure" status={a ? <span className="text-ink2 text-[12.5px]">Creating <span className="text-ink">{a.type}</span> work items in <span className="mono text-ink">{a.org}/{a.project}</span></span> : null}
+      action={a && <Disconnect p="azure" what="work items" onSaved={onSaved} run={run} />}>
+      <div className="grid grid-cols-1 @lg:grid-cols-[1fr_1fr_auto] gap-3 items-end">
+        <Field label="Organization" hint="its name, or a URL like dev.azure.com/acme/Shop">
+          <Input className="input mono" placeholder="https://dev.azure.com/acme" value={org} onChange={(e) => setOrg(e.target.value)} />
+        </Field>
+        <Field label="Personal access token" hint={<>User settings → Personal access tokens, scope <b>Work Items: Read &amp; write</b></>}>
+          <Input className="input mono" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+        </Field>
+        <button className="btn mb-[18px]" disabled={busy || !org || !token} onClick={() => run(async () => {
+          const r = await api<{ detail: string; projects?: Project[]; types?: string[] }>('/api/settings/trackers/azure/test', { method: 'POST', json: { azure: { org, token, project: '' } } });
+          if (r.projects) setProjects(r.projects);
+          return r.detail;
+        })}><PlugZap size={13} />Connect</button>
+      </div>
+      <div className="grid grid-cols-1 @lg:grid-cols-2 gap-3">
+        <Field label="Project" hint="new work items are created here">
+          <Select className="select" value={project} disabled={!projects.length} onChange={(e) => { setProject(e.target.value); if (e.target.value) loadTypes(e.target.value); }}>
+            <option value="">{projects.length ? 'Pick a project' : 'Connect first'}</option>
+            {projects.map((p) => <option key={p.id} value={p.name}>{p.name}</option>)}
+          </Select>
+        </Field>
+        <Field label="Work item type" hint="Bug, Issue or Task, depending on the process">
+          <Select className="select" value={type} disabled={!types.length} onChange={(e) => setType(e.target.value)}>
+            {!types.length && <option value="">Pick a project first</option>}
+            {types.map((t) => <option key={t} value={t}>{t}</option>)}
+          </Select>
+        </Field>
+      </div>
+      <div className="flex items-center gap-2">
+        <button className="btn btn-primary" disabled={busy || !org || !token || !project || !type} onClick={() => run(async () => {
+          await api('/api/settings/trackers', { method: 'PUT', json: { azure: { org, token, project, type } } }); onSaved(); return 'Saved.';
+        })}>Save</button>
+        <Note msg={msg} />
+      </div>
+    </ProviderHead>
   );
 }

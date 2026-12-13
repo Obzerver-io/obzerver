@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/demo",
-  "version": "0.28.4",
+  "version": "0.29.0",
   "private": true,
   "type": "module",
   "description": "The Obzerver demo site: the dashboard and the real server running in the browser, behind a Mock Service Worker.",

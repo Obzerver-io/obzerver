@@ -9,6 +9,7 @@ Put each integration's logo here as `<id>.svg`. The Integrations page shows it o
 | `clickup.svg` | ClickUp |
 | `trello.svg` | Trello |
 | `jira.svg` | Jira |
+| `azure.svg` | Azure DevOps |
 | `email.svg` | Email |
 | `slack.svg` | Slack |
 | `webhook.svg` | Webhooks |

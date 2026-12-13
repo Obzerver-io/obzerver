@@ -1,4 +1,4 @@
-// Issue tracker integrations: GitHub Issues and Linear.
+// Issue tracker integrations: GitHub Issues, Linear, ClickUp and Trello; Jira and Azure DevOps with Obzerver Plus (0.29.0).
 //
 // The Obzerver issue stays the verification engine (linked to telemetry); the ticket in GitHub or
 // Linear is where people work. The two are kept in step:
@@ -12,9 +12,13 @@ import { getSetting, setSetting, type Db, type Row } from './db.js';
 import { withProject, currentProjectSlug } from './projects.js';
 import { addTimeline, issueRow, resolveIssue, type Issue, type IssueStatus, type VerificationChange } from './issues.js';
 
-export type Provider = 'github' | 'linear' | 'clickup' | 'trello';
-export const PROVIDERS: readonly Provider[] = ['github', 'linear', 'clickup', 'trello'];
-export const PROVIDER_LABEL: Record<Provider, string> = { github: 'GitHub', linear: 'Linear', clickup: 'ClickUp', trello: 'Trello' };
+export type Provider = 'github' | 'linear' | 'clickup' | 'trello' | 'jira' | 'azure';
+export const PROVIDERS: readonly Provider[] = ['github', 'linear', 'clickup', 'trello', 'jira', 'azure'];
+/** 0.29.0: trackers whose code is in Obzerver Plus (the tickets feature gives their TrackerPlus). */
+export const PLUS_PROVIDERS: readonly Provider[] = ['jira', 'azure'];
+export const PROVIDER_LABEL: Record<Provider, string> = { github: 'GitHub', linear: 'Linear', clickup: 'ClickUp', trello: 'Trello', jira: 'Jira', azure: 'Azure DevOps' };
+type PlusProvider = 'jira' | 'azure';
+const isPlusProvider = (p: Provider): p is PlusProvider => PLUS_PROVIDERS.includes(p);
 
 export interface GithubConfig { token: string; repo: string; labels: string[] }
 export interface LinearConfig { apiKey: string; teamId: string; teamName?: string }
@@ -31,6 +35,9 @@ export interface TrackerSettings {
   linear: LinearConfig | null;
   clickup: ClickupConfig | null;
   trello: TrelloConfig | null;
+  /** Obzerver Plus's trackers: their settings as the Plus code cleaned them (0.29.0). */
+  jira: PlusConfig | null;
+  azure: PlusConfig | null;
   /** Where issues opened by alerts also get a ticket. */
   autoCreate: Provider | null;
   /** Shared secret GitHub signs webhooks with (generated here). */
@@ -43,6 +50,26 @@ export interface TrackerSettings {
 export type TicketState = 'open' | 'closed' | 'canceled';
 
 export interface Ticket { provider: Provider; id: string; key: string; url: string; state: TicketState; stateName: string }
+
+/** A Plus tracker's settings, as its own code reads and checks them. */
+export type PlusConfig = Record<string, any>;
+
+/**
+ * A tracker whose code is in Obzerver Plus (0.29.0: Jira, Azure DevOps). The tickets feature lists them; the server
+ * passes them in only while the license is valid, so without Plus they answer 402.
+ */
+export interface TrackerPlus {
+  provider: PlusProvider;
+  /** Its settings from environment variables, or null. */
+  fromEnv(): PlusConfig | null;
+  /** What the dashboard sent, checked (a masked secret keeps the one in `cur`). Throws a TrackerError. */
+  clean(input: PlusConfig, cur: PlusConfig | null): PlusConfig;
+  /** For the dashboard: secrets masked. */
+  publicView(cfg: PlusConfig): Record<string, unknown>;
+  client(cfg: PlusConfig): Client;
+  /** Check unsaved values (masked secrets fall back to `cur`), and list what to pick from. */
+  test(input: PlusConfig, cur: PlusConfig | null): Promise<TestResult>;
+}
 
 export class TrackerError extends Error {
   constructor(message: string, readonly status = 502) { super(message); }
@@ -64,8 +91,15 @@ function stored(db: Db): Partial<TrackerSettings> {
  * Effective settings: env vars win per provider. GitHub: OBZERVER_GITHUB_TOKEN + _REPO. Linear: OBZERVER_LINEAR_API_KEY + _TEAM.
  * ClickUp: OBZERVER_CLICKUP_TOKEN + _LIST. Trello: OBZERVER_TRELLO_KEY + _TOKEN + _LIST + _DONE_LIST (+ _BOARD).
  */
-export function trackerSettings(db: Db): TrackerSettings & { source: Record<Provider, 'env' | 'settings' | null> } {
+export function trackerSettings(db: Db, plus: readonly TrackerPlus[] = []): TrackerSettings & { source: Record<Provider, 'env' | 'settings' | null> } {
   const s = stored(db);
+  // Plus trackers: without Plus their saved settings stay saved, but are not used.
+  const plusCfg = (p: PlusProvider) => {
+    const t = plus.find((x) => x.provider === p);
+    const fromEnv = t?.fromEnv() ?? null;
+    return { cfg: t ? fromEnv || s[p] || null : null, source: (t ? (fromEnv ? 'env' : s[p] ? 'settings' : null) : null) as 'env' | 'settings' | null };
+  };
+  const jira = plusCfg('jira'), azure = plusCfg('azure');
   const ghEnv = env('OBZERVER_GITHUB_TOKEN') && env('OBZERVER_GITHUB_REPO')
     ? { token: env('OBZERVER_GITHUB_TOKEN')!, repo: env('OBZERVER_GITHUB_REPO')!, labels: (env('OBZERVER_GITHUB_LABELS') || '').split(',').map((l) => l.trim()).filter(Boolean) }
     : null;
@@ -84,17 +118,21 @@ export function trackerSettings(db: Db): TrackerSettings & { source: Record<Prov
     setSetting(db, 'trackers', JSON.stringify({ ...s, githubWebhookSecret }));
   }
   const autoEnv = env('OBZERVER_TRACKER_AUTO_CREATE') as Provider | undefined;
+  let autoCreate = (autoEnv && PROVIDERS.includes(autoEnv) ? autoEnv : s.autoCreate) || null;
+  if (autoCreate && isPlusProvider(autoCreate) && !plus.some((t) => t.provider === autoCreate)) autoCreate = null;
   return {
     github: ghEnv || s.github || null,
     linear: lnEnv || s.linear || null,
     clickup: cuEnv || s.clickup || null,
     trello: trEnv || s.trello || null,
-    autoCreate: (autoEnv && PROVIDERS.includes(autoEnv) ? autoEnv : s.autoCreate) || null,
+    jira: jira.cfg, azure: azure.cfg,
+    autoCreate,
     githubWebhookSecret,
     linearWebhookSecret: env('OBZERVER_LINEAR_WEBHOOK_SECRET') || s.linearWebhookSecret || '',
     source: {
       github: ghEnv ? 'env' : s.github ? 'settings' : null, linear: lnEnv ? 'env' : s.linear ? 'settings' : null,
       clickup: cuEnv ? 'env' : s.clickup ? 'settings' : null, trello: trEnv ? 'env' : s.trello ? 'settings' : null,
+      jira: jira.source, azure: azure.source,
     },
   };
 }
@@ -113,8 +151,12 @@ export const normalizeTrelloBoard = (v: string): string => (/trello\.com\/b\/([\
 export const mask = (secret: string): string => (secret.length >= 16 ? `••••${secret.slice(-4)}` : '••••');
 
 /** Settings for the dashboard: secrets masked. */
-export function publicTrackerSettings(db: Db) {
-  const s = trackerSettings(db);
+export function publicTrackerSettings(db: Db, plus: readonly TrackerPlus[] = []) {
+  const s = trackerSettings(db, plus);
+  const pv = (p: PlusProvider) => {
+    const t = plus.find((x) => x.provider === p);
+    return t && s[p] ? { ...t.publicView(s[p]!), source: s.source[p] } : null;
+  };
   return {
     github: s.github ? { repo: s.github.repo, labels: s.github.labels, token: mask(s.github.token), source: s.source.github } : null,
     linear: s.linear ? { teamId: s.linear.teamId, teamName: s.linear.teamName ?? null, apiKey: mask(s.linear.apiKey), source: s.source.linear } : null,
@@ -123,6 +165,10 @@ export function publicTrackerSettings(db: Db) {
       boardId: s.trello.boardId, boardName: s.trello.boardName ?? null, listId: s.trello.listId, listName: s.trello.listName ?? null,
       doneListId: s.trello.doneListId, doneListName: s.trello.doneListName ?? null, apiKey: mask(s.trello.apiKey), token: mask(s.trello.token), source: s.source.trello,
     } : null,
+    jira: pv('jira'),
+    azure: pv('azure'),
+    /** Plus trackers that need the license here (0.29.0): the dashboard shows them locked. */
+    locked: PLUS_PROVIDERS.filter((p) => !plus.some((t) => t.provider === p)),
     autoCreate: s.autoCreate,
     webhooks: {
       github: { path: `/api/integrations/${currentProjectSlug()}/github/webhook`, secret: s.githubWebhookSecret },
@@ -136,12 +182,14 @@ export interface TrackerSettingsInput {
   linear?: { apiKey?: string; teamId?: string; teamName?: string } | null;
   clickup?: { token?: string; listId?: string; listName?: string } | null;
   trello?: { apiKey?: string; token?: string; boardId?: string; boardName?: string; listId?: string; listName?: string; doneListId?: string; doneListName?: string } | null;
+  jira?: PlusConfig | null;
+  azure?: PlusConfig | null;
   autoCreate?: Provider | null;
   linearWebhookSecret?: string;
 }
 
 /** Save from the dashboard. A masked secret means "keep the stored one"; null removes a provider. */
-export function saveTrackerSettings(db: Db, input: TrackerSettingsInput): void {
+export function saveTrackerSettings(db: Db, input: TrackerSettingsInput, plus: readonly TrackerPlus[] = []): void {
   const cur = stored(db);
   const next: Partial<TrackerSettings> = { ...cur };
   const keep = (v: string | undefined, old: string | undefined) => (v === undefined || v.includes('••••') ? old || '' : v.trim());
@@ -184,8 +232,15 @@ export function saveTrackerSettings(db: Db, input: TrackerSettingsInput): void {
       doneListId, doneListName: t.doneListName ?? c?.doneListName,
     };
   }
+  for (const p of PLUS_PROVIDERS as PlusProvider[]) {
+    if (input[p] === undefined) continue;
+    // Disconnecting always works; connecting takes Plus.
+    if (input[p] === null) { next[p] = null; continue; }
+    next[p] = plusTracker(plus, p).clean(input[p]!, cur[p] ?? null);
+  }
   if (input.autoCreate !== undefined) {
     if (input.autoCreate !== null && !PROVIDERS.includes(input.autoCreate)) throw new TrackerError(`autoCreate must be one of ${PROVIDERS.join(', ')} or null`, 400);
+    if (input.autoCreate && isPlusProvider(input.autoCreate)) plusTracker(plus, input.autoCreate);
     next.autoCreate = input.autoCreate;
   }
   if (input.linearWebhookSecret !== undefined) next.linearWebhookSecret = keep(input.linearWebhookSecret, cur.linearWebhookSecret);
@@ -199,11 +254,14 @@ export interface TestResult {
   teams?: Array<{ id: string; key: string; name: string }>;
   boards?: Array<{ id: string; name: string }>;
   lists?: Array<{ id: string; name: string }>;
+  /** Jira and Azure DevOps projects, and the kinds of ticket a project has (0.29.0). */
+  projects?: Array<{ id: string; key?: string; name: string }>;
+  types?: string[];
   /** The resolved name of the configured list, when there is one. */
   listName?: string;
 }
 
-interface Client {
+export interface Client {
   /** Check the credentials, and list what to pick from (Linear teams, Trello boards and lists). */
   test(): Promise<TestResult>;
   create(title: string, body: string): Promise<Ticket>;
@@ -212,6 +270,16 @@ interface Client {
   close(id: string): Promise<void>;
   reopen(id: string): Promise<void>;
 }
+
+/** A Plus tracker, or the 402 that says it needs Plus. */
+function plusTracker(plus: readonly TrackerPlus[], p: PlusProvider): TrackerPlus {
+  const t = plus.find((x) => x.provider === p);
+  if (!t) throw new TrackerError(`${PROVIDER_LABEL[p]} is part of Obzerver Plus: Settings → Plus.`, 402);
+  return t;
+}
+
+/** HTTP for tracker APIs: a 10 s timeout, JSON either way, and errors that say which tracker answered what. */
+export async function trackerHttp(url: string, init: RequestInit & { label: string }): Promise<unknown> { return http(url, init); }
 
 async function http(url: string, init: RequestInit & { label: string }): Promise<unknown> {
   let res: Response;
@@ -224,7 +292,9 @@ async function http(url: string, init: RequestInit & { label: string }): Promise
   let body: unknown = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = text; }
   if (!res.ok) {
-    const msg = (body as { message?: string } | null)?.message || (typeof body === 'string' ? body.slice(0, 200) : res.statusText);
+    // GitHub, Azure DevOps: { message }; Jira: { errorMessages: [], errors: { field: message } }.
+    const b = (body && typeof body === 'object' ? body : {}) as { message?: string; errorMessages?: string[]; errors?: Record<string, string> };
+    const msg = b.message || [...(b.errorMessages ?? []), ...Object.values(b.errors ?? {})].join('; ') || (typeof body === 'string' ? body.slice(0, 200) : res.statusText);
     throw new TrackerError(`${init.label} returned ${res.status}: ${msg}`, res.status === 401 || res.status === 403 || res.status === 404 ? 400 : 502);
   }
   return body;
@@ -388,7 +458,13 @@ export function trelloClient(cfg: TrelloConfig): Client {
   };
 }
 
-export function clientFor(db: Db, provider: Provider): Client {
+export function clientFor(db: Db, provider: Provider, plus: readonly TrackerPlus[] = []): Client {
+  if (isPlusProvider(provider)) {
+    const t = plusTracker(plus, provider);
+    const cfg = trackerSettings(db, plus)[provider];
+    if (!cfg) throw new TrackerError(`${PROVIDER_LABEL[provider]} is not connected (Integrations → ${PROVIDER_LABEL[provider]})`, 400);
+    return t.client(cfg);
+  }
   const s = trackerSettings(db);
   if (provider === 'github' && s.github) return githubClient(s.github);
   if (provider === 'linear' && s.linear) return linearClient(s.linear);
@@ -398,7 +474,8 @@ export function clientFor(db: Db, provider: Provider): Client {
 }
 
 /** Test connection with unsaved values (masked secrets fall back to the stored ones). */
-export async function testTracker(db: Db, provider: Provider, input: TrackerSettingsInput): Promise<TestResult> {
+export async function testTracker(db: Db, provider: Provider, input: TrackerSettingsInput, plus: readonly TrackerPlus[] = []): Promise<TestResult> {
+  if (isPlusProvider(provider)) return plusTracker(plus, provider).test(input[provider] ?? {}, trackerSettings(db, plus)[provider]);
   const cur = trackerSettings(db);
   const pick = (v: string | undefined, old: string | undefined) => (v && !v.includes('••••') ? v.trim() : old || '');
   if (provider === 'github') {
@@ -475,12 +552,12 @@ function saveTicket(db: Db, issueId: number, t: Ticket, now = Date.now()): void 
 }
 
 /** Create a ticket for an issue and link it. */
-export async function createTicket(db: Db, issueId: number, provider: Provider, publicUrl: string | null): Promise<Ticket> {
+export async function createTicket(db: Db, issueId: number, provider: Provider, publicUrl: string | null, plus: readonly TrackerPlus[] = []): Promise<Ticket> {
   const r = db.get('SELECT * FROM issues WHERE id = ?', issueId);
   if (!r) throw new TrackerError('Issue not found', 404);
   if (r.ext_provider) throw new TrackerError(`Already linked to ${PROVIDER_LABEL[r.ext_provider as Provider]} ${r.ext_key}`, 409);
   const issue = issueRow(r);
-  const t = await clientFor(db, provider).create(issue.title, ticketBody(db, issue, provider, publicUrl));
+  const t = await clientFor(db, provider, plus).create(issue.title, ticketBody(db, issue, provider, publicUrl));
   saveTicket(db, issueId, t);
   addTimeline(db, issueId, `Linked to ${PROVIDER_LABEL[provider]} ${t.key}`);
   return t;
