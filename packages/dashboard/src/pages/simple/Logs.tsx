@@ -71,11 +71,11 @@ function Line({ l }: { l: any }) {
   const lv = LEVEL[l.level] || LEVEL.info;
   return (
     <div className={`rounded-lg ${open ? 'bg-[#16161e]' : 'hover:bg-[#15151c]'}`}>
-      <button className="w-full flex items-start gap-3 px-2 py-2 text-left" onClick={() => setOpen(!open)}>
+      <button className="slog-row w-full flex items-start gap-3 px-2 py-2 text-left" onClick={() => setOpen(!open)}>
         <span className="text-mute text-[12px] tabular-nums shrink-0 w-[62px] pt-px" title={agoText(l.ts)}>{time(l.ts)}</span>
         <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md shrink-0 w-[64px] text-center" style={{ color: lv.color, background: lv.bg }}>{lv.word}</span>
-        <span className={`mono text-[12.5px] flex-1 min-w-0 text-[#dcdce6] ${open ? 'whitespace-pre-wrap break-words' : 'truncate'}`}>{l.message}</span>
-        <span className="text-mute text-[12px] shrink-0 max-w-[110px] truncate">{l.service}</span>
+        <span className={`slog-msg mono text-[12.5px] flex-1 min-w-0 text-[#dcdce6] ${open ? 'whitespace-pre-wrap break-words' : 'truncate'}`}>{l.message}</span>
+        <span className="slog-svc text-mute text-[12px] shrink-0 max-w-[110px] truncate">{l.service}</span>
         <ChevronRight size={14} className={`text-mute shrink-0 mt-0.5 transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
       {open && (

@@ -1,6 +1,7 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, Loader2, AlertTriangle, RefreshCw, ArrowUp, ArrowDown, Inbox, CircleAlert, CircleCheck, CircleDot, ChevronUp, ChevronDown } from 'lucide-react';
 import { ago, exactTime } from '../lib/format';
+import { usePhone } from '../lib/media';
 
 export function Card({ title, sub, right, children, className = '', pad = true }: { title?: ReactNode; sub?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; pad?: boolean }) {
   return (
@@ -183,6 +184,7 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
   });
   // The height of a row, measured, so the space kept for missing rows matches real ones.
   const [rowH, setRowH] = useState(41);
+  const phone = usePhone();
   const measure = (el: HTMLTableRowElement | null) => { if (el) { const h = el.getBoundingClientRect().height; if (h > 0 && Math.abs(h - rowH) > 0.5) setRowH(h); } };
   const setSize = (n: number) => { saveSize(n); setPage(0); };
   const sorted = useMemo(() => {
@@ -202,14 +204,17 @@ export function DataTable<T>({ rows, cols, onRow, initialSort, initialDir = 'des
   // A paged table keeps its height while its rows change: with more than one page, a full page; with one,
   // the smallest page size that holds the rows (10, 20, 50), at most the chosen size. What is left is a
   // quiet space with a note (or, with no rows, the empty message), so nothing below it jumps.
-  const reserved = !paged ? 0 : pages > 1 ? size : Math.min(size, PAGE_SIZES.find((n) => n >= shown.length) ?? size);
+  // Phones: no space kept for missing rows (the list scrolls in its own box).
+  const reserved = !paged || phone ? 0 : pages > 1 ? size : Math.min(size, PAGE_SIZES.find((n) => n >= shown.length) ?? size);
   const filler = Math.max(0, reserved - shown.length);
   // Column widths follow their content; with fewer rows than a full page they'd shift sideways. Keep the
   // widths of the last full page then (when there was one, and the columns are the same).
   const keep = paged && filler > 0 && widths.current && widths.current.length === cols.length ? widths.current : null;
   return (
     <>
-    <div className="overflow-auto" style={maxHeight ? { maxHeight } : undefined}>
+    {/* Phones: the table keeps its columns and scrolls inside this box, sideways and up and down; the header row and the
+        first column stay put. */}
+    <div className={`overflow-auto ${phone ? 'tbl-phone' : ''}`} style={maxHeight || phone ? { maxHeight: phone ? `min(${maxHeight ? `${maxHeight}px` : '100vh'}, 68vh)` : maxHeight } : undefined}>
       <table className="tbl" ref={tableRef} style={keep ? { tableLayout: 'fixed', width: keep.reduce((a, b) => a + b, 0) } : undefined}>
         {keep && <colgroup>{keep.map((w, i) => <col key={i} style={{ width: w }} />)}</colgroup>}
         <thead>
@@ -256,9 +261,9 @@ export function usePageSize(): [number, (n: number) => void] {
 export function Pager({ total, page, size, onPage, onSize, noun = 'rows' }: { total: number; page: number; size: number; onPage: (p: number) => void; onSize: (n: number) => void; noun?: string }) {
   const pages = Math.max(1, Math.ceil(total / size));
   return (
-    <div className="flex items-center justify-between gap-3 px-3 pt-3 pb-1 text-[12px] text-mute">
+    <div className="pager flex items-center justify-between gap-3 px-3 pt-3 pb-1 text-[12px] text-mute">
       <div className="flex items-center gap-2">
-        <span>Rows per page</span>
+        <span className="pager-label">Rows per page</span>
         <div className="seg" role="group" aria-label="Rows per page">
           {PAGE_SIZES.map((n) => <button key={n} type="button" className={n === size ? 'on' : ''} aria-pressed={n === size} onClick={() => onSize(n)}>{n}</button>)}
         </div>

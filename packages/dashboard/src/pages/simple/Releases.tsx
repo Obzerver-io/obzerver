@@ -74,7 +74,7 @@ function LatestCard({ r, focus }: { r: Release; focus: boolean }) {
   return (
     <section ref={ref as never} className={`card tone-${r.tone} p-6 flex flex-col gap-5 scroll-mt-4`} style={{ borderColor: r.tone === 'bad' || r.tone === 'warn' || focus ? 'var(--tone-line)' : undefined, background: r.tone === 'bad' || r.tone === 'warn' ? 'linear-gradient(135deg, var(--tone-bg), transparent 50%), var(--color-panel)' : undefined }}>
       <div className="flex items-start gap-4 flex-wrap">
-        <div className="w-12 h-12 rounded-xl flex items-center justify-center shrink-0" style={{ background: 'var(--tone-bg)', border: '1px solid var(--tone-line)' }}><Rocket size={22} style={{ color: 'var(--tone)' }} /></div>
+        <div className="phone-hide w-12 h-12 rounded-xl flex items-center justify-center shrink-0" style={{ background: 'var(--tone-bg)', border: '1px solid var(--tone-line)' }}><Rocket size={22} style={{ color: 'var(--tone)' }} /></div>
         <div className="min-w-0 flex-1">
           <div className="text-[11.5px] uppercase tracking-wider font-semibold text-mute">Latest deploy of {r.service}</div>
           <div className="flex items-center gap-3 flex-wrap mt-0.5">

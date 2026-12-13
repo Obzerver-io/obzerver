@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.28.4
+
+Phones, screen by screen.
+
+### Changed
+- **Tables on phones keep their columns and scroll in their own box, sideways and up and down,** with the header row and the first column pinned, so you always see which row and which column you're on. They don't squeeze any more, and they don't widen the page.
+- **Log lines** (Logs, Simple's Logs, a trace's logs): the message gets a line of its own, full width. It used to be squeezed to a character per line.
+- **The waterfall** scrolls sideways on a phone instead of cutting off its columns.
+- **An error's page:** the actions (Investigate, Create issue, Resolve) go under the title instead of squeezing it to a word per line. The same goes for a user's page.
+- **Simple's releases:** the card's icon makes room for the verdict on a phone.
+
 ## v0.28.3
 
 The dashboard on phones and tablets.

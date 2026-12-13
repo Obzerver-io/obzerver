@@ -199,3 +199,29 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
   .sidebar { width: 100vw !important; }
 }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* 0.28.3: phones. Tables keep their columns and scroll inside their box (both ways), with the header row and the first
+   column pinned; a log line puts its message on a line of its own; wide rows (the waterfall) scroll sideways. */
+@media (max-width: 639px) {
+  .tbl-phone { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; position: relative; }
+  .tbl-phone .tbl { min-width: 100%; width: max-content; }
+  .tbl-phone .tbl th, .tbl-phone .tbl td { white-space: nowrap; }
+  .tbl-phone .tbl td { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  .tbl-phone .tbl thead th { position: sticky; top: 0; z-index: 3; background: var(--color-panel); }
+  .tbl-phone .tbl th:first-child, .tbl-phone .tbl td:first-child { position: sticky; left: 0; z-index: 2; background: var(--color-panel);
+    box-shadow: 1px 0 0 #24242e, 8px 0 10px -8px rgba(0, 0, 0, .7); max-width: 170px; }
+  .tbl-phone .tbl thead th:first-child { z-index: 4; }
+  .tbl-phone .tbl tr.clickable:active td { background: #1a1a22; }
+  .pager { flex-wrap: wrap; }
+  .pager-label { display: none; }
+  .logline { flex-wrap: wrap; row-gap: 3px; padding-top: 8px !important; padding-bottom: 8px !important; }
+  .logline-msg { flex-basis: 100%; order: 10; }
+  .logline-link { margin-left: auto; }
+  .slog-row { flex-wrap: wrap; row-gap: 4px; }
+  .slog-msg { flex-basis: 100%; order: 10; }
+  .slog-svc { margin-left: auto; }
+  .wf-root { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .wf-grid { min-width: 600px; }
+  .phone-hide { display: none !important; }
+  .page-header-right > div { flex-wrap: wrap; }
+}

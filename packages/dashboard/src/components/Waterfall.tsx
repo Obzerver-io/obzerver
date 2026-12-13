@@ -137,12 +137,12 @@ export function Waterfall({ spans, logs = [], highlightSelf = true }: { spans: W
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   const kindsUsed = [...new Set(spans.map((s) => s.kind))].filter((k) => KIND_STYLE[k]);
   return (
-    <div>
+    <div className="wf-root">
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-ink2 mb-2 px-1">
         {kindsUsed.map((k) => <span key={k} className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-sm" style={{ background: KIND_STYLE[k].color }} />{KIND_STYLE[k].label}</span>)}
         <span className="ml-auto text-mute">Bar = total time · bright segment = self time</span>
       </div>
-      <div className="grid text-[12px]" style={{ gridTemplateColumns: 'minmax(260px, 38%) 1fr 72px 72px' }}>
+      <div className="wf-grid grid text-[12px]" style={{ gridTemplateColumns: 'minmax(260px, 38%) 1fr 72px 72px' }}>
         <div className="text-mute text-[10.5px] uppercase tracking-wider px-2 py-1.5 border-b border-line">Span</div>
         <div className="relative border-b border-line">
           {ticks.map((t) => <span key={t} className="absolute top-1.5 text-[10px] text-mute -translate-x-1/2" style={{ left: `${t * 100}%`, transform: t === 1 ? 'translateX(-100%)' : t === 0 ? 'none' : undefined }}>{ms(total * t)}</span>)}

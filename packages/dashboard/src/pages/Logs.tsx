@@ -13,13 +13,13 @@ const LEVEL_COLOR: Record<string, string> = { error: STATUS.crit, fatal: STATUS.
 export function LogLine({ l, offset, showService }: { l: any; offset?: number; showService?: boolean }) {
   const link = useLinkQS();
   return (
-    <div className="flex gap-3 px-3.5 py-[5px] border-b border-[#1b1b23] hover:bg-[#16161e] text-[12px] items-start" style={l.level === 'error' || l.level === 'fatal' ? { background: 'rgba(208,59,59,.05)' } : undefined}>
+    <div className="logline flex gap-3 px-3.5 py-[5px] border-b border-[#1b1b23] hover:bg-[#16161e] text-[12px] items-start" style={l.level === 'error' || l.level === 'fatal' ? { background: 'rgba(208,59,59,.05)' } : undefined}>
       <HoverTip tip={exactTime(l.ts)} underline="hover" className="mono text-mute shrink-0 text-[11.5px] tabular-nums">{offset != null ? `+${ms(Math.max(0, offset))}` : time(l.ts)}</HoverTip>
       <span className="mono shrink-0 w-[42px] text-[11px] font-semibold uppercase" style={{ color: LEVEL_COLOR[l.level] || '#aaa' }}>{l.level}</span>
       {showService && <span className="text-ink2 shrink-0 w-[92px] truncate">{l.service}</span>}
-      {l.logger && <span className="text-mute shrink-0 max-w-[120px] truncate">[{l.logger}]</span>}
-      <span className="mono text-[12px] flex-1 min-w-0 whitespace-pre-wrap break-words text-[#d8d8e2]">{l.message}{l.attrs && <span className="text-mute"> {JSON.stringify(l.attrs)}</span>}</span>
-      {l.executionId && offset == null && <Link to={link(`/executions/${l.executionId}`)} className="link shrink-0 text-[11.5px]">See trace →</Link>}
+      {l.logger && <span className="phone-hide text-mute shrink-0 max-w-[120px] truncate">[{l.logger}]</span>}
+      <span className="logline-msg mono text-[12px] flex-1 min-w-0 whitespace-pre-wrap break-words text-[#d8d8e2]">{l.message}{l.attrs && <span className="text-mute"> {JSON.stringify(l.attrs)}</span>}</span>
+      {l.executionId && offset == null && <Link to={link(`/executions/${l.executionId}`)} className="logline-link link shrink-0 text-[11.5px]">See trace →</Link>}
     </div>
   );
 }

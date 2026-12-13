@@ -29,7 +29,7 @@ export default function ErrorGroup() {
   return (
     <div className="flex flex-col gap-4">
       <Link to={link('/errors')} className="text-mute hover:text-ink text-[12px] -mb-2">← Errors</Link>
-      <div className="flex items-start justify-between gap-4">
+      <div className="page-header flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">
             <h1 className="text-[19px] font-semibold tracking-tight" style={{ color: g.handled ? undefined : '#ff9b9b' }}>{g.class}</h1>
@@ -41,7 +41,7 @@ export default function ErrorGroup() {
           {/* 0.27.4: who changed its status, and when. */}
           <ChangedBy key={g.status} target={`error:${g.fingerprint}`} className="mt-1" />
         </div>
-        <div className="flex gap-2 shrink-0">
+        <div className="page-header-right flex gap-2 shrink-0">
           {inv?.group && <button className="btn btn-primary" onClick={() => nav(link(`/investigations/${inv.group!.groupId}`))}><Microscope size={13} />Investigate</button>}
           {data.issues[0] ? <button className="btn" onClick={() => nav(link(`/issues/${data.issues[0].id}`))}>Issue #{data.issues[0].id}</button> : <Can perm="data.triage"><button className="btn" onClick={createIssue}><ClipboardPlus size={13} />Create issue</button></Can>}
           <Can perm="data.triage">{g.status === 'open' ? (<>
