@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.29.2
+
+Dependency updates and security fixes. Nothing changes in how Obzerver works.
+
+### Security
+- **nodemailer 7 → 10** (`^10.1.4`) and **@fastify/static 8 → 11**, the two packages the server ships with that had open advisories (up to high).
+- In the test and development tools: mongodb 6 → 7 and mongoose 8 → 9, and fixed versions of `@graphql-tools/utils`, `tar`, `cross-spawn`, `glob` and `minimatch`. `npm audit` reports none.
+
+### Changed
+- Every other dependency moved to its latest release in the same major version: fastify 5.12.9, react-router 7.18.7, the Radix components, recharts 2.15.4, vite, msw, TypeScript 5.9.3, Apollo, mercurius, bullmq, cron, ioredis, and the AI SDKs the LLM plugin works with (OpenAI, Anthropic, Google, Bedrock, LangChain, Mastra, OpenAI Agents).
+- Major upgrades with breaking changes are left for later releases: TypeScript 7, recharts 3, lucide-react 1, msw 3, graphql 17 and Apollo 6, bullmq 6, ioredis 6, and OpenTelemetry 3 in the tests.
+
+### Fixed
+- SMTP timeouts (10 s to connect and greet, 15 s idle) now apply: they were passed where nodemailer reads message defaults, so a slow mail server could hold a send for minutes.
+
 ## v0.29.1
 
 IIS, in Obzerver Plus.

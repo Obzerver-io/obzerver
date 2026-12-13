@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/plugin-llm",
-  "version": "0.29.1",
+  "version": "0.29.2",
   "description": "LLM calls for @obzerver/node: OpenAI, Anthropic, Google Gemini, the Vercel AI SDK and OpenAI-compatible APIs, with conversations, tokens, cost and time to first token in your traces.",
   "repository": {
     "type": "git",
@@ -47,19 +47,19 @@
     "node": ">=18.19"
   },
   "peerDependencies": {
-    "@obzerver/node": "^0.29.1"
+    "@obzerver/node": "^0.29.2"
   },
   "devDependencies": {
-    "@ai-sdk/openai": "^4.0.130",
-    "@anthropic-ai/sdk": "^1.17.0",
-    "@aws-sdk/client-bedrock-runtime": "^3.1185.0",
-    "@google/genai": "^3.7.0",
+    "@ai-sdk/openai": "^4.0.134",
+    "@anthropic-ai/sdk": "^1.20.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1189.0",
+    "@google/genai": "^3.9.0",
     "@langchain/core": "^1.5.2",
-    "@langchain/openai": "^1.8.6",
+    "@langchain/openai": "^1.8.8",
     "@mastra/core": "^1.87.0",
-    "@mastra/observability": "^1.24.4",
-    "@obzerver/node": "^0.29.1",
-    "@openai/agents": "^0.23.1",
+    "@mastra/observability": "^1.25.1",
+    "@obzerver/node": "^0.29.2",
+    "@openai/agents": "^0.23.2",
     "ai": "^7.1.1",
     "openai": "^7.71.0",
     "zod": "^4.6.7"

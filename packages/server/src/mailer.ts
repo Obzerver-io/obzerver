@@ -1,4 +1,4 @@
-import nodemailer from 'nodemailer';
+import nodemailer, { type Mail } from 'nodemailer';
 import { getSetting } from './db.js';
 import type { Db } from './db.js';
 
@@ -48,7 +48,7 @@ export function parseRecipients(to: string | string[] | undefined): string[] {
   return [...new Set(list.map((s) => s.trim()).filter((s) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s)))];
 }
 
-const transports = new Map<string, nodemailer.Transporter>();
+const transports = new Map<string, Mail>();
 
 export async function sendMail(db: Db, msg: MailMessage): Promise<{ messageId: string }> {
   const cfg = mailConfig(db);
@@ -56,7 +56,9 @@ export async function sendMail(db: Db, msg: MailMessage): Promise<{ messageId: s
   if (!msg.to.length) throw new Error('No valid recipients');
   let transport = transports.get(cfg.url);
   if (!transport) {
-    transport = nodemailer.createTransport(cfg.url, { connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000 });
+    // The URL and the timeouts in one options object: a second argument would be message defaults, not SMTP options
+    // (before 0.29.2 the timeouts were passed that way, so they never applied).
+    transport = nodemailer.createTransport({ url: cfg.url, connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 15000 });
     transports.set(cfg.url, transport);
   }
   const info = await transport.sendMail({ from: cfg.from || undefined, to: msg.to, subject: msg.subject, text: msg.text, html: msg.html });

@@ -8,11 +8,11 @@
     "start": "node --import ./instrument.ts server.ts"
   },
   "dependencies": {
-    "@obzerver/node": "^0.29.1",
+    "@obzerver/node": "^0.29.2",
     "express": "^5.1.0",
-    "ioredis": "^5.4.0",
+    "ioredis": "^5.11.1",
     "pg": "^8.13.0",
-    "bullmq": "^5.81.0",
+    "bullmq": "^5.81.6",
     "node-cron": "^4.6.0"
   }
 }

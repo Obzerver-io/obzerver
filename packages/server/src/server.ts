@@ -1558,7 +1558,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     await app.register(fastifyStatic, {
       root: config.publicDir,
       wildcard: true,
-      setHeaders: (res, file) => { res.setHeader('cache-control', file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache'); },
+      setHeaders: (res, file) => { res.header('cache-control', file.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache'); },
     });
     app.setNotFoundHandler((req, reply) => {
       if (req.url.startsWith('/api/') || req.url.startsWith('/v1/') || req.url.startsWith('/assets/') || req.url.startsWith('/status/') || req.method !== 'GET') return reply.code(404).send({ error: 'not found' });
