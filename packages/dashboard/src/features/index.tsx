@@ -3,9 +3,10 @@
 // project uses the feature (/api/meta's `uses`), and while you are on its page; Connect an app always lists them.
 import type { ComponentType } from 'react';
 import { Link } from 'react-router-dom';
-import { Sparkles, Server, Database, ArrowRight, type LucideIcon } from 'lucide-react';
+import { Sparkles, Server, Database, ArrowRight, Layers, type LucideIcon } from 'lucide-react';
 import LlmCalls from '../pages/LlmCalls';
 import SqlServer from '../pages/SqlServer';
+import Iis from '../pages/Iis';
 import { LlmPricesCard, LlmContentCard } from '../components/LlmPrices';
 import { LlmBudgetCard } from '../components/LlmBudget';
 import { LlmBillingCard } from '../components/LlmBilling';
@@ -14,13 +15,13 @@ import { useLinkQS } from '../lib/ctx';
 import { plusOnly } from '../lib/plus';
 export { hasPlus, plusOnly } from '../lib/plus';
 
-export type FeatureId = 'llm' | 'sqlserver';
+export type FeatureId = 'llm' | 'sqlserver' | 'iis';
 
 export interface DashboardFeature {
   id: FeatureId;
   /** 0.28.1: part of Obzerver Plus: shown only when the server has it (the package and a valid license), with a Plus tag. */
   plus?: boolean;
-  nav: { to: string; label: string; Icon: LucideIcon; group: 'Activity' | 'Diagnose'; after: string };
+  nav: { to: string; label: string; Icon: LucideIcon; group: 'Activity' | 'Diagnose' | 'Runtime'; after: string };
   routes: Array<{ path: string; Page: ComponentType }>;
   settingsCards?: ComponentType[];
   usageCards?: ComponentType[];
@@ -38,6 +39,20 @@ function SqlServerSetup() {
           <ArrowRight size={14} className="text-mute group-hover:translate-x-0.5 transition-transform" />
         </Link>
         <div className="text-mute">PostgreSQL and MySQL are next. Their queries are already traced from the apps.</div>
+      </div>
+    </Card>
+  );
+}
+
+function IisSetup() {
+  const link = useLinkQS();
+  return (
+    <Card title={<span className="inline-flex items-center gap-2"><Layers size={14} className="text-mute" />Windows servers</span>} sub="what IIS sees around your .NET apps">
+      <div className="flex flex-col gap-2 text-[12.5px]">
+        <Link to={link('/iis')} className="flex items-center gap-3 rounded-md border border-line px-3 py-2.5 hover:border-line2 group">
+          <div className="flex-1"><div className="text-ink font-medium">IIS</div><div className="text-mute">Application pools and why they recycled or crashed, each site's request queue, and the 503s HTTP.sys sent, from the OpenTelemetry Collector on each server.</div></div>
+          <ArrowRight size={14} className="text-mute group-hover:translate-x-0.5 transition-transform" />
+        </Link>
       </div>
     </Card>
   );
@@ -64,6 +79,12 @@ export const FEATURES: DashboardFeature[] = [
     nav: { to: '/sqlserver', label: 'SQL Server', Icon: Server, group: 'Diagnose', after: '/queries' },
     routes: [{ path: 'sqlserver', Page: SqlServer }, { path: 'sqlserver/:tab', Page: SqlServer }],
     setupCard: SqlServerSetup,
+  },
+  {
+    id: 'iis', plus: true,
+    nav: { to: '/iis', label: 'IIS', Icon: Layers, group: 'Runtime', after: '/profiler' },
+    routes: [{ path: 'iis', Page: Iis }, { path: 'iis/:tab', Page: Iis }],
+    setupCard: IisSetup,
   },
   {
     id: 'llm',

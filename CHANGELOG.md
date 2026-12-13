@@ -2,6 +2,22 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.29.1
+
+IIS, in Obzerver Plus.
+
+### Added
+- **IIS** (Plus; Runtime → IIS): Windows servers running IIS, from the OpenTelemetry Collector Contrib on each one. The setup is on the page and in [docs/iis.md](docs/iis.md).
+  - **Application pools:** state (Running, Disabled…) and uptime on each server, with what happened to each pool in the window.
+  - **Why pools restarted**, from WAS's events in the System log: recycles by reason (regular time interval, scheduled time, request limit, private or virtual memory limit, configuration change, on demand), crashes with the exit code, hangs, idle shutdowns, and pools disabled by rapid-fail protection.
+  - **Sites:** requests, rejections, the request queue (now, at its longest, the oldest request's wait), connections and threads; requests and HTTP.sys 503s over time, with pool restarts marked.
+  - **HTTP.sys errors** from the HTTPERR log: what IIS refused before any app saw it, grouped by status, reason and pool, with what each reason means (`QueueFull`, `AppOffline`, `ConnLimit`…), and the refused requests themselves.
+  - Ask Obzeri and MCP clients get it through the `iis` tool.
+  - The demo has a day of it: a memory leak that fills the queue until HTTP.sys answers 503 and the pool recycles on its memory limit, and a legacy pool that crashes five times until rapid-fail protection disables it.
+
+### Changed
+- OTLP metrics: the IIS receiver's site and pool, which it puts on the resource, become labels of its `iis.*` metrics.
+
 ## v0.29.0
 
 Jira and Azure DevOps, in Obzerver Plus.

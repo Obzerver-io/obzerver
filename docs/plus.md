@@ -23,7 +23,7 @@ The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a 
 | **SQL Server** | Queries from your traces | The collector: blocking, deadlocks, wait stats |
 | **Team** | 10 accounts, 3 projects, the 4 roles, sign-in with Google, Microsoft or GitHub | Unlimited, roles per project and custom roles, any OIDC provider (Okta, Auth0…), join by email domain, required SSO, SCIM |
 | **Audit** | Settings → Activity, the last 7 days, sign-ins included | The **audit log**: searched and filtered, exported (CSV, JSON), kept 90 days to 3 years |
-| **Windows and IIS** | — | IIS metrics and app-pool state, why pools recycled, HTTP.sys 503s, ASP.NET counters |
+| **Windows and IIS** | — | App-pool state, why pools recycled or crashed, each site's request queue, HTTP.sys 503s (0.29.1; [iis.md](iis.md)) |
 
 ## How Plus works (0.28.0)
 
@@ -50,7 +50,8 @@ Plus is the **`@obzerver/plus`** package installed next to the server, and a **s
   - **Two-way ticket sync** (polling, webhooks, closing and reopening tickets, verification results on the ticket). Free keeps creating a ticket in one click.
 - **0.28.2:** **the audit log**: every change, sign-in and failed sign-in, with the address it came from; searched, filtered, exported as CSV or JSON (each export written down), kept 90 days to 3 years. Free records the same entries and shows the last 7 days. See [accounts.md](accounts.md#the-audit-log-).
 - **0.29.0:** **Jira** and **Azure DevOps**: tickets (Jira) and work items (Azure Boards) created with the telemetry, kept in step both ways through your own workflow, with verification results on them. Free lists both in Integrations with a Plus tag and what they do, so teams that work there see what Plus gives them.
-- **Later:** Windows and IIS, Profiler history and comparing releases, tenant isolation, Teams and PagerDuty.
+- **0.29.1:** **IIS**: application pools and why they recycled, crashed, hung or were disabled; each site's request queue; the requests HTTP.sys refused. From the OpenTelemetry Collector on each Windows server ([iis.md](iis.md)).
+- **Later:** ASP.NET counters, Profiler history and comparing releases, tenant isolation, Teams and PagerDuty.
 
 **When a license ends**, nothing is deleted. Plus's own pages and routes say they need Plus (`402`), and its background work (the SQL Server collector, billing sync, ticket sync) stops. What protects data keeps working: redaction rules and roles per project set while licensed stay in force (they can still be removed), because turning them off would store what they mask or widen who sees what.
 

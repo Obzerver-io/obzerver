@@ -14,7 +14,7 @@ export const RANGES = [
 export interface Meta {
   version: string;
   /** 0.23.3: optional features this project uses (shown in the sidebar once used). */
-  uses?: { llm: boolean; sqlserver: boolean };
+  uses?: { llm: boolean; sqlserver: boolean; iis: boolean };
   /** 0.28.1: the plan, and Obzerver Plus's features this server has (only while the license is valid). */
   plus?: { tier: 'free' | 'plus'; features: string[] };
   services: { id: string; lastSeen: number; frameworks: string[]; instances: string[]; environment: string; sdk: string; node: string }[];

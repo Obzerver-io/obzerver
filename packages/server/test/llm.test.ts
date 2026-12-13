@@ -198,7 +198,7 @@ test('0.23.3: LLM alerts (cost spike, failures, 429s, first token), LLM SLOs, an
   const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0, plus: UNLIMITED_PLAN });
   const now = Date.now();
   const meta = async () => (await srv.app.inject({ url: '/api/meta' })).json();
-  assert.deepEqual((await meta()).uses, { llm: false, sqlserver: false }, 'nothing used yet: hidden');
+  assert.deepEqual((await meta()).uses, { llm: false, sqlserver: false, iis: false }, 'nothing used yet: hidden');
   assert.ok(!(await srv.app.inject({ url: '/api/simple/alerts' })).json().presets.some((p: Json) => p.id === 'llm_cost'), 'no LLM preset before LLM calls');
 
   // Twelve quiet hours, then an expensive one; 429s, failures and slow first tokens in the last 10 minutes.
@@ -210,7 +210,7 @@ test('0.23.3: LLM alerts (cost spike, failures, 429s, first token), LLM SLOs, an
   for (let i = 0; i < 10; i++) call(now - 4 * 60e3 - i * 1000, { status: 429, error: '429 rate_limit_error', inputTokens: null, outputTokens: null, ttftMs: null });
   await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
     sdk: { name: '@obzerver/node', version: '0.23.3' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1' }, traces: [], errors: [], logs: [], runtime: [], metrics: [], llm } });
-  assert.deepEqual((await meta()).uses, { llm: true, sqlserver: false }, 'shown once used');
+  assert.deepEqual((await meta()).uses, { llm: true, sqlserver: false, iis: false }, 'shown once used');
   assert.ok((await srv.app.inject({ url: '/api/simple/alerts' })).json().presets.some((p: Json) => p.id === 'llm_cost'));
 
   const rule = async (name: string, type: string, params: Json) => (await srv.app.inject({ method: 'POST', url: '/api/alerts', payload: { name, type, params, channels: [{ type: 'inapp' }] } })).json() as Json;

@@ -329,10 +329,12 @@ export function metricsToPayloads(resources: OtelMetricResource[], state: Cumula
       } else if (n === 'dotnet.process.cpu.count' || n === 'process.cpu.count') {
         rt.cores = sumPoints(m);
       } else if (!NOT_CUSTOM.test(n)) {
-        // The app's own metrics.
+        // The app's own metrics. 0.29.1: the collector's IIS receiver names the site and application pool on the
+        // resource, not the point: they become labels, so each site's and pool's series stay apart.
+        const own = n.startsWith('iis.') ? Object.fromEntries(Object.entries(r.attrs).filter(([k]) => k.startsWith('iis.'))) : null;
         for (const p of m.points) {
           const ts = Math.round(p.time || now);
-          const labels = labelsOf(p.attrs);
+          const labels = labelsOf(own ? { ...own, ...p.attrs } : p.attrs);
           if (m.kind === 'histogram') {
             const d = m.cumulative ? state.delta(seriesKey(id, inst, n, p.attrs), p) : { value: 0, count: p.count, sum: p.sum, ms: 0 };
             if (!d || !d.count) continue;

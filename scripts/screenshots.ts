@@ -313,6 +313,12 @@ async function main() {
       await wait(500);
     });
   }
+  if (process.env.OBZERVER_PLUS_DIR) {
+    // 0.29.1: IIS (Plus): the pools and sites, why pools restarted, and what HTTP.sys refused.
+    await shot('iis', '/iis?mode=advanced&range=24h');
+    await shot('iis-events', '/iis/events?mode=advanced&range=24h');
+    await shot('iis-errors', '/iis/errors?mode=advanced&range=24h');
+  }
   // 0.23.0: an LLM call opened in the waterfall (the agent's answer after its tool call), and the request's LLM cost.
   const calls = await (await fetch(`${BASE}/api/llm/calls?range=86400000&sort=cost`)).json() as Array<{ executionId: number | null; finishReason: string | null }>;
   const agent = calls.find((c) => c.executionId && c.finishReason === 'tool_use');
