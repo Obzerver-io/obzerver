@@ -6,6 +6,7 @@ import { describeLeak, type SecretGroupEvent } from './secrets.js';
 import type { Db, Row } from './db.js';
 import type { NewErrorGroup } from './ingest.js';
 import { view as anomalyView, type Transition as AnomalyTransition } from './anomalies.js';
+import { LIKELY, view as forecastView, type ForecastTransition } from './forecasts.js';
 import { investigation } from './investigation.js';
 import { alertEmail, parseRecipients, sendMail } from './mailer.js';
 import { BURN_ALERTS, burnRate, toSlo, type BurnSpeed } from './slos.js';
@@ -14,6 +15,8 @@ export type RuleType =
   | 'error_rate' | 'p95_latency' | 'avg_latency' | 'throughput' | 'job_failure_rate' | 'job_queue_wait'
   | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric' | 'slo_burn'
   | 'secret_leak' | 'anomaly' | 'rate_limited' | 'rate_limited_users'
+  // 0.30.0: forecasts.
+  | 'forecast'
   // 0.23.3: LLM calls.
   | 'llm_cost' | 'llm_error_rate' | 'llm_rate_limited' | 'llm_ttft';
 
@@ -35,6 +38,7 @@ export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family:
   slo_burn: { label: 'SLO burn rate', unit: '×', family: 'SLO' },
   secret_leak: { label: 'Secret leaked (logs, errors, LLM prompts)', unit: '', family: 'Security' },
   anomaly: { label: 'Anomaly detected', unit: '', family: 'Anomalies' },
+  forecast: { label: 'Forecast: something will run out', unit: '', family: 'Anomalies' },
   rate_limited: { label: 'Rate-limited requests (429 %)', unit: '%', family: 'Request' },
   rate_limited_users: { label: 'Users rate-limited (429)', unit: 'users', family: 'Request' },
   llm_cost: { label: 'LLM cost', unit: 'USD', family: 'LLM' },
@@ -69,6 +73,9 @@ export interface RuleParams {
   signals?: string[];
   /** anomaly rules: one notification per group of anomalies that happen together (default true). */
   grouped?: boolean;
+  /** forecast rules: only these kinds (memory, pool, slo, capacity; all when empty), and only when likely and due within this many hours (default 24). */
+  kinds?: string[];
+  horizonHours?: number;
   /** LLM rules: only calls to this model (as asked for). */
   model?: string;
   /** Rules created from Simple mode's "Tell me when…" switches. */
@@ -236,6 +243,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
     case 'new_error_group':
     case 'secret_leak':
     case 'anomaly':
+    case 'forecast':
       return null;
   }
 }
@@ -261,6 +269,8 @@ function inMute(rule: Rule, now = new Date()): boolean {
 export interface Alerts {
   evaluate(now?: number): Promise<void>;
   onAnomaly(t: AnomalyTransition): Promise<void>;
+  /** 0.30.0: a forecast formed (or ended, after it was announced). Also called each run for ones still forming, when they become likely and due soon. */
+  onForecast(t: ForecastTransition): Promise<void>;
   onNewErrorGroup(g: NewErrorGroup): Promise<void>;
   onSecretLeak(e: SecretGroupEvent): Promise<void>;
   test(rule: Rule): Promise<Delivery[]>;
@@ -326,7 +336,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
 
   async function evaluate(now = Date.now()): Promise<void> {
     for (const rule of loadRules()) {
-      if (rule.type === 'new_error_group' || rule.type === 'secret_leak' || rule.type === 'anomaly') continue;
+      if (rule.type === 'new_error_group' || rule.type === 'secret_leak' || rule.type === 'anomaly' || rule.type === 'forecast') continue;
       try {
         const p = rule.params;
         const m = measure(db, rule.type, p, now);
@@ -456,9 +466,46 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
     log?.(`anomaly ${t.kind}: ${a.title} (${a.service})`);
   }
 
+  // 0.30.0: forecasts notify once, when likely and due within the rule's horizon (24 hours by default), and again
+  // when they end (it happened, went away, or was dismissed). Less certain or further off: shown, not sent.
+  async function onForecast(t: ForecastTransition): Promise<void> {
+    const now = Date.now();
+    const f = forecastView(t.forecast, now);
+    const notified = !!t.forecast.notified;
+    for (const rule of loadRules().filter((r) => r.type === 'forecast')) {
+      const p = rule.params;
+      if ((p.service && f.service !== p.service) || (p.kinds?.length && !p.kinds.includes(f.kind)) || inMute(rule)) continue;
+      const horizon = (Number(p.horizonHours) || 24) * 3600e3;
+      let state: string, msg: string;
+      if (t.kind === 'formed') {
+        if (notified || f.state !== 'forming' || f.confidence < LIKELY || f.inMs > horizon) continue;
+        state = 'firing';
+        msg = `${f.title} (${Math.round(f.confidence * 100)}% sure). ${f.basis} ${f.action}`;
+      } else {
+        if (!notified) continue;
+        state = 'resolved';
+        msg = f.state === 'came_true' ? `It happened: ${f.title.charAt(0).toLowerCase()}${f.title.slice(1)}. ${f.outcome ?? ''}`.trim()
+          : `No longer expected: ${f.title.replace(/ in about .*$/, '').replace(/^./, (c) => c.toLowerCase())}. ${f.outcome ?? ''}`.trim();
+      }
+      const link = publicUrl ? withProject(`${publicUrl}/anomalies?tab=forming&forecast=${f.id}`) : null;
+      const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, state, f.value, msg, '[]');
+      const still = db.all<{ id: number; kind: string; service: string }>("SELECT id, kind, service FROM forecasts WHERE state = 'forming' AND notified = 1")
+        .some((o) => o.id !== f.id && (!p.service || o.service === p.service) && (!p.kinds?.length || p.kinds.includes(o.kind)));
+      db.run('UPDATE alert_rules SET state = ?, last_change = ?, last_eval = ?, last_value = ? WHERE id = ?', state === 'firing' || still ? 'firing' : 'ok', now, now, f.value, rule.id);
+      const deliveries = await deliver(rule, state, f.value, msg, link);
+      db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
+      log?.(`forecast ${state}: ${msg.slice(0, 160)}`);
+      if (state === 'firing') {
+        db.run('UPDATE forecasts SET notified = 1 WHERE id = ?', f.id);
+        if (rule.create_issue) openIssue(f.title, msg, 'forecast', String(f.id), f.service, `Opened by forecast alert "${rule.name}"`);
+      }
+    }
+  }
+
   return {
     evaluate,
     onAnomaly,
+    onForecast,
     onNewErrorGroup,
     onSecretLeak,
     test: (rule) => deliver(rule, 'test', 0, `Test notification for "${rule.name}"`, publicUrl ?? null),

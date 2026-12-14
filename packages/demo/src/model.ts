@@ -27,6 +27,7 @@ export function toolData(text: string): Json {
 
 function plan(question: string): Plan {
   const q = question.toLowerCase();
+  if (has(q, 'forecast', 'predict', 'run out', 'running out', 'will break', 'about to', 'capacity', 'leak', 'out of memory', 'memory', 'weekend', 'getting worse', 'תחזי', 'ייגמר', 'יגמר', 'זיכרון', 'דליפ')) return forecasts();
   if (has(q, 'graphql', 'resolver', 'mutation', 'גרף')) return graphql();
   if (has(q, 'release', 'deploy', 'version', 'stable', 'גרס', 'דיפלוי')) return releases();
   if (has(q, 'fix first', 'should i fix', 'broke', 'healthy', 'health', 'noticed', 'problem', 'urgent', 'תקין', 'בעי')) return health();
@@ -50,6 +51,33 @@ function health(): Plan {
         links: errorLinks.slice(0, 3),
         confidence: 'high', confidenceReason: 'Read directly from the last 24 hours of telemetry and compared with the usual for the same hours.',
         followUps: ['What should I fix first?', 'Why is checkout failing?', 'Is my latest deploy OK?'],
+      };
+    },
+  };
+}
+
+function forecasts(): Plan {
+  return {
+    calls: [['list_forecasts', {}]],
+    answer: ([r]) => {
+      const list = (r.forming || []) as Json[];
+      const notYet = (r.notYet || []) as string[];
+      if (!list.length) {
+        return {
+          summary: `**Nothing is heading for a limit right now.** Memory, connection pools, SLO budgets and CPU are watched every 5 minutes.${notYet.length ? `\n\nNot enough data yet for:\n${notYet.slice(0, 3).map((n) => `- ${n}`).join('\n')}` : ''}${NOTE}`,
+          evidence: [], links: [], confidence: 'medium', confidenceReason: 'Forecasts need steady trends; none is steady enough to project.',
+          followUps: ['Is my app healthy right now?', 'What should I fix first?'],
+        };
+      }
+      const top = list[0];
+      return {
+        summary: `**${top.what}** (${top.confidence}).\n\n${top.why}\n\n**What to do:** ${top.whatToDo}`
+          + (list.length > 1 ? `\n\nAlso forming:\n${list.slice(1, 4).map((f) => `- ${f.what} (${f.confidence})`).join('\n')}` : '') + NOTE,
+        evidence: list.slice(0, 4).map((f) => ({ claim: f.what, value: `now ${f.now}, limit ${f.limit}`, tool: 'list_forecasts' })),
+        links: [],
+        confidence: top.confidence === 'likely' ? 'high' : 'medium',
+        confidenceReason: 'A straight-line trend fitted to the recent data and projected to the limit; the further ahead, the less certain.',
+        followUps: ['Is my app healthy right now?', 'What changed since yesterday?'],
       };
     },
   };

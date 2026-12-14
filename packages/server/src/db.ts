@@ -244,6 +244,16 @@ CREATE TABLE IF NOT EXISTS anomalies (
 CREATE INDEX IF NOT EXISTS anomalies_state ON anomalies(state, key);
 CREATE INDEX IF NOT EXISTS anomalies_target ON anomalies(target, service, name);
 
+-- 0.30.0: forecasts (forecasts.ts): what is heading for a limit, and how it turned out.
+CREATE TABLE IF NOT EXISTS forecasts (
+  id INTEGER PRIMARY KEY, key TEXT NOT NULL, kind TEXT NOT NULL, service TEXT NOT NULL, instance TEXT, name TEXT NOT NULL,
+  state TEXT NOT NULL, started INTEGER NOT NULL, formed INTEGER, ended INTEGER, last_eval INTEGER NOT NULL,
+  hits INTEGER NOT NULL DEFAULT 0, misses INTEGER NOT NULL DEFAULT 0, value REAL NOT NULL, limit_value REAL NOT NULL, unit TEXT NOT NULL,
+  slope REAL NOT NULL, eta INTEGER NOT NULL, first_eta INTEGER NOT NULL, confidence REAL NOT NULL, detail TEXT, outcome TEXT,
+  anomaly_id INTEGER, notified INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS forecasts_state ON forecasts(state, key);
+
 CREATE TABLE IF NOT EXISTS issues (
   id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT DEFAULT 'open', severity TEXT DEFAULT 'medium',
   owner TEXT, due INTEGER, description TEXT, source_type TEXT, source_ref TEXT, service TEXT,
@@ -563,6 +573,13 @@ export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null }
       db.run('INSERT INTO alert_rules(name, type, params, channels, created, builtin, create_issue) VALUES(?, ?, ?, ?, ?, 1, 0)', 'Anomalies', 'anomaly', '{}', '[{"type":"inapp"}]', Date.now());
     }
     setSetting(db, 'anomaly_alert', '1');
+  }
+  // 0.30.0: every project gets the forecast alert once (in the app only; add email or Slack to be told ahead).
+  if (!getSetting(db, 'forecast_alert')) {
+    if (!db.get("SELECT 1 FROM alert_rules WHERE type = 'forecast'")) {
+      db.run('INSERT INTO alert_rules(name, type, params, channels, created, builtin, create_issue) VALUES(?, ?, ?, ?, ?, 1, 0)', 'Forecasts', 'forecast', '{"horizonHours":24}', '[{"type":"inapp"}]', Date.now());
+    }
+    setSetting(db, 'forecast_alert', '1');
   }
   // Every project, including ones created before 0.8.8, gets the secret-leak alert once (it can be edited or disabled).
   if (!getSetting(db, 'secret_alert')) {

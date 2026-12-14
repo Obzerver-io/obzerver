@@ -12,6 +12,7 @@ import { secretGroups } from './secrets.js';
 import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 import { anomalyGroups } from './correlate.js';
+import { forecastsForAi } from './forecasts.js';
 import { investigation, investigationMarkdown, fixPrompt } from './investigation.js';
 import { DATA_NOTICE, cleanValue, scanValue, signalNotice } from './untrusted.js';
 import { anomalyStandsOutById, errorStandsOut, evidence, releaseFix, releaseFixes } from './investigate.js';
@@ -219,6 +220,13 @@ const CORE_TOOLS: Tool[] = [
     },
   },
   {
+    // 0.30.0
+    name: 'list_forecasts',
+    description: 'Forecasts: what is heading for a limit before it gets there: an instance running out of memory (heap or container limit), a connection pool whose waits are growing toward a second, an SLO whose error budget runs out at the current burn, an app whose busiest hours approach 90% CPU day after day. Each: when (in, at), how sure (likely or possible), now vs the limit, why (the trend it is based on) and what to do. notYet lists what can\'t be forecast yet and why (too little data, no memory limit known). Use it for "will anything break?", "is something about to run out?", capacity questions, and before a deploy or a weekend.',
+    inputSchema: schema({}),
+    run: (db) => forecastsForAi(db),
+  },
+  {
     name: 'investigate_anomaly',
     description: 'The evidence bundle for an anomaly group (groupId from list_anomalies): numbered facts (E1, E2…) built from the data, never guessed. They cover what stands out in the unusual calls (release, instance, environment, tenant, user), which steps of each route got slower per request (spans before vs during, calls per request: an N+1, a pool wait, a slow query), releases and new error groups around it, the links between its members, and sample executions to open. Explain the anomaly from these facts and cite their ids; say what is not supported by them.',
     inputSchema: schema({ groupId: { type: 'number', description: 'From list_anomalies' } }, ['groupId']),
@@ -311,7 +319,7 @@ export function mcpHandler(db: Db, opts: McpOptions = {}): (msg: unknown) => Pro
           protocolVersion: params.protocolVersion || PROTOCOL,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'obzerver', version: VERSION },
-          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → get_baseline (what is normal now) → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. For something unusual: list_anomalies → investigate_anomaly (numbered evidence); for an error: what_stands_out and did_release_fix. Nothing can be modified over MCP. ' + DATA_NOTICE,
+          instructions: 'Read-only access to Obzerver telemetry for Express/Fastify services. Typical path: get_overview → get_baseline (what is normal now) → list_operations / list_error_groups → get_operation / get_error_details → get_execution → get_trace. For something unusual: list_anomalies → investigate_anomaly (numbered evidence); for what is about to break: list_forecasts; for an error: what_stands_out and did_release_fix. Nothing can be modified over MCP. ' + DATA_NOTICE,
         });
       case 'ping':
         return reply({});

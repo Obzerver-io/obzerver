@@ -3,6 +3,7 @@
 import type { Db, Row } from './db.js';
 import * as Q from './queries.js';
 import { anomalyGroups } from './correlate.js';
+import { forecasts as formingForecasts } from './forecasts.js';
 import type { AnomalyRow } from './anomalies.js';
 import { anomalyStandsOut, errorStandsOut, latestFix } from './investigate.js';
 import { secretGroups } from './secrets.js';
@@ -13,7 +14,7 @@ export type Health = 'healthy' | 'attention' | 'broken' | 'idle' | 'no_data';
 
 export interface Vital { id: 'working' | 'speed' | 'traffic' | 'server'; label: string; value: string; note: string; tone: Tone; usual?: string | null }
 export interface Finding {
-  id: string; kind: 'secret' | 'alert' | 'silent' | 'endpoint' | 'error' | 'jobs' | 'release' | 'new_errors' | 'traffic' | 'speed' | 'failures' | 'anomaly';
+  id: string; kind: 'secret' | 'alert' | 'silent' | 'endpoint' | 'error' | 'jobs' | 'release' | 'new_errors' | 'traffic' | 'speed' | 'failures' | 'anomaly' | 'forecast';
   /** A short state next to the title: "Fixed in 1.5.1", "Still happening in 1.5.1". */
   badge?: { text: string; tone: 'good' | 'bad' | 'neutral' };
   tone: Tone; title: string; detail: string; ts?: number | null; link?: string; ask?: string;
@@ -33,6 +34,8 @@ export interface SimpleHome {
   /** What "usual" means here, when there is enough history to say. */
   usualBasis: string | null;
   todo: Todo[];
+  /** 0.30.0: heads up: what will run out if nothing changes (forecasts), soonest first. */
+  ahead: Finding[];
   suggestions: string[];
   apps: Array<{ id: string; lastSeen: number; reporting: boolean }>;
 }
@@ -70,7 +73,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
   if (!meta.counts.traces) {
     return {
       health: 'no_data', headline: 'Waiting for your app', summary: 'Connect your app and send it a few requests. Health shows up here within seconds.',
-      vitals: [], timeline: [], bucketMs: 0, broke: [], changed: [], usualBasis: null, todo: [], suggestions: [], apps,
+      vitals: [], timeline: [], bucketMs: 0, broke: [], changed: [], usualBasis: null, todo: [], ahead: [], suggestions: [], apps,
     };
   }
   const ov = Q.overview(db, w);
@@ -138,7 +141,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
     }
   }
 
-  const alertsFiring = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'new_error_group', 'silence')");
+  const alertsFiring = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'new_error_group', 'silence', 'forecast')");
   const slosSeen = new Set<number>();
   for (const a of alertsFiring) {
     if (a.type === 'slo_burn') {
@@ -305,6 +308,17 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
       link: '/profiler', linkLabel: 'Open the profiler', ask: 'Is my server running out of memory or CPU, and why?',
     });
   }
+  // 0.30.0: what will run out if nothing changes. A heads-up, not a problem yet: it doesn't change the verdict, but a
+  // likely one due within a day is on the to-do list.
+  const ahead: Finding[] = [];
+  for (const f of formingForecasts(db, { service: w.service }, now).forming) {
+    ahead.push({ id: `forecast:${f.id}`, kind: 'forecast', tone: f.likely && f.inMs <= 6 * 3600e3 ? 'bad' : 'warn', ts: f.formed, title: f.title, detail: `${f.plain} ${f.likely ? 'Likely' : 'Possible'}: ${f.basis}`,
+      link: `/anomalies?tab=forming&forecast=${f.id}`, ask: 'Is anything about to run out?' });
+    if (f.likely && f.inMs <= 24 * 3600e3) {
+      todo.push({ id: `forecast:${f.id}`, urgency: f.inMs <= 6 * 3600e3 ? 'now' : 'soon', title: f.kind === 'memory' ? `Stop ${f.service} running out of memory` : f.kind === 'pool' ? `Stop ${f.service} waiting for its database` : f.kind === 'slo' ? `Save the "${f.name}" error budget` : `Give ${f.service} room to grow`,
+        why: f.plain, steps: f.action.split(/(?<=\.) /).slice(0, 3), link: `/anomalies?tab=forming&forecast=${f.id}`, linkLabel: 'See the forecast', ask: 'Is anything about to run out?' });
+    }
+  }
   const notified = db.all<{ channels: string }>('SELECT channels FROM alert_rules WHERE enabled = 1').some((r) => /"type":"(email|slack|webhook)"/.test(r.channels || ''));
   if (!notified) {
     todo.push({ id: 'notify', urgency: 'later', title: 'Get told when something breaks', why: 'Alerts only show up in this dashboard right now. Add your email or Slack so you hear about problems first.', steps: ['Pick what you want to hear about', 'Add your email or a Slack webhook', 'Send a test'], link: '/alerts', linkLabel: 'Set up alerts' });
@@ -330,17 +344,19 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
     ? `${n0(req)} requests, ${fmtPct(ok)} worked and most answered within ${fmtMs(k.p95)}.${usual ? ' That is normal for this time.' : ''}`
     : health === 'idle' ? 'No requests in this period, and nothing is wrong.'
       : top ? `${issues > 1 ? `${plural(issues, 'thing')} need a look. ` : ''}Most urgent: ${lower(top.title)}.` : `${plural(issues, 'thing')} to look at below.`;
+  const summaryAhead = ahead.length && (health === 'healthy' || health === 'idle') ? `${summary} Heads up: ${ahead[0].title.charAt(0).toLowerCase()}${ahead[0].title.slice(1)}.` : summary;
 
   // ---- questions worth asking
   if (broke[0]?.ask) suggestions.push(broke[0].ask);
+  if (ahead.length) suggestions.push('Is anything about to run out?');
   const rel = changed.find((c) => c.kind === 'release');
   if (rel?.ask) suggestions.push(rel.ask);
   suggestions.push('Is my app healthy right now?', 'What changed since yesterday?', 'What should I fix first?', 'Which page is the slowest for my users?');
 
   return {
-    health, headline, summary, vitals,
+    health, headline, summary: summaryAhead, vitals,
     timeline: ov.series.points.map((p: any) => ({ t: p.t, count: p.count, failed: p.s5xx ?? p.failed ?? 0 })), bucketMs: ov.series.bucketMs,
-    broke, changed, usualBasis: usual?.description ?? null, todo: todos, suggestions: [...new Set(suggestions)].slice(0, 6), apps,
+    broke, changed, usualBasis: usual?.description ?? null, todo: todos, ahead, suggestions: [...new Set(suggestions)].slice(0, 6), apps,
   };
 }
 

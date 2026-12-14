@@ -285,6 +285,10 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
   const start = now - hours * 3600e3;
   if (!late) { blockingScenarios.length = 0; deadlockScenarios.length = 0; seed2 = 22; }
   const release = releaseAt ?? now - Math.min(6, hours / 3) * 3600e3; // shop-api 1.5.0 ships here
+  // 0.30.0: billing leaks: its memory climbs ~55 MB an hour toward its 512 MB container and it is killed near the
+  // limit every 7 hours, so the demo always has a memory forecast forming (and a record of ones that came true).
+  // Tied to the release, so live top-ups continue the same cycle. MB above its usual footprint.
+  const billingLeak = (ts: number) => ((((ts - (release + 3.5 * 3600e3)) % (7 * 3600e3)) + 7 * 3600e3) % (7 * 3600e3)) / 3600e3 * 55 + ((ts % 60000) / 60000) * 12;
   const batches = new Map<string, Batch>();
   const batchFor = (service: string, version: string, instance: string): Batch => {
     const k = `${service}|${version}|${instance}`;
@@ -937,7 +941,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
       for (let i = 0; i < Math.round(rpm * 0.15); i++) billingCall(null, Math.min(now - 1, m + rnd() * 60000), hex(16), 'GET /invoices', chance(0.8) ? pick(USERS) : null, false, logn(650, 0.3));
       for (let s = 0; s < 60000 && m + s < now; s += 15000) {
         batchFor('billing', '2.1.0', 'billing-5c2a:1').runtime.push({
-          ts: m + s, cpu: 74 + rnd() * 12, rss: (118 + rnd() * 6) * 1048576, heapUsed: 52 * 1048576, heapTotal: 80 * 1048576, external: 8e6,
+          ts: m + s, cpu: 74 + rnd() * 12, rss: Math.min(505, 118 + billingLeak(m + s) + rnd() * 6) * 1048576, heapUsed: 52 * 1048576, heapTotal: 80 * 1048576, external: 8e6,
           elDelayP50: 38 + rnd() * 10, elDelayP99: 110 + rnd() * 60, elDelayMax: 260 + rnd() * 120, elu: 70 + rnd() * 10, gcCount: 6, gcMs: 18, handles: 24, inflight: 3,
           cpuUser: 0.8 * 15000 * 0.78, cpuSystem: 0.8 * 15000 * 0.22, intervalMs: 15000, cores: 8, cpuLimit: 1, heapLimit: 2096 * 1048576, memLimit: 512 * 1048576,
         } as never);
@@ -993,7 +997,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         });
       }
       batchFor('billing', '2.1.0', 'billing-5c2a:1').runtime.push({
-        ts, cpu: 4 + load * 12 + rnd() * 3, rss: (95 + load * 10 + rnd() * 3) * mb, heapUsed: (40 + load * 8) * mb, heapTotal: 70 * mb, external: 8e6,
+        ts, cpu: 4 + load * 12 + rnd() * 3, rss: Math.min(505, 95 + load * 10 + billingLeak(ts) + rnd() * 3) * mb, heapUsed: (40 + load * 8) * mb, heapTotal: 70 * mb, external: 8e6,
         elDelayP50: 10.1, elDelayP99: 10.8 + load * 3 + rnd(), elDelayMax: 12 + load * 6, elu: 3 + load * 9, gcCount: 2, gcMs: 2 + load * 4, handles: 22, inflight: Math.round(load * 2),
         ...limits(4 + load * 12, 1, 512 * mb),
       });

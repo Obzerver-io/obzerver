@@ -89,6 +89,7 @@ export const ROUTES: Record<string, Need> = {
 
   // triage
   'PATCH /api/errors/:fp': P('data.triage'), 'POST /api/secrets/:fp': P('data.triage'), 'POST /api/anomalies/detect': P('data.triage'),
+  'POST /api/forecasts/:id/dismiss': P('data.triage'), 'POST /api/forecasts/run': P('data.triage'),
   'POST /api/alerts/events/read': P('data.triage'),
   'POST /api/issues': P('data.triage'), 'PATCH /api/issues/:id': P('data.triage'), 'DELETE /api/issues/:id': P('data.triage'),
   'POST /api/issues/:id/ticket': P('data.triage'), 'DELETE /api/issues/:id/ticket': P('data.triage'),

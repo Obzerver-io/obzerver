@@ -163,6 +163,13 @@ async function main() {
   await shot('requests', '/requests?range=24h');
   await shot('errors', '/errors?range=24h');
   await shot('anomalies', '/anomalies?range=24h');
+  // 0.30.0: forecasts: the Forming tab (billing's memory heading for its container limit), and the card up close.
+  await shot('forecasts', '/anomalies?range=24h&tab=forming&mode=advanced');
+  await shot('forecast-card', '/anomalies?range=24h&tab=forming&mode=advanced', async () => {
+    const card = page.locator('[id^="forecast-"]').first();
+    await card.evaluate((el: DomEl) => el.scrollIntoView({ block: 'start' }));
+    await wait(300);
+  });
   // 0.21.2: a group's evidence (the pool saturation), and an error's "what stands out" and release fix.
   await shot('anomaly-evidence', '/anomalies?range=24h', async () => {
     // The demo's baselines follow the time of day: at some hours the pool saturation is grouped with what rose with

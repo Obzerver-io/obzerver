@@ -12,7 +12,7 @@ import { confirm, toast } from '../components/feedback';
 type Channel = { type: string; url?: string; to?: string };
 type Rule = { id?: number; name: string; type: string; params: any; channels: Channel[]; enabled: boolean; create_issue: boolean; state?: string; last_value?: number; last_eval?: number; last_change?: number; builtin?: number };
 
-const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'text' | 'select' | 'levels' | 'signals' | 'grouped'; options?: string[]; hint?: string }[]> = {
+const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'text' | 'select' | 'levels' | 'signals' | 'grouped' | 'kinds'; options?: string[]; hint?: string }[]> = {
   error_rate: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (%) / anomaly floor', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
   p95_latency: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (ms)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
   avg_latency: [{ key: 'threshold', label: 'Threshold (ms)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
@@ -25,6 +25,7 @@ const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'te
   new_error_group: [],
   secret_leak: [],
   anomaly: [{ key: 'signals', label: 'Signals', type: 'signals', hint: 'None ticked: every kind of anomaly' }, { key: 'grouped', label: 'Anomalies that happen together', type: 'grouped' }],
+  forecast: [{ key: 'kinds', label: 'Forecasts', type: 'kinds', hint: 'None ticked: every kind' }, { key: 'horizonHours', label: 'Tell me when it is due within (hours)', type: 'number', hint: 'Only likely forecasts are sent (70% sure or more); less certain or further off, they are only shown. Default 24.' }],
   rate_limited: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'Threshold (% of requests) / anomaly floor', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum requests', type: 'number' }],
   rate_limited_users: [{ key: 'threshold', label: 'Fire above N users limited', type: 'number', hint: 'Many users limited at once: the limit may be too tight for normal use.' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   event_loop_delay: [{ key: 'threshold', label: 'p99 delay (ms)', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
@@ -37,9 +38,10 @@ const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'te
   llm_ttft: [{ key: 'mode', label: 'Mode', type: 'select', options: ['threshold', 'anomaly'] }, { key: 'threshold', label: 'p95 time to first token (ms)', type: 'number', hint: 'Streamed calls only: how long a user stares at an empty answer.' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }, { key: 'minRequests', label: 'Minimum calls', type: 'number' }],
   custom_metric: [{ key: 'metric', label: 'Metric name', type: 'text' }, { key: 'agg', label: 'Aggregation', type: 'select', options: ['sum', 'avg', 'max', 'min'] }, { key: 'op', label: 'Fire when', type: 'select', options: ['>', '<'] }, { key: 'threshold', label: 'Threshold', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
 };
+const FORECAST_KINDS: [string, string][] = [['memory', 'Out of memory'], ['pool', 'Connection pool saturation'], ['slo', 'SLO budget runs out'], ['capacity', 'CPU capacity']];
 const ANOMALY_SIGNALS: [string, string][] = [['latency', 'Slower'], ['errors', 'More failures'], ['traffic', 'Traffic'], ['rate_limited', '429s'], ['query_latency', 'Query regressions'], ['pool_wait', 'Connection waits'], ['cpu', 'CPU'], ['event_loop', 'Event loop'], ['memory', 'Memory']];
 const LLM_TYPES = new Set(['llm_cost', 'llm_error_rate', 'llm_rate_limited', 'llm_ttft']);
-const SCOPED = new Set(['llm_cost', 'llm_error_rate', 'llm_rate_limited', 'llm_ttft', 'rate_limited', 'rate_limited_users', 'anomaly', 'error_rate', 'p95_latency', 'avg_latency', 'throughput', 'job_failure_rate', 'job_queue_wait', 'silence', 'job_silence']);
+const SCOPED = new Set(['forecast', 'llm_cost', 'llm_error_rate', 'llm_rate_limited', 'llm_ttft', 'rate_limited', 'rate_limited_users', 'anomaly', 'error_rate', 'p95_latency', 'avg_latency', 'throughput', 'job_failure_rate', 'job_queue_wait', 'silence', 'job_silence']);
 
 export default function Alerts() {
   const win = useWin();
@@ -205,7 +207,8 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
   const params = PARAMS[r.type] || [];
   // Summaries for the step headers.
   const defSummary = [t.label, r.params.service, r.params.route, r.params.model].filter(Boolean).join(' · ');
-  const condSummary = r.type === 'anomaly' ? (r.params.signals?.length ? `When an anomaly opens: ${r.params.signals.map((x: string) => ANOMALY_SIGNALS.find((a) => a[0] === x)?.[1] ?? x).join(', ')}` : 'When any anomaly opens, and again when it is over')
+  const condSummary = r.type === 'forecast' ? `When a likely forecast is due within ${r.params.horizonHours || 24} h${r.params.kinds?.length ? `: ${r.params.kinds.map((x: string) => FORECAST_KINDS.find((a) => a[0] === x)?.[1] ?? x).join(', ')}` : ''}, and again when it ends`
+    : r.type === 'anomaly' ? (r.params.signals?.length ? `When an anomaly opens: ${r.params.signals.map((x: string) => ANOMALY_SIGNALS.find((a) => a[0] === x)?.[1] ?? x).join(', ')}` : 'When any anomaly opens, and again when it is over')
     : !params.length ? 'Fires on every occurrence'
     : r.params.mode === 'anomaly' ? `Unusual vs. its baseline${r.params.windowMin ? ` over ${r.params.windowMin}m` : ''}`
     : [r.params.threshold != null && r.type !== 'silence' && r.type !== 'job_silence' ? `${r.params.op || '>'} ${r.params.threshold}${unit}` : null,
@@ -240,7 +243,7 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
                 <option value="">All applications</option>{win.meta?.services.map((s) => <option key={s.id}>{s.id}</option>)}
               </Select>
             </Field>
-            {r.type !== 'anomaly' && <Field label={LLM_TYPES.has(r.type) ? 'Route or job that makes the calls' : 'Route or job'} hint='Optional, e.g. "POST /checkout"'><Input className="input" value={r.params.route || ''} placeholder="All routes" onChange={(e) => setP('route', e.target.value || undefined)} /></Field>}
+            {r.type !== 'anomaly' && r.type !== 'forecast' && <Field label={LLM_TYPES.has(r.type) ? 'Route or job that makes the calls' : 'Route or job'} hint='Optional, e.g. "POST /checkout"'><Input className="input" value={r.params.route || ''} placeholder="All routes" onChange={(e) => setP('route', e.target.value || undefined)} /></Field>}
             {LLM_TYPES.has(r.type) && <Field label="Model" hint='Optional, e.g. "claude-sonnet-5-5"'><Input className="input mono" value={r.params.model || ''} placeholder="All models" onChange={(e) => setP('model', e.target.value || undefined)} /></Field>}
           </>)}
         </StepItem>
@@ -252,6 +255,10 @@ function RuleEditor({ rule, types, onClose, onSaved }: { rule: Rule; types: Reco
                 <Select className="select" value={r.params[p.key] ?? p.options![0]} onChange={(e) => setP(p.key, e.target.value)}>{p.options!.map((o) => <option key={o}>{o}</option>)}</Select>
               ) : p.type === 'grouped' ? (
                 <label className="flex items-center gap-2 min-h-[34px] text-[12.5px]"><input type="checkbox" checked={r.params.grouped !== false} onChange={(e) => setP('grouped', e.target.checked ? undefined : false)} />One notification per group, and one when all of it is over</label>
+              ) : p.type === 'kinds' ? (
+                <div className="flex flex-wrap gap-x-3 gap-y-1 min-h-[34px] items-center">{FORECAST_KINDS.map(([id, label]) => (
+                  <label key={id} className="flex items-center gap-1.5 text-[12.5px]"><input type="checkbox" checked={(r.params.kinds || []).includes(id)} onChange={(e) => setP('kinds', e.target.checked ? [...(r.params.kinds || []), id] : (r.params.kinds || []).filter((x: string) => x !== id))} />{label}</label>
+                ))}</div>
               ) : p.type === 'signals' ? (
                 <div className="flex flex-wrap gap-x-3 gap-y-1 min-h-[34px] items-center">{ANOMALY_SIGNALS.map(([id, label]) => (
                   <label key={id} className="flex items-center gap-1.5 text-[12.5px]"><input type="checkbox" checked={(r.params.signals || []).includes(id)} onChange={(e) => setP('signals', e.target.checked ? [...(r.params.signals || []), id] : (r.params.signals || []).filter((x: string) => x !== id))} />{label}</label>

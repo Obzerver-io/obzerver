@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   CircleCheck, CircleAlert, OctagonAlert, Moon, ShieldAlert, PowerOff, Bug, Route, Workflow, Bell, Rocket, TrendingUp, Gauge, Activity,
   ChevronRight, ChevronDown, Sparkles, ArrowUp, Wand2,
-  Radar,
+  Radar, Hourglass,
 } from 'lucide-react';
 import { api, useApi } from '../../lib/api';
 import { useWin, useLinkQS } from '../../lib/ctx';
@@ -20,7 +20,7 @@ interface Finding { id: string; kind: string; tone: Tone; title: string; detail:
 interface Todo { id: string; urgency: 'now' | 'soon' | 'later'; title: string; why: string; steps: string[]; link?: string; linkLabel?: string; ask?: string; executionId?: number | null }
 interface SimpleHome {
   health: Health; headline: string; summary: string; vitals: Vital[]; timeline: Array<{ t: number; count: number; failed: number }>; bucketMs: number;
-  broke: Finding[]; changed: Finding[]; usualBasis: string | null; todo: Todo[]; suggestions: string[]; apps: Array<{ id: string; lastSeen: number; reporting: boolean }>;
+  broke: Finding[]; changed: Finding[]; usualBasis: string | null; todo: Todo[]; ahead?: Finding[]; suggestions: string[]; apps: Array<{ id: string; lastSeen: number; reporting: boolean }>;
 }
 
 const HEALTH: Record<Health, { tone: Tone; Icon: typeof CircleCheck }> = {
@@ -30,7 +30,7 @@ const HEALTH: Record<Health, { tone: Tone; Icon: typeof CircleCheck }> = {
 
 const KIND_ICON: Record<string, typeof Bug> = {
   secret: ShieldAlert, silent: PowerOff, error: Bug, endpoint: Route, jobs: Workflow, alert: Bell, release: Rocket,
-  new_errors: Bug, traffic: TrendingUp, speed: Gauge, failures: Activity, anomaly: Radar,
+  new_errors: Bug, traffic: TrendingUp, speed: Gauge, failures: Activity, anomaly: Radar, forecast: Hourglass,
 };
 
 export default function SimpleHome() {
@@ -45,6 +45,7 @@ export default function SimpleHome() {
       <div className="grid grid-cols-1 @4xl:grid-cols-5 gap-5 items-start">
         <div className="@4xl:col-span-3 flex flex-col gap-5">
           <WhatBroke items={data.broke} />
+          {!!data.ahead?.length && <HeadsUp items={data.ahead} />}
           <WhatChanged items={data.changed} basis={data.usualBasis} />
         </div>
         <div className="@4xl:col-span-2 flex flex-col gap-5">
@@ -159,6 +160,15 @@ function WhatBroke({ items }: { items: Finding[] }) {
           {items.length > 5 && <button className="btn btn-ghost self-start ml-1.5 mt-1" onClick={() => setAll(!all)}>{all ? 'Show less' : `Show ${items.length - 5} more`}</button>}
         </div>
       )}
+    </Question>
+  );
+}
+
+// 0.30.0: what will run out if nothing changes (forecasts). Not broken yet, so its own question.
+function HeadsUp({ items }: { items: Finding[] }) {
+  return (
+    <Question title="What's about to run out?" n={items.length}>
+      <div className="flex flex-col -mx-1.5">{items.map((f) => <FindingRow key={f.id} f={f} timeline />)}</div>
     </Question>
   );
 }

@@ -11,6 +11,7 @@ The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a 
 | **Requests, traces, errors, logs, jobs, services, service map, queries, releases, users** | ✓ all of it | — |
 | **Ask Obzeri, the incident Investigator, Fix with AI, MCP** | ✓ all of it, on your own model key | **AI governance**: a daily share per person, use by person, budgets |
 | **Anomaly detection** | ✓ all of it | — |
+| **Forecasts** (0.30.0) | ✓ what will run out and when: memory, connection pools, SLO budgets, CPU capacity, with alerts; the last 7 days of ended ones | **How accurate they are** (came true, false alarms, how far ahead, per kind) and 90 days of history; [forecasts.md](forecasts.md) |
 | **Secret leaks, built-in redaction, prompt-injection protection** | ✓ all of it | **Custom redaction rules** |
 | **Profiler** | The last 24 hours: a flame graph per route or job, hot functions | 30–90 days of history, **comparing releases**, always-on on every server, from an anomaly straight to its profile |
 | **SLOs** | 1 SLO | Unlimited, with error budgets and burn-rate alerts |

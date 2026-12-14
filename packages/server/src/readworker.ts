@@ -5,6 +5,7 @@ import * as queries from './queries.js';
 import * as simple from './simple.js';
 import * as history from './history.js';
 import * as anomalies from './anomalies.js';
+import * as forecasts from './forecasts.js';
 import * as correlate from './correlate.js';
 import * as investigate from './investigate.js';
 import * as investigation from './investigation.js';
@@ -17,7 +18,7 @@ import { pruneSpanTrees } from './usage.js';
 export interface Job { id: number; file: string; module: string; fn: string; args: unknown[]; path?: string }
 export type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string; stack?: string };
 
-const MODULES = { queries, simple, history, anomalies, correlate, investigate, investigation, dbservers, llm, maintenance: { retention, pruneSpanTrees } } as const;
+const MODULES = { queries, simple, history, anomalies, forecasts, correlate, investigate, investigation, dbservers, llm, maintenance: { retention, pruneSpanTrees } } as const;
 const open = new Map<string, Db>();
 const dbFor = (file: string): Db => {
   let d = open.get(file);

@@ -9,6 +9,7 @@ import { features as plusFeatures } from 'obzerver-demo-plus';
 import { generate, seedConfig } from '../../server/src/seed';
 import { rebuild, seedHistory } from '../../server/src/history';
 import { replay } from '../../server/src/anomalies';
+import { replay as replayForecasts } from '../../server/src/forecasts';
 import { backfillUsage } from '../../server/src/db';
 import { DEMO_MODEL_URL } from './model';
 
@@ -52,6 +53,9 @@ export function startEngine(onProgress: (fraction: number, label: string) => voi
     rebuild(srv.db, now - 2 * 3600e3);
     for (const t of replay(srv.db, now - 4 * 3600e3, now)) await srv.alerts.onAnomaly(t);
     mark('anomalies');
+    // 0.30.0: forecasts over the last day, so the demo has one forming and a record of ones that came true.
+    for (const t of replayForecasts(srv.db, now - 20 * 3600e3, now)) await srv.alerts.onForecast(t);
+    mark('forecasts');
     onProgress(0.95, 'Checking alerts');
     await tick();
     // Ask Obzeri answers with a small scripted model that runs the real tools (see model.ts).

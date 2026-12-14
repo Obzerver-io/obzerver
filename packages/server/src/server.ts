@@ -18,6 +18,7 @@ import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './p
 import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, listAiModels, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
 import { createIngest, type Ingest } from './ingest.js';
 import * as A from './anomalies.js';
+import * as F from './forecasts.js';
 import * as C from './correlate.js';
 import * as I from './investigate.js';
 import * as INV from './investigation.js';
@@ -94,6 +95,8 @@ export interface ServerOptions {
   alertIntervalMs?: number;
   /** How often anomaly detection runs (default every minute). */
   anomalyIntervalMs?: number;
+  /** 0.30.0: how often forecasts are made (default every 5 minutes). */
+  forecastIntervalMs?: number;
   /** How often linked GitHub/Linear tickets are polled. Default 120000 (OBZERVER_TICKET_SYNC_SECONDS). */
   ticketSyncMs?: number;
   logger?: boolean;
@@ -114,7 +117,7 @@ export interface ServerOptions {
 
 export interface ServerConfig {
   port: number; host: string; dbFile: string; password: string; openIngest: boolean; retentionDays: number; historyDays: number; historyHourlyDays: number;
-  publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; anomalyIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
+  publicUrl: string | null; defaultKey: string | null; alertIntervalMs: number; anomalyIntervalMs: number; forecastIntervalMs: number; ticketSyncMs: number; logger: boolean; publicDir: string;
   dashboardMode: 'simple' | 'advanced';
   ingestRate: number; ingestQueue: number; shedLagMs: number; readThreads: number; trustProxy: boolean | string;
   /** How often LLM budgets are checked per project after LLM calls arrive (default 30 s; tests use 0). */
@@ -199,6 +202,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     defaultKey: opts.defaultKey ?? env.OBZERVER_DEFAULT_KEY ?? null,
     alertIntervalMs: Number(opts.alertIntervalMs ?? 30000),
     anomalyIntervalMs: Number(opts.anomalyIntervalMs ?? 60000),
+    forecastIntervalMs: Number(opts.forecastIntervalMs ?? env.OBZERVER_FORECAST_INTERVAL_MS ?? 300000),
     ticketSyncMs: positive(Number(opts.ticketSyncMs ?? (Number(env.OBZERVER_TICKET_SYNC_SECONDS) * 1000)), 120000),
     logger: opts.logger ?? false,
     publicDir: opts.publicDir ?? path.resolve(here, '../public'),
@@ -350,7 +354,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, correlate: C, investigate: I, investigation: INV, dbservers: DS, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, forecasts: F, correlate: C, investigate: I, investigation: INV, dbservers: DS, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
   /** 0.28.1: Obzerver Plus's read modules (name → path), imported on first use here and in the read worker. */
   const extModules = new Map<string, { path: string; load: () => Promise<Record<string, unknown>>; mod?: Promise<Record<string, unknown>> }>();
   const read = <T = any>(module: keyof typeof MODULES | (string & {}), fn: string, ...args: unknown[]): Promise<T> => {
@@ -1163,6 +1167,19 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ & { Params: { fp: string } }>('/api/errors/:fp/standsout', async (req, reply) => await read('investigate', 'errorStandsOut', w(req.query), req.params.fp) ?? notFound(reply));
   app.get<{ Params: { fp: string } }>('/api/errors/:fp/fixes', async (req) => await read('investigate', 'releaseFixes', req.params.fp));
   app.get<WQ>('/api/errors/fixes', async (req) => await read('investigate', 'latestFixes', w(req.query)));
+  // 0.30.0: forecasts. Forming ones and what ended in the last 7 days (Obzerver Plus: the accuracy record and 90 days).
+  app.get<WQ>('/api/forecasts', async (req) => await read('forecasts', 'forecasts', { service: req.query.service || null }));
+  app.post<{ Params: { id: string } }>('/api/forecasts/:id/dismiss', async (req, reply) => {
+    const f = F.dismiss(db, Number(req.params.id), userOf(req)?.name ?? null);
+    if (!f) return notFound(reply);
+    await alerts.onForecast({ kind: 'ended', forecast: f });
+    return F.view(f);
+  });
+  app.post('/api/forecasts/run', async () => {
+    const changed = F.runForecasts(db);
+    for (const t of changed) await alerts.onForecast(t);
+    return { ok: true, changed: changed.length };
+  });
   app.post('/api/anomalies/detect', async () => {
     const changed = detectAnomalies(db);
     for (const t of changed) await alerts.onAnomaly(t);
@@ -1593,6 +1610,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');
       every(config.anomalyIntervalMs, perProject('anomalies', async () => { for (const t of detectAnomalies(db)) await alerts.onAnomaly(t); }), 'anomalies');
+      every(config.forecastIntervalMs, perProject('forecasts', async () => { for (const t of F.runForecasts(db)) await alerts.onForecast(t); }), 'forecasts');
       every(60000, perProject('verify', async () => {
         const changes = runVerification(db);
         // 0.28.1: Plus reports the result on the linked ticket.

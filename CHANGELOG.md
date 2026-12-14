@@ -2,6 +2,26 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.30.0
+
+Forecasts: what will break before it does.
+
+### Added
+- **Forecasts** ([docs/forecasts.md](docs/forecasts.md)). Every 5 minutes Obzerver checks what is heading for a limit and when it gets there:
+  - **Out of memory**: an instance's memory climbing toward its heap limit or its container's memory limit. It is read from the floor under garbage collection's sawtooth, so normal GC isn't growth, and a restart starts it over.
+  - **Connection pool saturation**: waits for a database connection getting longer, toward a second.
+  - **SLO budget runs out**: the error budget spent faster than the SLO allows, over both the last 6 hours and the last day.
+  - **CPU capacity**: an app's busiest hours using more of its CPU day after day, toward 90%.
+
+  Each forecast is a robust straight-line trend (Theil–Sen) projected to the limit. It is made only when the trend is steady and fits, with enough history behind it. Each one says when, how sure it is (*likely* or *possible*) and why. With too little data it says so instead of guessing, for example *"20 min of steady memory data so far; needs 1 hour"* or *"no memory limit known"*.
+- A forecast forms after 2 checks in a row and ends as **came true** (the limit was reached, or the instance was killed near it), **went away** (the trend stopped) or **dismissed** (hidden for 24 hours). If an anomaly opened for the same thing, it is linked.
+- **Anomalies → Forming**, a tab next to *Unusual now*. Each card shows the trend, the line to the limit, when, how sure, why and what to do, with Dismiss. Below the cards: the ones that ended, and what is watched (including what can't be forecast yet).
+- **Simple mode**: *What's about to run out?* in plain words, and a likely forecast due within a day goes on the to-do list. Forecasts don't mark the app as broken.
+- **A *Forecasts* alert rule** for every project, in the app by default. It notifies once, when a forecast is likely (70% or more) and due within 24 hours, and again when it ends. Both thresholds can be changed per rule, as can which kinds it covers.
+- **MCP and Ask Obzeri**: `list_forecasts`. Ask *"Is anything about to run out?"*
+- **The live demo and `obzerver seed`**: billing leaks memory toward its 512 MB container and is restarted near the limit every 7 hours. So there is always a forecast forming, and a record of ones that came true.
+- ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **Forecast accuracy and history**: Obzerver Plus shows 90 days of ended forecasts and how accurate they were: how many came true vs went away, the median warning time, and how far the first estimate was off, per kind (`/api/forecasts/accuracy`, MCP `forecast_accuracy`). Free lists the last 7 days.
+
 ## v0.29.2
 
 Dependency updates and security fixes, running Obzerver on Windows behind IIS, and a pool-wait fix.
