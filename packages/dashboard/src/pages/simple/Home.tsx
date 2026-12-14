@@ -5,6 +5,7 @@ import {
   ChevronRight, ChevronDown, Sparkles, ArrowUp, Wand2,
   Radar, Hourglass,
 } from 'lucide-react';
+import { Roll } from '../../components/Roll';
 import { api, useApi } from '../../lib/api';
 import { useWin, useLinkQS } from '../../lib/ctx';
 import { askObzeri } from '../../lib/mode';
@@ -87,9 +88,9 @@ function Hero({ d }: { d: SimpleHome }) {
 function VitalCard({ v }: { v: Vital }) {
   const Icon = TONE_ICON[v.tone];
   return (
-    <div className={`tone-${v.tone} rounded-xl border border-line bg-[#111118] px-3.5 py-3 min-w-0`}>
+    <div className={`rise tone-${v.tone} rounded-xl border border-line bg-[#111118] px-3.5 py-3 min-w-0`}>
       <div className="flex items-center gap-1.5 text-[12px] text-ink2 font-medium"><Icon size={13} style={{ color: 'var(--tone)' }} />{v.label}</div>
-      <div className="text-[22px] font-semibold tracking-tight mt-1 tabular-nums" style={{ color: v.tone === 'bad' || v.tone === 'warn' ? 'var(--tone)' : undefined }}>{v.value}</div>
+      <div className="text-[22px] font-semibold tracking-tight mt-1 tabular-nums" style={{ color: v.tone === 'bad' || v.tone === 'warn' ? 'var(--tone)' : undefined }}><Roll text={String(v.value)} /></div>
       <div className="text-[11.5px] text-mute leading-snug mt-0.5">{v.note}</div>
       {v.usual && <div className="text-[11.5px] text-ink2 mt-1">{v.usual}</div>}
     </div>

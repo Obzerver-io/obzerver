@@ -1,4 +1,5 @@
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Roll } from './Roll';
 import { Check, Copy, Loader2, AlertTriangle, RefreshCw, ArrowUp, ArrowDown, Inbox, CircleAlert, CircleCheck, CircleDot, ChevronUp, ChevronDown } from 'lucide-react';
 import { ago, exactTime } from '../lib/format';
 import { usePhone } from '../lib/media';
@@ -74,7 +75,7 @@ export function Stat({ label, value, sub, deltaText, deltaDir, deltaTitle, badWh
         )}
       </div>
       <div className="flex items-end justify-between gap-2">
-        <div className="text-[22px] font-semibold tracking-tight tabular-nums leading-none" style={color ? { color } : undefined}>{value}</div>
+        <div className="text-[22px] font-semibold tracking-tight tabular-nums leading-none" style={color ? { color } : undefined}>{typeof value === 'string' || typeof value === 'number' ? <Roll text={String(value)} /> : value}</div>
         {spark && spark.length > 1 && <Spark data={spark} color={color} />}
       </div>
       {sub && <div className="text-mute text-[11px] truncate">{sub}</div>}

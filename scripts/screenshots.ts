@@ -136,7 +136,7 @@ async function main() {
   await fetch(`${BASE}/api/settings/ai`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'anthropic', apiKey: 'sk-ant-screenshots-000000000000', baseUrl: await fakeModel() }) });
 
   const browser = await pw.chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   const errors: string[] = [];
   page.on('pageerror', (e: Error) => errors.push(e.message));
   fs.mkdirSync(out, { recursive: true });
@@ -379,7 +379,7 @@ async function main() {
   // 0.27.1: one of each role, a different role in the Marketing project, and an invite waiting.
   const join = async (email: string, name: string, role: string) => {
     const inv = await (await post('/api/team/invites', { email, role })).json() as { link: string };
-    const guest = await browser.newContext();
+    const guest = await browser.newContext({ reducedMotion: 'reduce' });
     const r = await guest.request.post(`${BASE}/api/auth/invite/${inv.link.split('/invite/')[1]}`, { data: { name, password: 'harbor lantern eleven' } });
     const id = ((await r.json()) as { user: { id: number } }).user.id;
     await guest.close();
@@ -401,7 +401,7 @@ async function main() {
   await page.request.put(`${BASE}/api/settings/sso/join`, { data: { domains: 'acme.io', role: 'member' } });
   await shot('settings-sign-in', '/settings?mode=advanced&tab=sign-in');
   // What a viewer sees: the banner, and keys they can't change.
-  const viewer = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const viewer = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   await viewer.request.post(`${BASE}/api/auth/login`, { data: { email: 'vera@acme.io', password: 'harbor lantern eleven' } });
   const vp = await viewer.newPage();
   await vp.goto(`${BASE}/settings?mode=advanced&tab=keys`, { waitUntil: 'networkidle' });
@@ -424,7 +424,7 @@ async function main() {
     await page.mouse.wheel(0, -24);
     await wait(300);
   });
-  const out2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const out2 = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   await out2.goto(`${BASE}/`, { waitUntil: 'networkidle' });
   await wait(800);
   console.log(`  sign-in.png ${await keep(path.join(out, 'sign-in.png'), await out2.screenshot())}`);
