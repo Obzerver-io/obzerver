@@ -8,6 +8,8 @@ Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo s
 - **Motion:** cards fade in and rise a little, one after another; chart lines and areas fill from left to right and bars grow from the bottom; numbers roll into place like an odometer, their digits landing one after another from the left (in 0.93 the 9, then the 3). It plays once, when something appears: live refreshes don't replay it, and a number that changes rolls from its old value to the new one. Off when the system is set to reduce motion.
 
 ### Fixed
+- **Rolling numbers:** digits sit in whole pixels, so a number's digits, commas, dots and units line up exactly (they could land a pixel apart).
+
 - **Anomalies:** the tabs (*Unusual now* / *Forming*) no longer jump when switching. The header keeps the same height on both tabs.
 
 ## v0.30.0
