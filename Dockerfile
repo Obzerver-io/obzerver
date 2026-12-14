@@ -27,9 +27,12 @@ RUN npm run build -w @obzerver/node \
  && npm run build -w @obzerver/server \
  && npm run build -w @obzerver/dashboard
 
-# Production dependencies only, for the server and the SDK it depends on.
+# Production dependencies only, for the server and the SDK it depends on. npm keeps a package under
+# packages/server/node_modules when a test-only package at the root needs another version of it (0.29.2:
+# @fastify/static 11 for the server, 10 for mercurius); those are the server's, so they go over the root ones.
 RUN rm -rf node_modules \
  && npm ci --omit=dev --ignore-scripts --workspace @obzerver/server --workspace @obzerver/node --no-audit --no-fund \
+ && if [ -d packages/server/node_modules ]; then cp -a packages/server/node_modules/. node_modules/; fi \
  && rm -rf node_modules/@obzerver \
  && mkdir -p node_modules/@obzerver \
  && cp -r packages/sdk node_modules/@obzerver/node \

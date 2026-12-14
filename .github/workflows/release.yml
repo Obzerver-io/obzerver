@@ -80,7 +80,7 @@ jobs:
             [ "$status" = healthy ] && break
             sleep 2
           done
-          docker inspect -f '{{.State.Health.Status}}' obz | grep -q healthy || { docker logs obz; exit 1; }
+          [ "$(docker inspect -f '{{.State.Health.Status}}' obz)" = healthy ] || { docker ps -a --filter name=obz; docker logs obz; exit 1; }
           curl -fsS localhost:4319/healthz
           curl -fsS localhost:4319/ | grep -q '<title>Obzerver'
           [ "$(docker exec obz id -u)" != 0 ] || { echo "container runs as root"; exit 1; }

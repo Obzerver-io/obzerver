@@ -20,6 +20,7 @@ Dependency updates and security fixes, running Obzerver on Windows behind IIS, a
 
 ### Fixed
 - SMTP timeouts (10 s to connect and greet, 15 s idle) now apply: they were passed where nodemailer reads message defaults, so a slow mail server could hold a send for minutes.
+- **Docker image:** the server couldn't start in the image (`Cannot find package '@fastify/static'`): npm kept the server's `@fastify/static` 11 under the server's folder, which the image didn't copy. The release check that should have caught it read "unhealthy" as healthy; it now prints the container's logs instead.
 - **Connection pools (pg, mysql2):** a connection handed over at once from the idle ones is no longer timed, so a slow moment on the machine can't show up as a pool wait that never happened. This also made the mysql2 pool test fail now and then on a busy machine.
 
 ## v0.29.1
