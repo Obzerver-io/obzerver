@@ -35,10 +35,16 @@ export default function Anomalies() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Radar size={18} className="text-brand" />} title="Anomalies"
-        sub={tab === 'now'
-          ? 'Found without rules. Every route, job, query, connection pool and app process is compared each minute with what is normal for it at this hour: the same hour on the same weekday in past weeks (or past days, on a new install). An anomaly opens after 3 minutes and closes after 5 normal ones. Anomalies that happen together (in the same app, or in apps that call each other) are grouped, in the order they started.'
-          : 'Forecasts: what will hit a limit if nothing changes, before it does. Memory per instance (toward its heap or container limit), connection-pool waits (toward a second), SLO error budgets (at the current burn) and CPU at the busiest hours (day over day) are checked every 5 minutes. A steady trend is projected to the limit, with how sure it is; with too little data it says so instead of guessing.'}
-        right={tab === 'now' ? <Seg value={state} onChange={setState} options={[{ id: 'all', label: 'In this window' }, { id: 'open', label: 'Ongoing' }]} /> : undefined} />
+        sub={
+          // Both descriptions in the same cell (the inactive one invisible), so the header is as tall as the longer one
+          // on either tab and the tabs below don't jump when switching.
+          <span className="grid">
+            {([['now', 'Found without rules. Every route, job, query, connection pool and app process is compared each minute with what is normal for it at this hour: the same hour on the same weekday in past weeks (or past days, on a new install). An anomaly opens after 3 minutes and closes after 5 normal ones. Anomalies that happen together (in the same app, or in apps that call each other) are grouped, in the order they started.'], ['forming', 'Forecasts: what will hit a limit if nothing changes, before it does. Memory per instance (toward its heap or container limit), connection-pool waits (toward a second), SLO error budgets (at the current burn) and CPU at the busiest hours (day over day) are checked every 5 minutes. A steady trend is projected to the limit, with how sure it is; with too little data it says so instead of guessing.']] as const).map(([k, text]) => (
+              <span key={k} style={{ gridArea: '1 / 1' }} className={tab === k ? '' : 'invisible'} aria-hidden={tab !== k}>{text}</span>
+            ))}
+          </span>
+        }
+        right={<span className={tab === 'now' ? '' : 'invisible pointer-events-none'} aria-hidden={tab !== 'now'}><Seg value={state} onChange={setState} options={[{ id: 'all', label: 'In this window' }, { id: 'open', label: 'Ongoing' }]} /></span>} />
       <div className="flex flex-wrap gap-2 -mt-1" role="tablist" aria-label="Anomalies">
         {([['now', 'Unusual now', Radar, rows.length ? count(rows) : null], ['forming', 'Forming', TrendingUp, fc.data?.forming.length || null]] as const).map(([k, label, Icon, n]) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
