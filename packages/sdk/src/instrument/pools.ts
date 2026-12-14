@@ -53,6 +53,8 @@ export function patchPgPool(pg: unknown): boolean {
     const total = Number(this.totalCount ?? 0);
     const idle = Number(this.idleCount ?? 0);
     const queued = Number(this.waitingCount ?? 0);
+    // More idle connections than callers ahead: this one gets an idle connection, so there's no wait to record.
+    if (idle > queued) return orig.apply(this, args);
     const state: PoolState = {
       waiting: Math.max(0, queued - idle), size: max, inUse: total - Math.max(0, idle - queued),
       reason: max != null && total < max ? 'connecting' : 'queued',
@@ -89,9 +91,12 @@ export function patchMysql2Pool(mysql: unknown): boolean {
     const max = this.config?.connectionLimit ?? null;
     const all = Number(this._allConnections?.length ?? 0);
     const free = Number(this._freeConnections?.length ?? 0);
+    // A free connection is handed over without waiting: nothing to record (timing it would only measure the
+    // machine, and a slow moment would show up as a wait that never happened).
+    if (free > 0) return orig.apply(this, args);
     const state: PoolState = {
       waiting: Number(this._connectionQueue?.length ?? 0), size: max, inUse: all - free,
-      reason: free > 0 ? null : max != null && all >= max ? 'queued' : 'connecting',
+      reason: max != null && all >= max ? 'queued' : 'connecting',
     };
     const start = nowMs();
     const cb = args[i] as AnyFn;

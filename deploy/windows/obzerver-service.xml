@@ -1,0 +1,34 @@
+<!--
+  The Obzerver server as a Windows service, with WinSW (https://github.com/winsw/winsw). Put WinSW's exe next to
+  this file as obzerver-service.exe, then: obzerver-service.exe install, obzerver-service.exe start.
+  %BASE% is this folder (C:\obzerver in docs/windows.md).
+-->
+<service>
+  <id>obzerver</id>
+  <name>Obzerver</name>
+  <description>Obzerver: collector, dashboard, alerts and MCP for your apps</description>
+  <executable>C:\Program Files\nodejs\node.exe</executable>
+  <arguments>"%BASE%\node_modules\@obzerver\server\dist\cli.js" start</arguments>
+  <workingdirectory>%BASE%</workingdirectory>
+
+  <!-- Only IIS talks to it: listen on this machine alone. -->
+  <env name="NODE_ENV" value="production" />
+  <env name="HOST" value="127.0.0.1" />
+  <env name="PORT" value="4319" />
+  <env name="OBZERVER_DB" value="%BASE%\data\obzerver.db" />
+  <!-- The address people and apps use (the IIS site), for links in alerts and emails. -->
+  <env name="OBZERVER_PUBLIC_URL" value="https://obzerver.example.com" />
+  <!-- Obzerver Plus: the license file you were sent (or paste it in Settings, then Plus). -->
+  <!-- <env name="OBZERVER_LICENSE_FILE" value="%BASE%\obzerver-plus.lic" /> -->
+
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <onfailure action="restart" delay="10 sec" />
+  <onfailure action="restart" delay="30 sec" />
+  <!-- Stopping sends Ctrl+C: Obzerver closes its database cleanly within this time. -->
+  <stoptimeout>30 sec</stoptimeout>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>

@@ -29,6 +29,39 @@ jobs:
         env:
           REDIS_URL: redis://127.0.0.1:6379
 
+  # 0.29.2: the server on Windows, as it runs behind IIS (docs/windows.md): its tests, then the server started with
+  # demo data and asked for its health and its dashboard. Nothing here needs Docker or Redis.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Server tests
+        run: npm test -w @obzerver/server
+      - name: Start it as the Windows service does, and check it
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP 'obzerver'
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $env:OBZERVER_DB = Join-Path $data 'obzerver.db'
+          $env:OBZERVER_PASSWORD = 'ci-password'
+          $env:OBZERVER_DEFAULT_KEY = 'obz_ci'
+          $env:HOST = '127.0.0.1'
+          $env:PORT = '4319'
+          $p = Start-Process node -ArgumentList 'packages/server/dist/cli.js', 'start', '--seed' -PassThru -NoNewWindow -RedirectStandardOutput out.log -RedirectStandardError err.log
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) { try { Invoke-RestMethod http://127.0.0.1:4319/healthz | Out-Null; $ok = $true; break } catch { Start-Sleep 2 } }
+          if (-not $ok) { Get-Content out.log, err.log; exit 1 }
+          Invoke-RestMethod http://127.0.0.1:4319/healthz | ConvertTo-Json
+          if ((Invoke-WebRequest http://127.0.0.1:4319/ -UseBasicParsing).Content -notmatch '<title>Obzerver') { Get-Content out.log, err.log; exit 1 }
+          Stop-Process $p.Id
+          if (-not (Test-Path $env:OBZERVER_DB)) { 'no database file'; exit 1 }
+
   # The image is otherwise only built when a release is tagged; build it on every push so a broken Dockerfile
   # (such as a dependency that needs a compiler Alpine doesn't have) is caught before the release.
   docker:

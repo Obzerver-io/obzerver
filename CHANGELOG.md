@@ -4,11 +4,15 @@ Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo s
 
 ## v0.29.2
 
-Dependency updates and security fixes. Nothing changes in how Obzerver works.
+Dependency updates and security fixes, running Obzerver on Windows behind IIS, and a pool-wait fix.
 
 ### Security
 - **nodemailer 7 → 10** (`^10.1.4`) and **@fastify/static 8 → 11**, the two packages the server ships with that had open advisories (up to high).
 - In the test and development tools: mongodb 6 → 7 and mongoose 8 → 9, and fixed versions of `@graphql-tools/utils`, `tar`, `cross-spawn`, `glob` and `minimatch`. `npm audit` reports none.
+
+### Added
+- **[docs/windows.md](docs/windows.md):** the server on a Windows Server as a Windows service (WinSW), with IIS in front for the address and HTTPS (URL Rewrite and ARR, buffering and compression off so Live mode and Ask Obzeri stream, 100 MB requests for OTLP). Ready files in `deploy/windows/`: `web.config` and `obzerver-service.xml`.
+- **CI on Windows:** every change now runs the server's tests on `windows-latest`, then starts the server with demo data and checks its health and dashboard, as the service runs it.
 
 ### Changed
 - Every other dependency moved to its latest release in the same major version: fastify 5.12.9, react-router 7.18.7, the Radix components, recharts 2.15.4, vite, msw, TypeScript 5.9.3, Apollo, mercurius, bullmq, cron, ioredis, and the AI SDKs the LLM plugin works with (OpenAI, Anthropic, Google, Bedrock, LangChain, Mastra, OpenAI Agents).
@@ -16,6 +20,7 @@ Dependency updates and security fixes. Nothing changes in how Obzerver works.
 
 ### Fixed
 - SMTP timeouts (10 s to connect and greet, 15 s idle) now apply: they were passed where nodemailer reads message defaults, so a slow mail server could hold a send for minutes.
+- **Connection pools (pg, mysql2):** a connection handed over at once from the idle ones is no longer timed, so a slow moment on the machine can't show up as a pool wait that never happened. This also made the mysql2 pool test fail now and then on a busy machine.
 
 ## v0.29.1
 

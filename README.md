@@ -272,6 +272,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 - **One container per data volume.** The database is SQLite.
 - **Back up the volume.** Nothing does this for you.
 - **TLS:** put a reverse proxy (Caddy, nginx, Traefik) in front for HTTPS, and set `OBZERVER_PUBLIC_URL` so alert links point at it.
+- **Windows and IIS:** the server runs as a Windows service with IIS in front (URL Rewrite and ARR), with a ready `web.config` and service file: [docs/windows.md](docs/windows.md).
 
 Your apps keep using the npm SDK and point at the container: `OBZERVER_ENDPOINT=http://<host>:4319`, or `http://obzerver:4319` from containers on the same network.
 
