@@ -2,6 +2,11 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.30.1
+
+### Fixed
+- **Anomalies:** the tabs (*Unusual now* / *Forming*) no longer jump when switching. The header keeps the same height on both tabs.
+
 ## v0.30.0
 
 Forecasts: what will break before it does.
