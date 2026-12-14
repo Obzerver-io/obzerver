@@ -241,12 +241,11 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 :where(.grid, .flex) > :nth-child(n+7) { --rise: 340ms; }
 .recharts-area-area, .recharts-area-curve, .recharts-line-curve { animation: obz-reveal 1.3s cubic-bezier(.4,.1,.2,1) both; animation-delay: calc(var(--rise, 0ms) + 150ms); }
 .recharts-bar-rectangle path, .recharts-bar-rectangle rect { transform-box: fill-box; transform-origin: bottom; animation: obz-grow .8s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--rise, 0ms) + 150ms); }
-.roll { display: inline-flex; margin: -0.05em 0; }
-.roll-d { display: inline-block; height: 1.1em; line-height: 1.1em; overflow: hidden; vertical-align: bottom; -webkit-mask-image: linear-gradient(transparent, #000 22%, #000 78%, transparent); mask-image: linear-gradient(transparent, #000 22%, #000 78%, transparent); }
-.roll-s { display: inline-block; height: 1.1em; line-height: 1.1em; vertical-align: bottom; white-space: pre; }
-.roll-s { display: inline-block; height: 1.1em; line-height: 1.1em; vertical-align: bottom; white-space: pre; }
+.roll { display: inline-flex; align-items: flex-start; margin: calc((1em - var(--roll-h, 1.1em)) / 2) 0; }
+.roll-d { display: inline-block; height: var(--roll-h, 1.1em); line-height: var(--roll-h, 1.1em); overflow: hidden; -webkit-mask-image: linear-gradient(transparent, #000 22%, #000 78%, transparent); mask-image: linear-gradient(transparent, #000 22%, #000 78%, transparent); }
+.roll-s { display: inline-block; height: var(--roll-h, 1.1em); line-height: var(--roll-h, 1.1em); white-space: pre; }
 .roll-col { display: flex; flex-direction: column; text-align: center; }
-.roll-col > span { height: 1.1em; }
+.roll-col > span { height: var(--roll-h, 1.1em); }
 @media (prefers-reduced-motion: reduce) {
   .card, .rise, .recharts-area-area, .recharts-area-curve, .recharts-line-curve, .recharts-bar-rectangle path, .recharts-bar-rectangle rect { animation: none; }
 }

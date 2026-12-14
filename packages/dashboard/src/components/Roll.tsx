@@ -13,7 +13,11 @@ const LAND_STEP_MS = 500;
 /** Long numbers: the steps shrink so the last digit lands within this much after the first. */
 const LAND_SPREAD_MS = 1800;
 const EASE = 'cubic-bezier(.33,1,.68,1)';
-const STEP = 1.1; // em per digit (the wheel's line height; .roll takes it back to 1em so nothing shifts)
+/**
+ * Each digit's height in whole pixels (1.1× the font size, rounded). Steps in em landed digits on fractions of a pixel
+ * (1.1em at 22px = 24.2px), which the browser rounded differently per digit, so a number came out crooked.
+ */
+export const rowPx = (el: Element) => Math.round(parseFloat(getComputedStyle(el).fontSize) * 1.1) || 24;
 
 const reduced = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -23,9 +27,11 @@ function Wheel({ digit, extra, order, step, dir }: { digit: number; extra: boole
   useLayoutEffect(() => {
     const el = col.current;
     if (!el) return;
+    const h = rowPx(el);
+    el.parentElement?.style.setProperty('--roll-h', `${h}px`);
     const place = (p: number, ms: number, wait = 0) => {
       el.style.transition = ms ? `transform ${ms}ms ${EASE} ${wait}ms` : 'none';
-      el.style.transform = `translateY(-${p * STEP}em)`;
+      el.style.transform = `translateY(-${p * h}px)`;
     };
     let target: number;
     if (pos.current == null) {
@@ -58,6 +64,9 @@ function Wheel({ digit, extra, order, step, dir }: { digit: number; extra: boole
 /** A formatted number ("1,284", "418ms", "1.84%") whose digits roll into place. */
 export function Roll({ text }: { text: string }) {
   const prev = useRef<number | null>(null);
+  const box = useRef<HTMLSpanElement>(null);
+  // Commas, dots and units: the same whole-pixel row as the digits.
+  useLayoutEffect(() => { if (box.current) box.current.style.setProperty('--roll-h', `${rowPx(box.current)}px`); });
   const value = Number(text.replace(/[^0-9.-]/g, ''));
   const dir: 'up' | 'down' = prev.current != null && Number.isFinite(value) && value < prev.current ? 'down' : 'up';
   useLayoutEffect(() => { if (Number.isFinite(value)) prev.current = value; });
@@ -68,7 +77,7 @@ export function Roll({ text }: { text: string }) {
   let seen = 0;
   // Keyed from the right, so when a number gets a digit longer (999 → 1,000) the last digits keep their wheels.
   return (
-    <span className="roll" aria-label={text}>
+    <span ref={box} className="roll" aria-label={text}>
       {chars.map((c, i) => {
         const key = chars.length - i;
         if (c >= '0' && c <= '9') {
