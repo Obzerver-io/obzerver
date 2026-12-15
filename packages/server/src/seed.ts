@@ -1015,12 +1015,15 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         elDelayP50: 10.1, elDelayP99: 10.8 + load * 3 + rnd(), elDelayMax: 12 + load * 6, elu: 3 + load * 9, gcCount: 2, gcMs: 2 + load * 4, handles: 22, inflight: Math.round(load * 2),
         ...limits(4 + load * 12, 1, 512 * mb),
       });
-      // .NET: no event loop; the thread pool queues up at the busiest hours
+      // .NET: no event loop; the thread pool queues up at the busiest hours. 0.30.4: and, from 2 hours after shop-api
+      // 1.5.0 ships, a report export blocks on async code more and more: ~12 more work items wait each hour until the
+      // pool starves (an 8-hour cycle, so live top-ups go on), so the demo has a .NET thread pool forecast.
       const busy = Math.max(0, load - 0.75) * 4;
+      const starving = ts > release + 2 * 3600e3 ? (((ts - (release + 2 * 3600e3)) % (8 * 3600e3)) / 3600e3) * 12 : 0;
       batchFor('reports-api', '3.1.0', 'reports-api-5f8c:1').runtime.push({
         ts, cpu: 6 + load * 25 + rnd() * 4, rss: (210 + load * 40 + rnd() * 6) * mb, heapUsed: (80 + load * 30 + rnd() * 8) * mb, heapTotal: 0, external: 0,
         elDelayP50: null, elDelayP99: null, elDelayMax: null, elu: null, gcCount: Math.round(2 + load * 6), gcMs: 3 + load * 9 + rnd() * 2, handles: null, inflight: null,
-        threadPoolQueue: busy * (6 + rnd() * 10), threadPoolThreads: Math.round(8 + load * 10 + busy * 12), platform: 'dotnet',
+        threadPoolQueue: busy * (6 + rnd() * 10) + starving * (0.9 + rnd() * 0.2), threadPoolThreads: Math.round(8 + load * 10 + busy * 12 + starving / 4), platform: 'dotnet',
         ...limits(6 + load * 25, 2, 1024 * mb),
       } as never);
       batchFor('shop-worker', '1.2.3', 'worker-1').runtime.push({

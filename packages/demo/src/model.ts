@@ -64,7 +64,7 @@ function forecasts(): Plan {
       const notYet = (r.notYet || []) as string[];
       if (!list.length) {
         return {
-          summary: `**Nothing is heading for a limit right now.** Memory, connection pools, job queues, SLO and LLM budgets, and CPU are watched every 5 minutes.${notYet.length ? `\n\nNot enough data yet for:\n${notYet.slice(0, 3).map((n) => `- ${n}`).join('\n')}` : ''}${NOTE}`,
+          summary: `**Nothing is heading for a limit right now.** Memory, connection pools, job queues, .NET thread pools, growing errors, SLO and LLM budgets, disk and CPU are watched every 5 minutes.${notYet.length ? `\n\nNot enough data yet for:\n${notYet.slice(0, 3).map((n) => `- ${n}`).join('\n')}` : ''}${NOTE}`,
           evidence: [], links: [], confidence: 'medium', confidenceReason: 'Forecasts need steady trends; none is steady enough to project.',
           followUps: ['Is my app healthy right now?', 'What should I fix first?'],
         };

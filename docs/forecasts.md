@@ -1,6 +1,6 @@
 # Forecasts
 
-*0.30.0–0.30.3.* Anomalies tell you what is unusual now. Forecasts tell you what will break if nothing changes, before it does: what will hit which limit, when, and how sure Obzerver is. If there isn't enough data, it says so instead of guessing.
+*0.30.0–0.30.4.* Anomalies tell you what is unusual now. Forecasts tell you what will break if nothing changes, before it does: what will hit which limit, when, and how sure Obzerver is. If there isn't enough data, it says so instead of guessing.
 
 ![Forming: billing's memory heading for its container's limit, with the trend it rests on](screenshots/forecasts.png)
 
@@ -13,9 +13,12 @@
 | **SLO budget runs out** | Each SLO's error budget | 0% left | 100 events in the last day, both the last 6 hours and the last day spending faster than the SLO allows, and the last hour still too fast |
 | **Job backlog** (0.30.3) | Each job queue's wait before jobs start (BullMQ and others that report it; scheduled jobs aren't queued) | Jobs waiting over 15 minutes, when emails, invoices and exports arrive late | 30 jobs in 3 hours, over at least 1.5 hours |
 | **LLM budget** (0.30.3) ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) | This month's LLM spend against the budgets set in Obzerver Plus (the project's, and any one tenant's or user's) | The budget used up before the month ends (after that it starts over) | An LLM budget, and calls this month |
+| **.NET thread pool** (0.30.4) | Each .NET instance's thread pool queue (work waiting for a thread) | 100 waiting, when requests hang for seconds (starvation) | 1 hour, with the queue building up (not bursts that empty again) |
+| **Growing error** (0.30.4) | Each open error, per hour over the last 12: one that happens twice as often every so many hours (up to a day) | 100 an hour | Seen in 6 of the 12 hours, 20 times; errors less than 3 hours old are "new errors" instead |
+| **Obzerver's disk** (0.30.4) | Free space on the disk under Obzerver's database, sampled every 15 minutes | 2% of the disk or 500 MB left, whichever is more, when Obzerver can't write new data | 6 hours of samples |
 | **CPU capacity** | Each app's busiest hours: CPU as a share of what it may use (its container's quota, else its CPUs), or the event loop's busy share | 90% | 3 whole days |
 
-The checks run every 5 minutes (`OBZERVER_FORECAST_INTERVAL_MS`). How far ahead each kind looks: memory 48 hours, pools and job queues 24 hours, SLOs 7 days (or the SLO's window if shorter), capacity 30 days, LLM budgets until the month ends. Anything further off isn't forecast.
+The checks run every 5 minutes (`OBZERVER_FORECAST_INTERVAL_MS`). How far ahead each kind looks: memory and growing errors 48 hours, pools, job queues and thread pools 24 hours, Obzerver's disk 30 days, SLOs 7 days (or the SLO's window if shorter), capacity 30 days, LLM budgets until the month ends. Anything further off isn't forecast.
 
 ## How a forecast is made
 

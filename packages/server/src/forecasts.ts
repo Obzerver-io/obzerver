@@ -7,6 +7,9 @@
 //   capacity  an app's busiest hours using more of its CPU (or event loop) day after day, toward 90%
 //   backlog   (0.30.3) a job queue's wait getting longer, toward 15 minutes (jobs fall behind)
 //   llm_budget (0.30.3) LLM spend heading past this month's budget (project, tenant or user) before the month ends
+//   threadpool (0.30.4) a .NET instance's thread pool queue growing toward 100 waiting work items (starvation)
+//   errors     (0.30.4) an error that happens more every hour (exponential growth), toward 100 an hour
+//   disk       (0.30.4) the disk under Obzerver's own database filling up
 //
 // Each is a straight-line trend fitted robustly (Theil–Sen: the median of the slopes between points, so a few odd
 // points don't tilt it) and projected to the limit. A forecast is made only when the trend is steady (rank
@@ -23,7 +26,7 @@ import { DAY, HOUR } from './history.js';
 import { burnRate, sloHistory, sloStatus, toSlo } from './slos.js';
 import { costBy } from './llm.js';
 
-export type ForecastKind = 'memory' | 'pool' | 'slo' | 'capacity' | 'backlog' | 'llm_budget';
+export type ForecastKind = 'memory' | 'pool' | 'slo' | 'capacity' | 'backlog' | 'llm_budget' | 'threadpool' | 'errors' | 'disk';
 export type ForecastState = 'pending' | 'forming' | 'came_true' | 'went_away' | 'dismissed';
 
 export const KINDS: Record<ForecastKind, { label: string; unit: string }> = {
@@ -33,13 +36,20 @@ export const KINDS: Record<ForecastKind, { label: string; unit: string }> = {
   capacity: { label: 'CPU capacity', unit: '%' },
   backlog: { label: 'Job backlog', unit: 'min' },
   llm_budget: { label: 'LLM budget', unit: '$' },
+  threadpool: { label: '.NET thread pool starvation', unit: 'items' },
+  errors: { label: 'Growing error', unit: '/h' },
+  disk: { label: "Obzerver's disk", unit: 'GB' },
 };
 
 /** Runs in a row a trend must hold before it is shown, and runs without it before it went away. */
 export const FORM_AFTER = 2;
 export const GONE_AFTER = 3;
 /** How far ahead each kind looks: past this the forecast isn't made (too far to say). */
-export const HORIZON: Record<ForecastKind, number> = { memory: 48 * HOUR, pool: 24 * HOUR, slo: 7 * DAY, capacity: 30 * DAY, backlog: 24 * HOUR, llm_budget: 31 * DAY };
+export const HORIZON: Record<ForecastKind, number> = { memory: 48 * HOUR, pool: 24 * HOUR, slo: 7 * DAY, capacity: 30 * DAY, backlog: 24 * HOUR, llm_budget: 31 * DAY, threadpool: 24 * HOUR, errors: 48 * HOUR, disk: 30 * DAY };
+/** 0.30.4: work items waiting for a .NET thread: at this many, requests wait seconds for one. */
+export const THREADPOOL_LIMIT = 100;
+/** 0.30.4: an error this often (an hour) is no longer rare. */
+export const ERRORS_LIMIT = 100;
 /** 0.30.3: jobs waiting this long in their queue have fallen behind (emails, invoices, exports arrive late). */
 export const BACKLOG_LIMIT_MIN = 15;
 /** Below this a trend isn't a forecast; at or above LIKELY it is called likely (and can notify). */
@@ -570,6 +580,161 @@ function llmBudgets(db: Db, now: number, cov: Coverage): Candidate[] {
   return out;
 }
 
+// ---------------------------------------------------------------- .NET thread pools (0.30.4)
+
+/** One instance's average thread pool queue in each 5 minutes over 3 hours. */
+export function threadPoolTrend(rows: Array<{ ts: number; q: number }>, now: number): { c?: Omit<Candidate, 'kind' | 'service' | 'instance' | 'name'>; why?: string } {
+  const b = new Map<number, number[]>();
+  const size = 5 * 60000;
+  for (const r of rows) { const k = Math.floor(r.ts / size); let a = b.get(k); if (!a) { a = []; b.set(k, a); } a.push(r.q); }
+  const pts = [...b.entries()].sort((x, y) => x[0] - y[0]).map(([k, a]) => [k * size + size / 2, a.reduce((x, y) => x + y, 0) / a.length] as [number, number]);
+  const span = pts.length ? pts[pts.length - 1][0] - pts[0][0] : 0;
+  if (pts.length < 12 || span < HOUR - size) return { why: `${Math.round(span / 60000)} min of thread pool data so far; needs 1 hour` };
+  const { slope, intercept, slopeLo, slopeHi } = theilSen(pts);
+  const perHour = slope * HOUR;
+  const rho = spearman(pts), fit = fitOf(pts, slope, intercept);
+  const nowV = Math.max(0, slope * now + intercept);
+  const rise = perHour * (span / HOUR);
+  // A queue that is (almost) always empty is fine; it has to be building up.
+  if (perHour <= 0 || rho < 0.7 || fit < 0.6 || rise < 10 || nowV < 3 || nowV >= THREADPOOL_LIMIT) return {};
+  const eta = now + ((THREADPOOL_LIMIT - nowV) / perHour) * HOUR;
+  if (eta - now > HORIZON.threadpool) return {};
+  const confidence = confidenceOf({ rho, fit, span, need: 2 * HOUR, ahead: eta - now });
+  const range = etaRange(now, THREADPOOL_LIMIT - nowV, slopeLo, slopeHi);
+  return {
+    c: {
+      value: r1(nowV), limit: THREADPOOL_LIMIT, unit: 'items', slope: r1(perHour), eta: Math.round(eta), confidence, etaLo: range.lo, etaHi: range.hi, start: riseStart(pts),
+      points: pts.map(([t, v]) => [t, r1(v)]), line: [pts[0][0], r1(Math.max(0, slope * pts[0][0] + intercept)), Math.round(eta), THREADPOOL_LIMIT],
+      basis: `${r1(nowV)} work items wait for a thread now, ${r1(perHour)} more each hour for the last ${human(span)}; at that rate ${THREADPOOL_LIMIT} wait in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}, and requests then wait seconds for a thread.`,
+    },
+  };
+}
+
+function threadPools(db: Db, now: number, cov: Coverage): Candidate[] {
+  const rows = db.all<{ service: string; instance: string; ts: number; q: number }>(
+    "SELECT service, instance, ts, tp_queue q FROM runtime WHERE tp_queue IS NOT NULL AND instance IS NOT NULL AND ts > ? AND ts <= ? ORDER BY ts", now - 3 * HOUR, now);
+  const by = new Map<string, typeof rows>();
+  for (const r of rows) { const k = `${r.service}\u0000${r.instance}`; let a = by.get(k); if (!a) { a = []; by.set(k, a); } a.push(r); }
+  const out: Candidate[] = [];
+  for (const [k, list] of by) {
+    if (list[list.length - 1].ts < now - 10 * 60000) continue;
+    const [service, instance] = k.split('\u0000');
+    cov.watched.threadpool++;
+    const r = threadPoolTrend(list, now);
+    if (r.c) out.push({ kind: 'threadpool', service, instance, name: instance, ...r.c });
+    else if (r.why) cov.waiting.push({ kind: 'threadpool', what: `${service} (${instance})`, why: r.why });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- growing errors (0.30.4)
+
+/**
+ * One error's count per hour over 12 hours, growing by a factor (a straight line through the log of the counts):
+ * "it happens twice as often every 7 hours".
+ */
+export function errorsTrend(hourly: Array<[number, number]>, now: number): { c?: Omit<Candidate, 'kind' | 'service' | 'instance' | 'name'>; why?: string } {
+  const seen = hourly.filter((p) => p[1] > 0).length;
+  const total = hourly.reduce((a, p) => a + p[1], 0);
+  if (seen < 6 || total < 20) return { why: `seen in ${seen} of the last 12 hours (${total} times); needs 6 hours and 20 times` };
+  const logs = hourly.map(([t, n]) => [t, Math.log(n + 1)] as [number, number]);
+  const { slope, intercept, slopeLo, slopeHi } = theilSen(logs);
+  const rho = spearman(logs), fit = fitOf(logs, slope, intercept);
+  const doubling = slope > 0 ? Math.log(2) / slope : Infinity;
+  const nowV = Math.exp(slope * now + intercept) - 1;
+  const lastHour = hourly[hourly.length - 1][1];
+  if (slope <= 0 || rho < 0.7 || fit < 0.6 || doubling > 24 * HOUR || nowV >= ERRORS_LIMIT || lastHour >= ERRORS_LIMIT) return {};
+  const gap = Math.log(ERRORS_LIMIT + 1) - Math.log(nowV + 1);
+  const eta = now + gap / slope;
+  if (eta - now > HORIZON.errors) return {};
+  const confidence = confidenceOf({ rho, fit, span: 12 * HOUR, need: 12 * HOUR, ahead: eta - now });
+  const range = etaRange(now, gap, slopeLo, slopeHi);
+  return {
+    c: {
+      value: r1(nowV), limit: ERRORS_LIMIT, unit: '/h', slope: r1(doubling / HOUR), eta: Math.round(eta), confidence, etaLo: range.lo, etaHi: range.hi, start: riseStart(logs),
+      points: hourly, line: [hourly[0][0], r1(Math.exp(slope * hourly[0][0] + intercept) - 1), Math.round(eta), ERRORS_LIMIT],
+      basis: `It happens twice as often every ${human(doubling)}: ${lastHour} in the last hour, ${hourly.slice(0, 3).reduce((a, p) => a + p[1], 0)} in the first 3 of the last 12; at that rate it reaches ${ERRORS_LIMIT} an hour in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}.`,
+      extra: { doublingHours: r1(doubling / HOUR), lastHour },
+    },
+  };
+}
+
+function growingErrors(db: Db, now: number, cov: Coverage): Candidate[] {
+  // The last 12 hours, each the 60 minutes ending at now, the 60 before, … (a clock hour still running would count
+  // as a drop).
+  const from = now - 12 * HOUR;
+  // Errors still open, seen in the last hour, and not new in the last 3 hours (those are "new errors", alerted already).
+  const groups = db.all<{ fingerprint: string; service: string | null; class: string | null; operation: string | null }>(
+    "SELECT fingerprint, service, class, operation FROM error_groups WHERE status = 'open' AND last_seen > ? AND first_seen < ? ORDER BY last_seen DESC LIMIT 200", now - HOUR, now - 3 * HOUR);
+  const out: Candidate[] = [];
+  for (const g of groups) {
+    cov.watched.errors++;
+    const counts = new Map(db.all<{ h: number; n: number }>(`SELECT CAST((ts - ?) / ${HOUR} AS INTEGER) h, COUNT(*) n FROM errors WHERE fingerprint = ? AND ts > ? AND ts <= ? GROUP BY h`, from, g.fingerprint, from, now).map((r) => [Math.min(11, r.h), r.n]));
+    const hourly = Array.from({ length: 12 }, (_, i) => [from + i * HOUR + HOUR / 2, counts.get(i) ?? 0] as [number, number]);
+    const r = errorsTrend(hourly, now);
+    const name = `${g.class || 'Error'}${g.operation ? ` in ${g.operation}` : ''}`;
+    if (r.c) out.push({ kind: 'errors', service: g.service || 'unknown', instance: null, name, ...r.c, extra: { ...r.c.extra, fingerprint: g.fingerprint } });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- Obzerver's own disk (0.30.4)
+
+/** The database's file and the disk under it (null: in memory, or no file system: the browser demo). */
+function diskNow(db: Db): { free: number; total: number; file: string } | null {
+  try {
+    const file = db.all<{ file: string }>('PRAGMA database_list').find((d) => d.file)?.file;
+    if (!file || typeof process === 'undefined') return null;
+    const fs = (globalThis as { process?: { getBuiltinModule?: (m: string) => unknown } }).process?.getBuiltinModule?.('node:fs') as typeof import('node:fs') | undefined;
+    if (!fs?.statfsSync) return null;
+    const st = fs.statfsSync(file.replace(/[^/\\]+$/, '') || '.');
+    return { free: Number(st.bavail) * Number(st.bsize), total: Number(st.blocks) * Number(st.bsize), file };
+  } catch { return null; }
+}
+
+/** Free space toward full: 2% of the disk or 500 MB, whichever is more (SQLite needs room to write). */
+export function diskTrend(samples: Array<[number, number]>, total: number, now: number): { c?: Omit<Candidate, 'kind' | 'service' | 'instance' | 'name'>; why?: string } {
+  const span = samples.length ? samples[samples.length - 1][0] - samples[0][0] : 0;
+  if (samples.length < 12 || span < 6 * HOUR) return { why: `${human(span)} of disk samples so far; needs 6 hours` };
+  const GB = 1024 ** 3;
+  const limit = Math.max(total * 0.02, 0.5 * GB) / GB;
+  const used = samples.map(([t, f]) => [t, (total - f) / GB] as [number, number]);
+  const { slope, intercept, slopeLo, slopeHi } = theilSen(used);
+  const perHour = slope * HOUR;
+  const rho = spearman(used), fit = fitOf(used, slope, intercept);
+  const free = samples[samples.length - 1][1] / GB;
+  const nowUsed = slope * now + intercept;
+  const room = total / GB - limit - nowUsed;
+  if (perHour <= 0 || rho < 0.7 || fit < 0.6 || room <= 0) return {};
+  const eta = now + (room / perHour) * HOUR;
+  if (eta - now > HORIZON.disk) return {};
+  const confidence = confidenceOf({ rho, fit, span, need: DAY, ahead: eta - now });
+  const range = etaRange(now, room, slopeLo, slopeHi);
+  return {
+    c: {
+      value: r1(free), limit: r1(limit), unit: 'GB', slope: -r1(perHour), eta: Math.round(eta), confidence, etaLo: range.lo, etaHi: range.hi, start: riseStart(used),
+      points: samples.map(([t, f]) => [t, r1(f / GB)]), line: [now, r1(free), Math.round(eta), r1(limit)],
+      basis: `${r1(free)} GB is free on the disk under Obzerver's database, ${r1(perHour * 24)} GB less each day; at that rate ${r1(limit)} GB are left in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}, and Obzerver can't write new data.`,
+      extra: { totalGb: r1(total / GB) },
+    },
+  };
+}
+
+function ownDisk(db: Db, now: number, cov: Coverage): Candidate[] {
+  const d = diskNow(db);
+  if (!d) return [];
+  cov.watched.disk++;
+  // Samples every 15 minutes, 7 days, kept in a setting.
+  let samples: Array<[number, number]> = [];
+  try { samples = JSON.parse(getSetting(db, 'forecast_disk') || '[]'); } catch { samples = []; }
+  samples = samples.filter((x) => x[0] > now - 7 * DAY && x[0] <= now);
+  if (!samples.length || now - samples[samples.length - 1][0] >= 15 * 60000) { samples.push([now, d.free]); setSetting(db, 'forecast_disk', JSON.stringify(samples)); }
+  const r = diskTrend(samples, d.total, now);
+  if (r.c) return [{ kind: 'disk', service: 'Obzerver', instance: null, name: "Obzerver's disk", ...r.c }];
+  if (r.why) cov.waiting.push({ kind: 'disk', what: "Obzerver's disk", why: r.why });
+  return [];
+}
+
 // ---------------------------------------------------------------- where it started (0.30.2)
 
 /** The release a rise started with, or that it didn't start with one. */
@@ -642,12 +807,16 @@ export const keyOf = (c: Pick<Candidate, 'kind' | 'service' | 'name'>) => [c.kin
 /** Everything heading for a limit now, and what was watched (pure reading). */
 /** `kinds`: only these (0.30.4: the demo's replay checks the cheap kinds that change over its history). */
 export function measure(db: Db, now: number, kinds?: ForecastKind[]): { found: Candidate[]; coverage: Coverage } {
-  const coverage: Coverage = { at: now, watched: { memory: 0, pool: 0, slo: 0, capacity: 0, backlog: 0, llm_budget: 0 }, waiting: [] };
+  const coverage: Coverage = { at: now, watched: { memory: 0, pool: 0, slo: 0, capacity: 0, backlog: 0, llm_budget: 0, threadpool: 0, errors: 0, disk: 0 }, waiting: [] };
   const on = (k: ForecastKind) => !kinds || kinds.includes(k);
   const found = [
     ...(on('memory') ? memory(db, now, coverage) : []), ...(on('pool') ? pools(db, now, coverage) : []), ...(on('slo') ? slos(db, now, coverage) : []),
     ...(on('capacity') ? capacity(db, now, coverage) : []), ...(on('backlog') ? backlogs(db, now, coverage) : []), ...(on('llm_budget') ? llmBudgets(db, now, coverage) : []),
+    ...(on('threadpool') ? threadPools(db, now, coverage) : []), ...(on('errors') ? growingErrors(db, now, coverage) : []), ...(on('disk') ? ownDisk(db, now, coverage) : []),
   ].filter((c) => c.confidence >= MIN_CONFIDENCE);
+  // 0.30.4: "or later" (at the slowest plausible rate it doesn't get there) can't be likely: possible at most, and
+  // so not sent as an alert.
+  for (const c of found) if (c.etaHi == null && c.confidence >= LIKELY) c.confidence = Math.round((LIKELY - 0.01) * 100) / 100;
   return { found, coverage };
 }
 
@@ -689,6 +858,19 @@ function cameTrue(db: Db, f: ForecastRow, now: number): string | null {
     const s2 = db.all<{ w: number }>("SELECT queue_wait w FROM traces WHERE kind = 'job' AND service = ? AND queue = ? AND queue_wait IS NOT NULL AND ts > ? ORDER BY queue_wait", f.service, f.name, now - 10 * 60000);
     const p95 = s2.length >= 5 ? s2[Math.ceil(0.95 * s2.length) - 1].w / 60000 : 0;
     return p95 >= BACKLOG_LIMIT_MIN ? `Jobs waited ${Math.round(p95)} minutes before they started.` : null;
+  }
+  if (f.kind === 'threadpool') {
+    const q = db.get<{ q: number | null }>('SELECT AVG(tp_queue) q FROM runtime WHERE service = ? AND instance = ? AND ts > ?', f.service, f.instance, now - 10 * 60000)?.q ?? 0;
+    return q >= THREADPOOL_LIMIT ? `${Math.round(q)} work items waited for a thread.` : null;
+  }
+  if (f.kind === 'errors') {
+    const fp = (JSON.parse(f.detail || '{}') as { fingerprint?: string }).fingerprint;
+    const n = fp ? db.get<{ n: number }>('SELECT COUNT(*) n FROM errors WHERE fingerprint = ? AND ts > ?', fp, now - HOUR)?.n ?? 0 : 0;
+    return n >= ERRORS_LIMIT ? `It happened ${n} times in the last hour.` : null;
+  }
+  if (f.kind === 'disk') {
+    const d = diskNow(db);
+    return d && d.free / 1024 ** 3 <= f.limit_value ? `${(d.free / 1024 ** 3).toFixed(1)} GB was left.` : null;
   }
   if (f.kind === 'llm_budget') {
     const d = JSON.parse(f.detail || '{}') as { scope?: string; who?: string | null; monthEnd?: number };
@@ -801,6 +983,9 @@ const ACTIONS: Record<ForecastKind, string> = {
   capacity: 'Plan more instances or a bigger CPU limit before the busiest hours reach it, or find what makes each request cost more.',
   backlog: 'Add workers (or concurrency) for this queue, or find what makes each job slower or the queue busier than before: a slow dependency, retries, or more jobs per request.',
   llm_budget: 'See who and what spends it (LLM calls → spend), move heavy calls to a cheaper model or cache their answers, or raise the budget if the spend is expected.',
+  threadpool: 'Find the blocking calls on async code in request paths (.Result, .Wait(), sync over async I/O): they hold threads while waiting. Raising the minimum threads (ThreadPool.SetMinThreads) buys time, not a fix.',
+  errors: 'Open the error and fix it while it is still rare (Fix with AI hands the stack and the failing calls to a coding agent); see what changed for the calls that fail.',
+  disk: 'Keep less raw data (Settings → Data retention), move the data folder to a bigger disk, or free space on this one.',
 };
 
 export function view(f: ForecastRow, now = Date.now()): ForecastView {
@@ -812,20 +997,27 @@ export function view(f: ForecastRow, now = Date.now()): ForecastView {
   const when = when0 === 'now' ? 'any minute' : when0;
   const budget = f.kind === 'llm_budget' ? `$${f.limit_value >= 100 ? Math.round(f.limit_value).toLocaleString('en-US') : f.limit_value.toFixed(2)}` : '';
   const who = f.kind === 'memory' ? `${f.service} (${f.instance})` : f.kind === 'pool' ? `${f.service}'s ${f.name}` : f.kind === 'slo' ? `The SLO "${f.name}"`
-    : f.kind === 'backlog' ? `${f.service}'s ${f.name} queue` : f.kind === 'llm_budget' ? (f.name.startsWith('This month') ? `This month's LLM budget (${budget})` : `${f.name}'s LLM budget (${budget} a month)`) : f.service;
+    : f.kind === 'backlog' ? `${f.service}'s ${f.name} queue` : f.kind === 'llm_budget' ? (f.name.startsWith('This month') ? `This month's LLM budget (${budget})` : `${f.name}'s LLM budget (${budget} a month)`)
+      : f.kind === 'threadpool' ? `${f.service} (${f.instance})` : f.kind === 'errors' ? `${f.name} (${f.service})` : f.kind === 'disk' ? "Obzerver's disk" : f.service;
   // What will happen, without when (for ended ones and messages), and the title with when.
   const what = f.kind === 'memory' ? `${who} will run out of memory`
     : f.kind === 'pool' ? `${who} will make requests wait over a second`
       : f.kind === 'slo' ? `${who} runs out of error budget`
         : f.kind === 'backlog' ? `${who} will make jobs wait over ${BACKLOG_LIMIT_MIN} minutes`
           : f.kind === 'llm_budget' ? `${who} will be used up`
-            : `${who} will reach ${CAPACITY_AT}% CPU at its busiest hours`;
+            : f.kind === 'threadpool' ? `${who} will starve its .NET thread pool`
+              : f.kind === 'errors' ? `${who} will happen ${ERRORS_LIMIT} times an hour`
+                : f.kind === 'disk' ? `${who} will be full`
+                  : `${who} will reach ${CAPACITY_AT}% CPU at its busiest hours`;
   const title = `${what} in ${when}`;
   const plain = f.kind === 'memory' ? `${f.service} keeps using more memory and will likely crash in ${when} if nothing changes.`
     : f.kind === 'pool' ? `${f.service} waits longer and longer for its database; in ${when} requests will start to stall.`
       : f.kind === 'slo' ? `"${f.name}" is failing more than its target allows; its error budget is gone in ${when}.`
         : f.kind === 'backlog' ? `${f.service}'s ${f.name} jobs fall further behind every hour; in ${when} they will start more than ${BACKLOG_LIMIT_MIN} minutes late.`
           : f.kind === 'llm_budget' ? `At the current pace, LLM calls will spend ${f.name.startsWith('This month') ? 'this month\'s' : `${f.name}'s`} ${budget} budget in ${when}, before the month is over.`
+            : f.kind === 'threadpool' ? `${f.service} keeps more and more work waiting for a thread; in ${when} its requests will hang for seconds.`
+              : f.kind === 'errors' ? `"${f.name}" happens more every hour; in ${when} it will happen ${ERRORS_LIMIT} times an hour if nothing changes.`
+                : f.kind === 'disk' ? `The disk Obzerver keeps its data on fills up; in ${when} it can't save anything new.`
             : `${f.service} gets busier every day and will run short of CPU in ${when}.`;
   return {
     id: f.id, kind: f.kind, kindLabel: KINDS[f.kind].label, service: f.service, instance: f.instance, name: f.name, state: f.state,
@@ -835,7 +1027,8 @@ export function view(f: ForecastRow, now = Date.now()): ForecastView {
     etaLo, etaHi, rangeWords: when, firstLo: f.first_lo ?? null, firstHi: f.first_hi ?? null,
     release, releaseText: release ? startedWords(release, f.kind) : null,
     link: f.kind === 'memory' ? `/profiler?service=${encodeURIComponent(f.service)}` : f.kind === 'pool' ? '/queries' : f.kind === 'slo' ? '/slos'
-      : f.kind === 'backlog' ? `/jobs?service=${encodeURIComponent(f.service)}` : f.kind === 'llm_budget' ? '/llm/spend' : `/profiler?service=${encodeURIComponent(f.service)}`,
+      : f.kind === 'backlog' ? `/jobs?service=${encodeURIComponent(f.service)}` : f.kind === 'llm_budget' ? '/llm/spend'
+        : f.kind === 'errors' ? `/errors/${encodeURIComponent(String(extra.fingerprint ?? ''))}` : f.kind === 'disk' ? '/settings?tab=data' : `/profiler?service=${encodeURIComponent(f.service)}`,
     points, line, extra,
   };
 }
@@ -886,7 +1079,7 @@ export function replay(db: Db, from: number, now = Date.now(), stepMs = 10 * 600
 }
 
 /** What the demo replays over its past (the kinds its data changes over a day). */
-export const DEMO_REPLAY: { stepMs: number; kinds: ForecastKind[] } = { stepMs: 20 * 60000, kinds: ['memory', 'backlog', 'pool'] };
+export const DEMO_REPLAY: { stepMs: number; kinds: ForecastKind[] } = { stepMs: 20 * 60000, kinds: ['memory', 'backlog', 'pool', 'threadpool'] };
 
 /** For the MCP tool and Ask Obzeri. */
 export function forecastsForAi(db: Db, now = Date.now()) {

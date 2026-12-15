@@ -3,7 +3,7 @@
 // and the accuracy record (Obzerver Plus).
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, Cpu, Database, EyeOff, Gem, Hourglass, Layers, MemoryStick, Rocket, Target, Wallet, X } from 'lucide-react';
+import { Bug, Check, Cpu, Database, EyeOff, Gem, HardDrive, Hourglass, Layers, ListOrdered, MemoryStick, Rocket, Target, Wallet, X } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { Can } from '../lib/auth';
@@ -13,7 +13,7 @@ import { Ago, Card, Empty, HoverTip, StateTag } from './ui';
 import { toast } from './feedback';
 import { PlusTag } from './PlusTag';
 
-export type ForecastKind = 'memory' | 'pool' | 'slo' | 'capacity' | 'backlog' | 'llm_budget';
+export type ForecastKind = 'memory' | 'pool' | 'slo' | 'capacity' | 'backlog' | 'llm_budget' | 'threadpool' | 'errors' | 'disk';
 export interface Forecast {
   id: number; kind: ForecastKind; kindLabel: string; service: string; instance: string | null; name: string;
   state: 'forming' | 'came_true' | 'went_away' | 'dismissed'; started: number; formed: number | null; ended: number | null;
@@ -29,11 +29,12 @@ export interface ForecastList { forming: Forecast[]; ended: Forecast[]; coverage
 interface Acc { cameTrue: number; wentAway: number; dismissed: number; hitRate: number | null; warnedAheadMs: number | null; etaOffMs: number | null; inRange?: number | null }
 export interface Accuracy extends Acc { days: number; kinds: Record<ForecastKind, Acc> }
 
-export const KIND_ICON: Record<ForecastKind, typeof MemoryStick> = { memory: MemoryStick, pool: Hourglass, slo: Target, capacity: Cpu, backlog: Layers, llm_budget: Wallet };
-const KIND_WORD: Record<ForecastKind, string> = { memory: 'Memory', pool: 'Connection pools', slo: 'SLO budgets', capacity: 'CPU capacity', backlog: 'Job queues', llm_budget: 'LLM budgets' };
+export const KIND_ICON: Record<ForecastKind, typeof MemoryStick> = { memory: MemoryStick, pool: Hourglass, slo: Target, capacity: Cpu, backlog: Layers, llm_budget: Wallet, threadpool: ListOrdered, errors: Bug, disk: HardDrive };
+const KIND_WORD: Record<ForecastKind, string> = { memory: 'Memory', pool: 'Connection pools', slo: 'SLO budgets', capacity: 'CPU capacity', backlog: 'Job queues', llm_budget: 'LLM budgets', threadpool: '.NET thread pools', errors: 'Errors', disk: "Obzerver's disk" };
 
 const fmt = (f: Pick<Forecast, 'unit'>, v: number) => (f.unit === 'ms' ? ms(v) : f.unit === '%' ? `${Math.round(v * 10) / 10}%` : f.unit === 'MB' ? `${num(Math.round(v))} MB`
-  : f.unit === '$' ? `$${v >= 100 ? num(Math.round(v)) : v.toFixed(2)}` : f.unit === 'min' ? `${Math.round(v * 10) / 10} min` : num(v));
+  : f.unit === '$' ? `$${v >= 100 ? num(Math.round(v)) : v.toFixed(2)}` : f.unit === 'min' ? `${Math.round(v * 10) / 10} min`
+  : f.unit === '/h' ? `${Math.round(v)}/h` : f.unit === 'GB' ? `${Math.round(v * 10) / 10} GB` : f.unit === 'items' ? `${Math.round(v)}` : num(v));
 const dur = (m: number | null) => {
   if (m == null) return '—';
   const min = Math.round(m / 60000);
@@ -131,7 +132,7 @@ export function ForecastCard({ f, focus, onChanged }: { f: Forecast; focus?: boo
         <div><div className="text-mute text-[11px] uppercase tracking-wide mb-1">What to do</div><div className="text-ink2">{f.action}</div></div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Link className="btn h-7" to={link(f.link)}>{f.kind === 'memory' || f.kind === 'capacity' ? 'Open the profiler' : f.kind === 'pool' ? 'Open queries' : f.kind === 'backlog' ? 'Open jobs' : f.kind === 'llm_budget' ? 'See who spends it' : 'Open SLOs'}</Link>
+        <Link className="btn h-7" to={link(f.link)}>{f.kind === 'memory' || f.kind === 'capacity' || f.kind === 'threadpool' ? 'Open the profiler' : f.kind === 'pool' ? 'Open queries' : f.kind === 'backlog' ? 'Open jobs' : f.kind === 'llm_budget' ? 'See who spends it' : f.kind === 'errors' ? 'Open the error' : f.kind === 'disk' ? 'Data retention' : 'Open SLOs'}</Link>
         {f.anomalyId != null && <Link className="btn h-7" to={link(`/anomalies?id=${f.anomalyId}`)}>The anomaly it became</Link>}
         <Can perm="data.triage"><button type="button" className="btn btn-ghost h-7 ml-auto" disabled={busy} onClick={dismiss} title="Hide it for 24 hours (counted as dismissed in the accuracy record)"><EyeOff size={13} />Dismiss</button></Can>
       </div>
@@ -252,7 +253,7 @@ export function FormingTab({ focus }: { focus: number | null }) {
         </>
       ) : (
         <Card><Empty title="Nothing is heading for a limit" icon={<Database size={18} />}>
-          Memory, connection pools, job queues, SLO and LLM budgets, and CPU are checked every 5 minutes. A forecast shows up here when one of them climbs steadily toward its limit, with when and how sure.
+          Memory, connection pools, job queues, .NET thread pools, growing errors, SLO and LLM budgets, disk and CPU are checked every 5 minutes. A forecast shows up here when one of them climbs steadily toward its limit, with when and how sure.
         </Empty></Card>
       )}
       {plus ? <AccuracyPlus /> : <AccuracyLocked />}

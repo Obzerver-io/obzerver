@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.30.4
+
+Runtime forecasts: .NET thread pools, errors that keep growing, and Obzerver's own disk. And the demo loads faster.
+
+### Added
+- **.NET thread pool:** an instance whose thread pool keeps more and more work waiting for a thread, heading to 100 (starvation, when requests hang for seconds). For example: *"reports-api will starve its .NET thread pool in 5–8 h"*. Busy-hour bursts that empty again don't count.
+- **Growing error:** an open error that happens twice as often every few hours (up to a day), heading past 100 an hour. For example: *"TypeError in POST /checkout will happen 100 times an hour in 9–12 h"*. It links to the error, so it can be fixed while it's still rare. Errors less than 3 hours old are left to the "new error" alert.
+- **Obzerver's disk:** the disk under Obzerver's own database filling up, sampled every 15 minutes, heading to 2% of the disk or 500 MB left. It links to data retention.
+- All three work like the other forecasts: the range, where it started, Simple mode, alerts, Ask Obzeri and `list_forecasts`.
+- A forecast whose range is open-ended ("in 1 h or later") is "possible" at most, so it is shown but not sent as an alert.
+- **The demo:** reports-api (.NET) blocks on async code more and more, so its thread pool queue builds up.
+
+### Changed
+- **The demo loads faster:** about 25% (33 s → 25 s on a slow 2-core machine, 24 s → 19 s on a faster one). Replaying forecasts over the demo's day checks only what changes over it (memory, connection pools, job queues, thread pools) every 20 minutes, then everything at the end. The forecasts are the same, in 2 s instead of 8. Anomalies are still replayed every 5 minutes: coarser steps lost short anomalies.
+
 ## v0.30.3
 
 Business forecasts: job queues falling behind, and LLM budgets running out.

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Db, bootstrap } from '../dist/db.js';
 import { HOUR, DAY } from '../dist/history.js';
-import { measure, runForecasts, forecasts, dismiss, accuracy, theilSen, spearman, rangeWords, FORM_AFTER, GONE_AFTER, LIKELY } from '../dist/forecasts.js';
+import { measure, runForecasts, forecasts, dismiss, accuracy, theilSen, spearman, rangeWords, diskTrend, FORM_AFTER, GONE_AFTER, LIKELY } from '../dist/forecasts.js';
 import { createAlerts } from '../dist/alerts.js';
 import { saveSlo } from '../dist/slos.js';
 import { createServer } from '../dist/server.js';
@@ -360,4 +360,54 @@ test('LLM budget: passed before the month ends at the current pace; quiet when i
   calls(db2, () => 10);
   const r = measure(db2, now);
   assert.equal(r.coverage.watched.llm_budget, 0);
+});
+
+test('.NET thread pool: a queue that keeps building up; quiet when it empties again', () => {
+  const db = fresh();
+  const tp = (d: Db, q: (t: number) => number, instance = 'reports-1') => d.tx(() => { for (let t = NOW - 3 * HOUR; t <= NOW; t += 15000) d.run("INSERT INTO runtime(ts, service, instance, cpu, tp_queue, tp_threads, platform) VALUES(?, 'reports', ?, 20, ?, 12, 'dotnet')", t, instance, q(t)); });
+  // 2 waiting at first, 15 more each hour (47 now): 100 in ~3.5 h.
+  tp(db, (t) => 2 + ((t - (NOW - 3 * HOUR)) / HOUR) * 15);
+  const c = measure(db, NOW).found.find((x) => x.kind === 'threadpool');
+  assert.ok(c, 'thread pool forecast');
+  const h = (c.eta - NOW) / HOUR;
+  assert.ok(h > 3 && h < 4.5, `${h} h`);
+  assert.match(c.basis, /wait for a thread now/);
+  // Busy-hour bursts that empty again (a sawtooth around 0–20), or an empty queue: nothing.
+  const db2 = fresh();
+  tp(db2, (t) => ((t / 60000) % 30) * 0.7);
+  tp(db2, () => 0, 'reports-2');
+  assert.equal(measure(db2, NOW).found.filter((x) => x.kind === 'threadpool').length, 0);
+});
+
+test('growing errors: an error that doubles every few hours; quiet when steady, or new (that is "new error")', () => {
+  const db = fresh();
+  const err = (d: Db, fp: string, perHour: (h: number) => number, firstSeen: number) => d.tx(() => {
+    d.run("INSERT INTO error_groups(fingerprint, class, message, service, operation, first_seen, last_seen, count, status) VALUES(?, 'TypeError', 'x', 'shop', 'POST /checkout', ?, ?, 0, 'open')", fp, firstSeen, NOW - 60000);
+    for (let h = 0; h < 12; h++) { const start = NOW - 12 * HOUR + h * HOUR; const n = Math.round(perHour(h)); for (let i = 0; i < n; i++) { const ts = start + ((i + 0.5) / n) * HOUR; if (ts <= NOW) d.run("INSERT INTO errors(ts, service, fingerprint, class, message) VALUES(?, 'shop', ?, 'TypeError', 'x')", ts, fp); } }
+  });
+  // 2 an hour 12 hours ago, doubling every 4 hours: ~16 an hour now, 100 an hour in ~10 h.
+  err(db, 'grow', (h) => 2 * 2 ** (h / 4), NOW - 2 * DAY);
+  err(db, 'steady', () => 10, NOW - 2 * DAY);
+  err(db, 'brand-new', (h) => (h >= 10 ? 5 * 2 ** (h - 10) : 0), NOW - HOUR);
+  const found = measure(db, NOW).found.filter((x) => x.kind === 'errors');
+  assert.equal(found.length, 1, JSON.stringify(found.map((x) => x.extra?.fingerprint)));
+  assert.equal(found[0].extra?.fingerprint, 'grow');
+  assert.equal(found[0].name, 'TypeError in POST /checkout');
+  assert.ok(Math.abs((found[0].extra?.doublingHours as number) - 4) < 1, `doubling ${found[0].extra?.doublingHours} h`);
+  const h = (found[0].eta - NOW) / HOUR;
+  assert.ok(h > 6 && h < 16, `${h} h`);
+});
+
+test("Obzerver's disk: free space shrinking toward full; quiet when steady or with too few samples", () => {
+  const GB = 1024 ** 3;
+  const samples = (perDay: number) => Array.from({ length: 4 * 24 }, (_, i) => [NOW - (4 * 24 - 1 - i) * 15 * 60000, (20 - perDay * ((4 * 24 - 1 - i) * 15 * 60000) / DAY * -1) * GB] as [number, number]);
+  // 100 GB disk, 20 GB free now, 3 GB less each day: down to 2 GB (2%) in 6 days.
+  const shrink = Array.from({ length: 96 }, (_, i) => { const t = NOW - (95 - i) * 15 * 60000; return [t, (20 + 3 * ((NOW - t) / DAY)) * GB] as [number, number]; });
+  const r = diskTrend(shrink, 100 * GB, NOW);
+  assert.ok(r.c, r.why);
+  const days = (r.c.eta - NOW) / DAY;
+  assert.ok(days > 5.5 && days < 6.5, `${days} days`);
+  assert.equal(r.c.limit, 2);
+  assert.equal(diskTrend(samples(0), 100 * GB, NOW).c, undefined);
+  assert.match(diskTrend(shrink.slice(-6), 100 * GB, NOW).why ?? '', /needs 6 hours/);
 });
