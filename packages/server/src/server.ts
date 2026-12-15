@@ -1095,6 +1095,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // Simple mode: health, what broke, what changed and what to do, in plain words.
   app.get<WQ>('/api/simple', async (req) => await read('simple', 'simpleHome', w(req.query)));
   app.get<WQ>('/api/simple/releases', async (req) => await read('simple', 'simpleReleases', w(req.query)));
+  app.get<WQ>('/api/simple/ai', async (req) => await read('simple', 'simpleAi', w(req.query)));
   app.get('/api/simple/alerts', async () => simpleAlerts(db, { emailReady: !!mailConfig(root).url }));
   app.put<{ Body: { presets?: Record<string, boolean>; channels?: { email?: string; slack?: string } } }>('/api/simple/alerts', async (req) => {
     saveSimpleAlerts(db, req.body || {});

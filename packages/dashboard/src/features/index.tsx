@@ -1,3 +1,5 @@
+import { useMode } from '../lib/mode';
+import SimpleAi from '../pages/simple/Ai';
 // Features (0.24.0): parts of Obzerver that not every project uses (SQL Server, LLM calls), each declaring what it
 // adds to the dashboard: its sidebar item and pages, cards on Settings, Usage and Connect an app. Shown once the
 // project uses the feature (/api/meta's `uses`), and while you are on its page; Connect an app always lists them.
@@ -89,7 +91,7 @@ export const FEATURES: DashboardFeature[] = [
   {
     id: 'llm',
     nav: { to: '/llm', label: 'LLM calls', Icon: Sparkles, group: 'Activity', after: '/traces' },
-    routes: [{ path: 'llm', Page: LlmCalls }, { path: 'llm/:tab', Page: LlmCalls }],
+    routes: [{ path: 'llm', Page: LlmPage }, { path: 'llm/:tab', Page: LlmCalls }],
     settingsCards: [LlmPricesCard, plusOnly('llm-costs', LlmBillingCard), LlmContentCard],
     usageCards: [plusOnly('llm-costs', LlmBudgetCard)],
     setupCard: LlmSetup,
@@ -97,6 +99,9 @@ export const FEATURES: DashboardFeature[] = [
 ];
 
 /** The project uses it (unknown counts as used: an older server, or meta not loaded yet). */
+/** 0.30.5: /llm is the plain AI page in Simple mode, LLM calls in Advanced. */
+function LlmPage() { return useMode().mode === 'simple' ? <SimpleAi /> : <LlmCalls />; }
+
 export const usedBy = (uses: Partial<Record<FeatureId, boolean>> | undefined, id: FeatureId): boolean => !uses || uses[id] !== false;
 /** 0.28.1: a Plus feature is there only when the server has it; Free features always are. */
 export const available = (meta: { plus?: { features: string[] } } | null | undefined, f: { id: string; plus?: boolean }): boolean => !f.plus || !!meta?.plus?.features.includes(f.id);

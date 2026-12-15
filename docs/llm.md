@@ -287,7 +287,13 @@ Under **Alerts → New rule → LLM**. Each rule can be narrowed to an applicati
 
 Rules are checked every 30 seconds against every call (sampled or not). Like any rule, they notify in-app, by Slack, webhook or email, can open an issue, and can be muted on a schedule.
 
-In Simple mode, **Tell me when… → LLM costs spike** sets up the cost rule. It shows once the project makes LLM calls.
+In Simple mode, **Tell me when… → AI calls start failing** (more than 5% of calls in 15 minutes) and **LLM costs spike** set up the rules. They show once the project makes LLM calls.
+
+### In Simple mode (0.30.5)
+
+Simple mode has an **AI** page (same address, `/llm`), once the project makes LLM calls. It answers "Is my AI working?" in plain words: calls, the share that worked, how slow the slowest are and what they cost, against the period before. Below: **What's wrong?** (failures grouped by kind and model, such as rate limits, a rejected key or timeouts; spending heading past the budget; costs jumping; slower answers), **Where does the money go?** (by model, and by page or job), **this month so far** against the budget (with Obzerver Plus, **Set a budget** right there: the same monthly budget as Usage → LLM budget), and **What should I do?**. Home shows one line for the AI calls, opening the page.
+
+![The AI page in Simple mode](screenshots/simple-ai.png)
 
 ![An LLM cost-spike rule](screenshots/alerts-llm.png)
 

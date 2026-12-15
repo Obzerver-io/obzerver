@@ -2,6 +2,22 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.30.5
+
+AI in Simple mode: what your app's LLM calls cost, whether they work, and what to do.
+
+### Added
+- **AI page in Simple mode:** a new *AI* item in Simple mode's sidebar, once the project makes LLM calls. It answers "Is my AI working?" in plain words: calls, the share that worked, how slow the slowest are and what they cost, each against the period before, with a bar of what the calls cost over time.
+  - **What's wrong?** Failures grouped by kind and model: rate limits, a rejected API key, timeouts, too much text, the provider's own outages. Also spending heading past the month's budget, costs jumping, and answers getting slower.
+  - **Where does the money go?** Cost by model, and by page or job when there is more than one, with each one's share and its change.
+  - **This month so far:** spent, against the budget set in Obzerver Plus, and where the month ends at this pace.
+  - **What should I do?** Steps for each problem, for example how to stay under a rate limit.
+  - It shares the address of LLM calls (`/llm`), so switching to Advanced opens the full page.
+- **Set a budget from Simple mode** ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square): the month card has *Set a budget* (one amount a month, in dollars), then *Change* and *Remove*. It is the same budget as Advanced → Usage → LLM budget. Without Plus, the card says budgets come with Plus.
+- When all is well, the page says so warmly: *"Your AI is running smoothly"*, *"Every call answered, quickly, and December is on track to stay within its $100 budget."* When it isn't, the title is the plain verdict (*"Your AI is spending too fast"*) and the line under it says when (*"December's $49.00 budget runs out in 3–8 days"*).
+- **Home:** one line for the AI calls under the health cards (calls, failed and cost), opening the AI page.
+- **Alerts:** *AI calls start failing* (more than 5% of LLM calls in 15 minutes), next to *LLM costs spike*, once the project makes LLM calls.
+
 ## v0.30.4
 
 Runtime forecasts: .NET thread pools, errors that keep growing, and Obzerver's own disk. And the demo loads faster.

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   CircleCheck, CircleAlert, OctagonAlert, Moon, ShieldAlert, PowerOff, Bug, Route, Workflow, Bell, Rocket, TrendingUp, Gauge, Activity,
   ChevronRight, ChevronDown, Sparkles, ArrowUp, Wand2,
-  Radar, Hourglass,
+  Radar, Hourglass, Bot,
 } from 'lucide-react';
 import { Roll } from '../../components/Roll';
 import { api, useApi } from '../../lib/api';
@@ -21,7 +21,7 @@ interface Finding { id: string; kind: string; tone: Tone; title: string; detail:
 interface Todo { id: string; urgency: 'now' | 'soon' | 'later'; title: string; why: string; steps: string[]; link?: string; linkLabel?: string; ask?: string; executionId?: number | null }
 interface SimpleHome {
   health: Health; headline: string; summary: string; vitals: Vital[]; timeline: Array<{ t: number; count: number; failed: number }>; bucketMs: number;
-  broke: Finding[]; changed: Finding[]; usualBasis: string | null; todo: Todo[]; ahead?: Finding[]; suggestions: string[]; apps: Array<{ id: string; lastSeen: number; reporting: boolean }>;
+  broke: Finding[]; changed: Finding[]; usualBasis: string | null; todo: Todo[]; ahead?: Finding[]; ai?: { calls: number; failed: number; cost: number | null; tone: Tone; note: string } | null; suggestions: string[]; apps: Array<{ id: string; lastSeen: number; reporting: boolean }>;
 }
 
 const HEALTH: Record<Health, { tone: Tone; Icon: typeof CircleCheck }> = {
@@ -80,12 +80,13 @@ function Hero({ d }: { d: SimpleHome }) {
       </div>
       <div className="grid grid-cols-2 @2xl:@max-4xl:grid-cols-4 gap-3 content-start">
         {d.vitals.map((v) => <VitalCard key={v.id} v={v} />)}
+        {d.ai && <AiTile a={d.ai} />}
       </div>
     </section>
   );
 }
 
-function VitalCard({ v }: { v: Vital }) {
+export function VitalCard({ v }: { v: Vital }) {
   const Icon = TONE_ICON[v.tone];
   return (
     <div className={`rise tone-${v.tone} rounded-xl border border-line bg-[#111118] px-3.5 py-3 min-w-0`}>
@@ -94,6 +95,24 @@ function VitalCard({ v }: { v: Vital }) {
       <div className="text-[11.5px] text-mute leading-snug mt-0.5">{v.note}</div>
       {v.usual && <div className="text-[11.5px] text-ink2 mt-1">{v.usual}</div>}
     </div>
+  );
+}
+
+/** 0.30.5: the AI calls in one line, opening the AI page. */
+function AiTile({ a }: { a: NonNullable<SimpleHome['ai']> }) {
+  const nav = useNavigate();
+  const link = useLinkQS();
+  const Icon = TONE_ICON[a.tone];
+  const cost = a.cost == null ? null : a.cost >= 100 ? `$${Math.round(a.cost).toLocaleString('en-US')}` : a.cost >= 0.01 ? `$${a.cost.toFixed(2)}` : a.cost > 0 ? '< $0.01' : '$0';
+  return (
+    <button type="button" onClick={() => nav(link('/llm'))} className={`rise tone-${a.tone} col-span-2 @2xl:@max-4xl:col-span-4 group text-left rounded-xl border border-line hover:border-line2 bg-[#111118] px-3.5 py-2.5 flex items-center gap-3 min-w-0`}>
+      <Bot size={16} className="text-[#8b7bff] shrink-0" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-[12px] text-ink2 font-medium"><Icon size={13} style={{ color: 'var(--tone)' }} />{a.note}</div>
+        <div className="text-[13.5px] mt-0.5 tabular-nums"><b className="font-semibold">{num(a.calls)}</b> <span className="text-ink2">AI calls</span>{a.failed > 0 && <> · <b className="font-semibold" style={{ color: 'var(--tone)' }}>{num(a.failed)}</b> <span className="text-ink2">failed</span></>}{cost && <> · <b className="font-semibold">{cost}</b></>}</div>
+      </div>
+      <ChevronRight size={15} className="text-mute group-hover:text-ink shrink-0" />
+    </button>
   );
 }
 
@@ -190,7 +209,7 @@ function WhatChanged({ items, basis }: { items: Finding[]; basis: string | null 
 
 const URGENCY: Record<Todo['urgency'], { label: string; tone: Tone }> = { now: { label: 'Do now', tone: 'bad' }, soon: { label: 'Soon', tone: 'warn' }, later: { label: 'When you can', tone: 'neutral' } };
 
-function WhatToDo({ items }: { items: Todo[] }) {
+export function WhatToDo({ items }: { items: Todo[] }) {
   const [open, setOpen] = useState<string | null>(items[0]?.id ?? null);
   return (
     <Question title="What should I do?" n={items.length}>

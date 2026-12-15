@@ -3,7 +3,8 @@
 import type { Db, Row } from './db.js';
 import * as Q from './queries.js';
 import { anomalyGroups } from './correlate.js';
-import { forecasts as formingForecasts } from './forecasts.js';
+import { forecasts as formingForecasts, llmBudgetSetting } from './forecasts.js';
+import * as LLM from './llm.js';
 import type { AnomalyRow } from './anomalies.js';
 import { anomalyStandsOut, errorStandsOut, latestFix } from './investigate.js';
 import { secretGroups } from './secrets.js';
@@ -36,6 +37,8 @@ export interface SimpleHome {
   todo: Todo[];
   /** 0.30.0: heads up: what will run out if nothing changes (forecasts), soonest first. */
   ahead: Finding[];
+  /** 0.30.5: the AI calls, once the project makes them. */
+  ai?: { calls: number; failed: number; cost: number | null; tone: Tone; note: string } | null;
   suggestions: string[];
   apps: Array<{ id: string; lastSeen: number; reporting: boolean }>;
 }
@@ -357,7 +360,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
   return {
     health, headline, summary: summaryAhead, vitals,
     timeline: ov.series.points.map((p: any) => ({ t: p.t, count: p.count, failed: p.s5xx ?? p.failed ?? 0 })), bucketMs: ov.series.bucketMs,
-    broke, changed, usualBasis: usual?.description ?? null, todo: todos, ahead, suggestions: [...new Set(suggestions)].slice(0, 6), apps,
+    broke, changed, usualBasis: usual?.description ?? null, todo: todos, ahead, ai: aiTile(db, w), suggestions: [...new Set(suggestions)].slice(0, 6), apps,
   };
 }
 
@@ -414,6 +417,7 @@ export const PRESETS: Preset[] = [
   { id: 'slow', type: 'p95_latency', label: 'My app gets slow', description: 'The slowest requests take more than 1.5 seconds', params: { mode: 'threshold', windowMin: 10, threshold: 1500, op: '>', minRequests: 20 } },
   { id: 'new_error', type: 'new_error_group', label: 'A new kind of error shows up', description: 'The first time an error we have never seen happens', params: {} },
   { id: 'secret', type: 'secret_leak', label: 'A password or key leaks', description: 'Passwords, tokens, API keys or card numbers in a log line, or sent to an LLM', params: {} },
+  { id: 'llm_errors', type: 'llm_error_rate', label: 'AI calls start failing', description: 'More than 5% of LLM calls fail', params: { mode: 'threshold', windowMin: 15, threshold: 5, op: '>', minRequests: 20 }, uses: 'llm' },
   { id: 'llm_cost', type: 'llm_cost', label: 'LLM costs spike', description: 'An hour of LLM calls costs far more than the hours before it', params: { mode: 'anomaly', windowMin: 60, threshold: 1 }, uses: 'llm' },
   { id: 'jobs', type: 'job_failure_rate', label: 'Background jobs start failing', description: 'More than 10% of job runs fail', params: { mode: 'threshold', windowMin: 15, threshold: 10, op: '>', minRequests: 5 } },
 ];
@@ -426,7 +430,7 @@ export interface SimpleChannels { email: string; slack: string }
 
 /** The presets this project is offered: the LLM one once it makes LLM calls (or has the rule already). */
 const presetsFor = (db: Db) => {
-  const llm = !!db.get<{ x: number }>("SELECT EXISTS(SELECT 1 FROM llm_calls) OR EXISTS(SELECT 1 FROM alert_rules WHERE type = 'llm_cost') x")!.x;
+  const llm = !!db.get<{ x: number }>("SELECT EXISTS(SELECT 1 FROM llm_calls) OR EXISTS(SELECT 1 FROM alert_rules WHERE type IN ('llm_cost', 'llm_error_rate')) x")!.x;
   return PRESETS.filter((p) => p.uses !== 'llm' || llm);
 };
 
@@ -572,4 +576,162 @@ export function simpleReleases(db: Db, w: Q.Window): SimpleRelease[] {
       ask: v.verdict === 'regression' ? `What broke in ${r.service} ${r.version} compared to ${v.previous}, and how do I fix it?` : `What changed in ${r.service} ${r.version}${v.previous ? ` compared to ${v.previous}` : ''}?`,
     }];
   });
+}
+
+// ---------------------------------------------------------------- AI calls, in plain words (0.30.5)
+
+export interface AiProblem { id: string; tone: Tone; title: string; detail: string; count: number; link?: string; ask?: string }
+export interface AiMoney { kind: 'model' | 'route' | 'user'; name: string; cost: number; share: number; calls: number; change: number | null }
+export interface SimpleAi {
+  used: boolean; health: Health; headline: string; summary: string;
+  vitals: Array<{ id: 'calls' | 'working' | 'speed' | 'cost'; label: string; value: string; note: string; tone: Tone; usual?: string | null }>;
+  month: { spent: number | null; budget: number | null; projected: number | null; billed: boolean; runsOut: string | null; monthName: string };
+  timeline: Array<{ t: number; calls: number; failed: number; cost: number }>; bucketMs: number;
+  money: AiMoney[]; problems: AiProblem[]; todo: Todo[];
+}
+
+/** What kind of failure an LLM error is, in plain words, and what to do about it. */
+function aiFailure(error: string, status: number | null): { key: string; what: string; steps: string[] } {
+  const e = error.toLowerCase();
+  if (status === 429 || /rate.?limit|too many requests|quota/.test(e)) return { key: 'rate', what: "hit the provider's rate limit", steps: ['Retry with a short wait (most SDKs do this when you turn retries on).', 'Ask the provider for a higher limit, or spread calls over more keys or models.', 'Send fewer tokens per call: shorter prompts and history.'] };
+  if (status === 401 || status === 403 || /api.?key|unauthori[sz]ed|permission|forbidden/.test(e)) return { key: 'auth', what: 'were turned away: the API key was not accepted', steps: ['Check the API key in your app\'s settings or environment.', 'Make sure the key has access to this model.'] };
+  if (/timeout|timed out|etimedout|deadline/.test(e)) return { key: 'timeout', what: 'took too long and were cut off', steps: ['Raise the timeout for these calls, or stream the answer.', 'Ask for shorter answers (a lower max tokens).'] };
+  if (/context|too long|maximum.*tokens|max_tokens/.test(e)) return { key: 'context', what: 'sent more text than the model can take', steps: ['Trim the conversation history you send.', 'Use a model with a larger context window for long inputs.'] };
+  if ((status ?? 0) >= 500 || /overloaded|unavailable|internal/.test(e)) return { key: 'provider', what: "failed on the provider's side", steps: ['Retry with a short wait.', 'Fall back to another model when one is down.'] };
+  return { key: 'other', what: 'failed', steps: ['Open a failed call to see the full error.'] };
+}
+
+export function simpleAi(db: Db, w: Q.Window, now = Date.now()): SimpleAi {
+  const used = !!db.get<{ x: number }>('SELECT EXISTS(SELECT 1 FROM llm_calls) x')!.x;
+  const monthStart = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1);
+  const monthEnd = Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth() + 1, 1);
+  const monthName = new Date(now).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+  const empty: SimpleAi = { used, health: used ? 'idle' : 'no_data', headline: used ? 'No AI calls in this period' : 'No AI calls yet', summary: used ? 'Your apps made no LLM calls in this time. Pick a longer time to see the last ones.' : 'Once your app calls OpenAI, Anthropic, Gemini or another LLM, what it costs and whether it works show up here.',
+    vitals: [], month: { spent: null, budget: null, projected: null, billed: false, runsOut: null, monthName }, timeline: [], bucketMs: 0, money: [], problems: [], todo: [] };
+  if (!used) return empty;
+  const win = { from: w.from, to: w.to, service: w.service, env: w.env, tenant: w.tenant, tenantGuessed: w.tenantGuessed, user: w.user };
+  const ov = LLM.overview(db, win) as { total: LLM.UsageTotal; previous: LLM.UsageTotal; billed: boolean; bucketMs: number; points: Array<Record<string, number>> };
+  const cur = ov.total, prev = ov.previous;
+
+  // This month, whatever the window: spent, the budget (Obzerver Plus sets it), the pace to the month's end.
+  const mw = { from: monthStart, to: now, service: w.service, env: w.env };
+  const mq = ['ts > ?', 'ts <= ?'], ma: Array<string | number> = [monthStart, now];
+  if (w.service) { mq.push('service = ?'); ma.push(w.service); }
+  if (w.env) { mq.push('env = ?'); ma.push(w.env); }
+  const mc = LLM.costBy(db, mq.join(' AND '), ma, null, mw.from, mw.to);
+  const priced = !!db.get<{ x: number }>(`SELECT EXISTS(SELECT 1 FROM llm_calls WHERE ${mq.join(' AND ')} AND cost IS NOT NULL) x`, ...ma)!.x;
+  const spent = priced ? mc.by.get('') ?? 0 : null;
+  const dayAgo = LLM.costBy(db, mq.join(' AND '), [Math.max(monthStart, now - 86400e3), ...ma.slice(1)], null, now - 86400e3, now).by.get('') ?? 0;
+  const elapsed = Math.max(1, now - monthStart);
+  const pace = elapsed >= 86400e3 ? dayAgo / 86400e3 : (spent ?? 0) / elapsed;
+  const projected = spent == null ? null : spent + pace * (monthEnd - now);
+  const budget = w.service || w.tenant || w.user ? null : llmBudgetSetting(db)?.monthly ?? null;
+  const fc = formingForecasts(db, {}, now).forming.find((f) => f.kind === 'llm_budget' && f.name.startsWith('This month'));
+  const month = { spent, budget, projected, billed: mc.billed, runsOut: fc ? fc.rangeWords : null, monthName };
+
+  if (!cur.calls) {
+    return { ...empty, month, timeline: ov.points.map((p) => ({ t: p.t, calls: p.calls, failed: p.failed, cost: p.cost })), bucketMs: ov.bucketMs };
+  }
+
+  // How fast: the slowest 5% of calls, against the window before.
+  const { where, args } = (() => { const parts = ['ts > ?', 'ts <= ?']; const a: Array<string | number> = [w.from, w.to]; if (w.service) { parts.push('service = ?'); a.push(w.service); } if (w.env) { parts.push('env = ?'); a.push(w.env); } return { where: parts.join(' AND '), args: a }; })();
+  const p95 = (from: number, to: number) => { const v = db.all<{ d: number }>(`SELECT duration d FROM llm_calls WHERE ${where} AND duration IS NOT NULL AND error IS NULL ORDER BY duration`, from, to, ...args.slice(2)).map((r) => r.d); return v.length >= 10 ? v[Math.floor(v.length * 0.95)] : null; };
+  const len = w.to - w.from;
+  const slowNow = p95(w.from, w.to), slowBefore = p95(w.from - len, w.from);
+  const slower = slowNow != null && slowBefore != null && slowNow > slowBefore * 1.5 && slowNow - slowBefore > 1000;
+
+  // What failed, grouped by kind of failure and model.
+  const fails = db.all<{ model: string | null; error: string; status: number | null; n: number; last: number }>(
+    `SELECT model, error, status, COUNT(*) n, MAX(ts) last FROM llm_calls WHERE ${where} AND error IS NOT NULL GROUP BY model, error, status`, ...args);
+  const groups = new Map<string, { key: string; model: string; what: string; steps: string[]; n: number; last: number; sample: string }>();
+  for (const f of fails) {
+    const k = aiFailure(f.error, f.status);
+    const id = `${k.key}:${f.model ?? '?'}`;
+    const g = groups.get(id) ?? { key: k.key, model: f.model ?? 'an unknown model', what: k.what, steps: k.steps, n: 0, last: 0, sample: f.error };
+    g.n += f.n; g.last = Math.max(g.last, f.last); groups.set(id, g);
+  }
+  const failedPct = (cur.failed / cur.calls) * 100;
+  const problems: AiProblem[] = [];
+  const todo: Todo[] = [];
+  for (const g of [...groups.values()].sort((a, b) => b.n - a.n).slice(0, 5)) {
+    const modelCalls = db.get<{ n: number }>(`SELECT COUNT(*) n FROM llm_calls WHERE ${where} AND model = ?`, ...args, g.model)?.n ?? g.n;
+    const share = (g.n / Math.max(1, modelCalls)) * 100;
+    const tone: Tone = share >= 5 || g.key === 'auth' ? 'bad' : 'warn';
+    problems.push({ id: `fail:${g.key}:${g.model}`, tone, count: g.n, title: `${plural(g.n, 'call')} to ${g.model} ${g.what}`,
+      detail: `${fmtPct(share)} of its calls. Last ${clip(g.sample, 110)}`, link: `/llm/calls?sort=failed&model=${enc(g.model)}`, ask: `Why do my calls to ${g.model} fail?` });
+    if (share >= 1 || g.key === 'auth') {
+      todo.push({ id: `ai:${g.key}:${g.model}`, urgency: tone === 'bad' ? 'now' : 'soon',
+        title: g.key === 'rate' ? `Stay under ${g.model}'s rate limit` : g.key === 'auth' ? `Fix the API key for ${g.model}` : g.key === 'timeout' ? `Stop ${g.model} calls timing out` : g.key === 'context' ? `Send ${g.model} less text` : g.key === 'provider' ? `Ride out ${g.model}'s outages` : `Fix the failing ${g.model} calls`,
+        why: `${fmtPct(share)} of calls to ${g.model} ${g.what} (${times(g.n)}).`, steps: g.steps, link: `/llm/calls?sort=failed&model=${enc(g.model)}`, linkLabel: 'See the failed calls', ask: `Why do my calls to ${g.model} fail?` });
+    }
+  }
+  if (slower) {
+    problems.push({ id: 'slow', tone: 'warn', count: 0, title: 'AI answers got slower', detail: `The slowest calls take ${fmtMs(slowNow)}, up from ${fmtMs(slowBefore)} the period before.`, link: '/llm/calls?sort=slow', ask: 'Why did my AI calls get slower?' });
+  }
+  const costUp = cur.cost != null && prev.cost != null && prev.cost > 0.5 && cur.cost > prev.cost * 1.5;
+  if (costUp) problems.push({ id: 'cost', tone: 'warn', count: 0, title: `AI costs ${(cur.cost! / prev.cost!).toFixed(1)}× the period before`, detail: `${usdPlain(cur.cost!)} against ${usdPlain(prev.cost!)}.`, link: '/llm', ask: 'Why are my AI costs up?' });
+  if (budget && fc) {
+    problems.unshift({ id: 'budget', tone: fc.likely ? 'bad' : 'warn', count: 0, title: `${monthName}'s budget (${usdPlain(budget)}) runs out ${fc.rangeWords === 'now' ? 'any minute' : `in ${fc.rangeWords}`}`, detail: fc.plain, link: `/anomalies?tab=forming&forecast=${fc.id}`, ask: 'When will my LLM budget run out?' });
+    todo.unshift({ id: 'ai:budget', urgency: fc.likely && fc.inMs <= 3 * 86400e3 ? 'now' : 'soon', title: `Keep AI spend within ${monthName}'s budget`, why: fc.plain,
+      steps: ['See which route or user spends the most, below.', 'Move simple requests to a cheaper model.', 'Cache answers to repeated questions, or raise the budget.'], link: '/llm/spend', linkLabel: 'See who spends', ask: 'How can I cut my LLM costs?' });
+  } else if (budget && projected != null && projected > budget) {
+    problems.unshift({ id: 'budget', tone: (spent ?? 0) >= budget ? 'bad' : 'warn', count: 0, title: `At this pace, ${monthName} ends over budget`, detail: `About ${usdPlain(projected)} by the end of the month, against a budget of ${usdPlain(budget)}.`, link: '/llm/spend', ask: 'How can I cut my LLM costs?' });
+    todo.unshift({ id: 'ai:budget', urgency: 'soon', title: `Keep AI spend within ${monthName}'s budget`, why: `At this pace, about ${usdPlain(projected)} by the end of ${monthName}, against ${usdPlain(budget)}.`,
+      steps: ['See which model, route or user spends the most, below.', 'Move simple requests to a cheaper model.', 'Cache answers to repeated questions, or raise the budget.'], link: '/llm/spend', linkLabel: 'See who spends', ask: 'How can I cut my LLM costs?' });
+  }
+  if (costUp && !todo.some((t) => t.id === 'ai:budget')) {
+    todo.push({ id: 'ai:cost', urgency: 'later', title: 'Find out why AI costs went up', why: problems.find((p) => p.id === 'cost')!.title + '.', steps: ['See which model and route grew, below.', 'Move simple requests to a cheaper model.'], link: '/llm', linkLabel: 'Open LLM calls', ask: 'Why are my AI costs up?' });
+  }
+
+  // Where the money goes: models, then routes and users when there is more than one.
+  const money: AiMoney[] = [];
+  const total = cur.cost ?? 0;
+  if (total > 0) {
+    const before = LLM.usage(db, { ...win, from: w.from - len, to: w.from, by: 'model' }).rows;
+    for (const r of LLM.usage(db, { ...win, by: 'model' }).rows.filter((r) => (r.cost ?? 0) > 0).slice(0, 4)) {
+      const b = before.find((x) => x.key === r.key)?.cost ?? null;
+      money.push({ kind: 'model', name: r.key, cost: r.cost!, share: r.cost! / total, calls: r.calls, change: b ? r.cost! / b - 1 : null });
+    }
+    for (const by of ['operation', 'user'] as const) {
+      const sp = LLM.spend(db, { ...win, by, limit: 4 });
+      const rows = sp.rows.filter((r) => (r.cost ?? 0) > 0 && !r.key.startsWith('('));
+      if (rows.length < 2 && by === 'operation') continue;
+      for (const r of rows.slice(0, 3)) money.push({ kind: by === 'operation' ? 'route' : 'user', name: r.key, cost: r.cost!, share: sp.total ? r.cost! / sp.total : 0, calls: r.calls, change: r.previous ? r.cost! / r.previous - 1 : null });
+    }
+  }
+
+  const health: Health = problems.some((p) => p.tone === 'bad') || failedPct >= 5 ? 'broken' : problems.length ? 'attention' : 'healthy';
+  // 0.30.5: a plain verdict on top; the specifics, and when, underneath (the numbers are in the cards).
+  problems.sort((a, b) => TONE_RANK[a.tone] - TONE_RANK[b.tone]);
+  const top = problems[0];
+  const verdict = (p: AiProblem) => p.id === 'budget' ? 'Your AI is spending too fast'
+    : p.id.startsWith('fail:rate') ? 'Some AI calls are being turned away' : p.id.startsWith('fail:auth') ? "Your AI provider doesn't accept your key"
+    : p.id.startsWith('fail:timeout') ? 'Some AI calls take too long' : p.id.startsWith('fail:') ? 'Some AI calls fail'
+    : p.id === 'slow' ? 'Your AI answers got slower' : p.id === 'cost' ? 'Your AI costs went up' : p.title;
+  const headline = health === 'healthy' ? 'Your AI is running smoothly' : failedPct >= 5 ? 'Many AI calls fail' : verdict(top);
+  const answered = !cur.failed ? 'Every call answered' : 'Nearly every call answered';
+  const quick = slowBefore == null ? 'quickly' : 'as quick as usual';
+  const why = !top ? (budget && projected != null ? `${answered}, ${quick}, and ${monthName} is on track to stay within its ${usdPlain(budget)} budget.` : `${answered}, ${quick}, and spending is steady.`)
+    : top.id === 'budget' && budget && fc ? `${monthName}'s ${usdPlain(budget)} budget runs out ${fc.rangeWords === 'now' ? 'any minute' : `in ${fc.rangeWords}`}, before the month is over.`
+    : top.id === 'budget' && budget && projected != null ? `At this pace, ${monthName} ends at about ${usdPlain(projected)}, over its ${usdPlain(budget)} budget.`
+    : `${top.title}.`;
+  const summary = problems.length > 1 ? `${why} ${problems.length === 2 ? 'One more thing' : `${problems.length - 1} more things`} below.` : why;
+  const vitals: SimpleAi['vitals'] = [
+    { id: 'calls', label: 'AI calls', value: n0(cur.calls), note: 'in this period', tone: 'neutral', usual: prev.calls ? `${cur.calls >= prev.calls ? '+' : '−'}${Math.abs(Math.round((cur.calls / prev.calls - 1) * 100))}% vs before` : null },
+    { id: 'working', label: 'Working', value: fmtPct(100 - failedPct), note: cur.failed ? `${plural(cur.failed, 'call')} failed` : 'none failed', tone: failedPct >= 5 ? 'bad' : failedPct >= 1 ? 'warn' : 'good' },
+    { id: 'speed', label: 'Speed', value: fmtMs(slowNow), note: 'the slowest calls take', tone: slower ? 'warn' : 'good', usual: slowBefore != null ? `was ${fmtMs(slowBefore)}` : null },
+    { id: 'cost', label: 'Cost', value: cur.cost == null ? '—' : usdPlain(cur.cost), note: cur.cost == null ? 'no prices for these models' : ov.billed ? 'as billed' : 'estimated', tone: costUp ? 'warn' : 'neutral', usual: prev.cost ? `was ${usdPlain(prev.cost)}` : null },
+  ];
+  return { used, health, headline, summary, vitals, month, timeline: ov.points.map((p) => ({ t: p.t, calls: p.calls, failed: p.failed, cost: p.cost })), bucketMs: ov.bucketMs, money, problems, todo };
+}
+
+const usdPlain = (v: number) => (v >= 100 ? `$${Math.round(v).toLocaleString('en-US')}` : v >= 0.995 ? `$${v.toFixed(2)}` : v >= 0.01 ? `$${v.toFixed(2)}` : v > 0 ? '< $0.01' : '$0');
+
+/** Home's AI line: calls, failures and cost in the window (0.30.5). Null when the project makes no LLM calls. */
+function aiTile(db: Db, w: Q.Window): SimpleHome['ai'] {
+  if (!db.get<{ x: number }>('SELECT EXISTS(SELECT 1 FROM llm_calls) x')!.x) return null;
+  const t = LLM.usage(db, { from: w.from, to: w.to, service: w.service, env: w.env, tenant: w.tenant, tenantGuessed: w.tenantGuessed, user: w.user }).total;
+  const pct = t.calls ? (t.failed / t.calls) * 100 : 0;
+  const tone: Tone = !t.calls ? 'neutral' : pct >= 5 ? 'bad' : pct >= 1 ? 'warn' : 'good';
+  return { calls: t.calls, failed: t.failed, cost: t.cost, tone, note: !t.calls ? 'No AI calls in this period' : pct >= 1 ? `${fmtPct(pct)} of AI calls failed` : 'AI calls are working' };
 }

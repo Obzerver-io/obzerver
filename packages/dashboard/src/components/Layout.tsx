@@ -2,7 +2,7 @@ import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut, Eye, Menu, X } from 'lucide-react';
+import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut, Eye, Menu, X, Bot } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
@@ -116,6 +116,7 @@ const SIMPLE_NAV = [
   { to: '/alerts', label: 'Alerts', hint: 'What broke, and who gets told', Icon: Bell, badge: 'simpleAlerts' },
   { to: '/releases', label: 'Releases', hint: 'Did my last deploy make things better or worse?', Icon: Rocket },
   { to: '/metrics', label: 'Metrics', hint: 'Traffic, speed, errors, server', Icon: LineChart },
+  { to: '/llm', label: 'AI', hint: 'What your AI calls cost, and whether they work', Icon: Bot, uses: 'llm' as const },
   { to: '/logs', label: 'Logs', hint: 'What your app printed', Icon: ScrollText },
   { to: '/setup', label: 'Connect your app', hint: 'Node.js, Python, .NET, Java, Go, Next.js', Icon: Plug },
 ];
@@ -215,6 +216,7 @@ function SimpleLayout() {
   const narrow = useNarrow();
   const drawer = useDrawer(narrow);
   const badge = (win.meta?.unreadAlerts || 0) + (win.meta?.openSecrets || 0);
+  const here = useLocation().pathname;
   const ranges = narrow || askOpen;
   return (
     <div className="flex h-full simple">
@@ -228,7 +230,7 @@ function SimpleLayout() {
         </div>
         <ProjectSwitcher />
         <nav className="flex-1 overflow-y-auto px-2.5 py-3 flex flex-col gap-1">
-          {SIMPLE_NAV.map((it) => (
+          {SIMPLE_NAV.filter((it) => !('uses' in it) || usedBy(win.meta?.uses, it.uses!) || here.startsWith(it.to)).map((it) => (
             <NavLink key={it.to} to={link(it.to)} end={it.end} title={it.hint}
               className={({ isActive }) => `flex items-center gap-3 h-[40px] px-3 rounded-lg text-[14px] ${isActive ? 'bg-[#1f1f2a] text-ink font-medium' : 'text-ink2 hover:bg-[#16161e] hover:text-ink'}`}>
               {({ isActive }) => (<>

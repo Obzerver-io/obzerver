@@ -244,3 +244,34 @@ test('0.24.1: one-hour cache writes cost twice the input price; the rest of the 
   // 1M input: 600k plain, 400k written, of which 100k for an hour. $2 input, $2.5 five-minute writes, $4 hour writes.
   close(costOf(p, { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 400_000, cacheWrite1hTokens: 100_000 }), 0.6 * 2 + 0.3 * 2.5 + 0.1 * 4);
 });
+
+test('0.30.5: Simple mode AI page and Home line', async () => {
+  const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
+  const get = async (url: string) => (await srv.app.inject({ url })).json() as Json;
+  assert.equal((await get('/api/simple/ai')).health, 'no_data', 'no LLM calls yet');
+  assert.equal((await get('/api/simple')).ai ?? null, null, 'no AI line on Home before LLM calls');
+  const now = Date.now();
+  const llm: Json[] = [];
+  const call = (ts: number, extra: Json = {}) => llm.push({ ts, durationMs: 900, traceId: null, spanId: null, operation: 'POST /chat', provider: 'anthropic', api: 'chat', model: 'claude-sonnet-5-5',
+    stream: true, inputTokens: 1000, outputTokens: 100, toolCalls: 0, ttftMs: 400, status: 200, error: null, ...extra });
+  for (let i = 0; i < 90; i++) call(now - 5 * 60e3 - i * 20e3);
+  for (let i = 0; i < 10; i++) call(now - 4 * 60e3 - i * 1000, { status: 429, error: '429 rate_limit_error: too many requests', inputTokens: null, outputTokens: null, ttftMs: null });
+  await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
+    sdk: { name: '@obzerver/node', version: '0.30.5' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1' }, errors: [], logs: [], runtime: [], metrics: [], llm,
+    traces: [{ traceId: '1'.repeat(32), spanId: '1'.repeat(16), parentSpanId: null, kind: 'http', name: 'POST /chat', method: 'POST', route: '/chat', path: '/chat', status: 200, ts: now - 60e3, duration: 900,
+      userId: null, failed: false, errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: false, spans: [] }] } });
+  const a = await get(`/api/simple/ai?range=${3600e3}`);
+  assert.equal(a.health, 'broken', '10% failed');
+  assert.deepEqual(a.vitals.map((v: Json) => v.id), ['calls', 'working', 'speed', 'cost']);
+  assert.equal(a.vitals[0].value, '100');
+  assert.equal(a.headline, 'Many AI calls fail');
+  assert.match(a.summary, /^10 calls to claude-sonnet-5-5 hit the provider's rate limit\.$/);
+  assert.match(a.problems[0].title, /^10 calls to claude-sonnet-5-5 hit the provider's rate limit$/);
+  assert.equal(a.todo[0].title, "Stay under claude-sonnet-5-5's rate limit");
+  assert.equal(a.money[0].name, 'claude-sonnet-5-5');
+  assert.ok(a.month.spent > 0);
+  const home = await get(`/api/simple?range=${3600e3}`);
+  assert.deepEqual([home.ai.calls, home.ai.failed, home.ai.tone], [100, 10, 'bad']);
+  assert.ok((await get('/api/simple/alerts')).presets.some((p: Json) => p.id === 'llm_errors'), 'the AI calls failing preset is offered');
+  await srv.app.close();
+});

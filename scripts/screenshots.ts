@@ -158,6 +158,7 @@ async function main() {
   await shot('simple-releases', '/releases?range=24h&mode=simple');
   await shot('simple-metrics', '/metrics?range=24h&mode=simple');
   await shot('simple-logs', '/logs?range=24h&mode=simple&show=problems');
+  await shot('simple-ai', '/llm?range=24h&mode=simple');
   // Advanced mode
   await shot('overview', '/?range=24h&mode=advanced');
   await shot('requests', '/requests?range=24h');

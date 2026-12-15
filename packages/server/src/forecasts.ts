@@ -506,7 +506,7 @@ function backlogs(db: Db, now: number, cov: Coverage): Candidate[] {
 // ---------------------------------------------------------------- LLM budgets (0.30.3)
 
 /** The LLM budgets (Obzerver Plus sets them: Usage → LLM budget); none set, nothing to forecast. */
-function llmBudgetSetting(db: Db): { monthly: number | null; perTenant: number | null; perUser: number | null } | null {
+export function llmBudgetSetting(db: Db): { monthly: number | null; perTenant: number | null; perUser: number | null } | null {
   try {
     const b = JSON.parse(getSetting(db, 'llm_budget') || 'null') as { monthly?: number | null; perTenant?: number | null; perUser?: number | null } | null;
     if (!b || (!b.monthly && !b.perTenant && !b.perUser)) return null;
