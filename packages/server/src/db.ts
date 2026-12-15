@@ -367,6 +367,8 @@ export class Db {
       slos: [['model', 'TEXT']],
       // 0.26.4: the line of the app's code that leaked it.
       secret_groups: [['frame', 'TEXT']],
+      // 0.30.2: the range a forecast first gave (for "came true within its range").
+      forecasts: [['first_lo', 'INTEGER'], ['first_hi', 'INTEGER']],
       anomalies: [['group_id', 'INTEGER'], ['links', 'TEXT']], errors: [...ENV, ['tenant_id', 'TEXT']], logs: ENV, metrics: [...ENV, ['kind', 'TEXT'], ['instance', 'TEXT']],
       runtime: [...ENV,
         ['cpu_user', 'REAL'], ['cpu_system', 'REAL'], ['interval_ms', 'REAL'], ['cores', 'REAL'], ['cpu_limit', 'REAL'], ['heap_limit', 'REAL'], ['mem_limit', 'REAL'], ['tp_queue', 'REAL'], ['tp_threads', 'REAL'], ['platform', 'TEXT'],

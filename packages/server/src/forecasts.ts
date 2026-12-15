@@ -53,6 +53,8 @@ export interface Candidate {
   /** Now, the limit it heads for, and how fast (unit per hour). */
   value: number; limit: number; unit: string; slope: number;
   eta: number; confidence: number;
+  /** 0.30.2: the earliest and latest plausible time (latest null: it may not get there), and when the rise began. */
+  etaLo: number; etaHi: number | null; start: number | null;
   /** The points the line was fitted on [t, v], the line itself [t0, v0, t1, v1] (to the limit), and plain words. */
   points: Array<[number, number]>; line: [number, number, number, number]; basis: string;
   extra?: Record<string, unknown>;
@@ -61,7 +63,7 @@ export interface Candidate {
 export interface ForecastRow {
   id: number; key: string; kind: ForecastKind; service: string; instance: string | null; name: string; state: ForecastState;
   started: number; formed: number | null; ended: number | null; last_eval: number; hits: number; misses: number;
-  value: number; limit_value: number; unit: string; slope: number; eta: number; first_eta: number; confidence: number;
+  value: number; limit_value: number; unit: string; slope: number; eta: number; first_eta: number; first_lo: number | null; first_hi: number | null; confidence: number;
   detail: string | null; outcome: string | null; anomaly_id: number | null; notified: number;
 }
 
@@ -73,7 +75,7 @@ export interface Coverage { at: number; watched: Record<ForecastKind, number>; w
 // ---------------------------------------------------------------- statistics
 
 /** Theil–Sen: the median of pairwise slopes, and the median intercept. Robust to a few outliers. */
-export function theilSen(pts: Array<[number, number]>): { slope: number; intercept: number } {
+export function theilSen(pts: Array<[number, number]>): { slope: number; intercept: number; slopeLo: number; slopeHi: number } {
   const slopes: number[] = [];
   // Many points: a deterministic subsample of pairs keeps it fast (pairs are O(n²)).
   const step = Math.max(1, Math.floor(pts.length / 120));
@@ -82,7 +84,42 @@ export function theilSen(pts: Array<[number, number]>): { slope: number; interce
     if (dx !== 0) slopes.push((pts[j][1] - pts[i][1]) / dx);
   }
   const slope = median(slopes);
-  return { slope, intercept: median(pts.map(([x, y]) => y - slope * x)) };
+  // 0.30.2: how fast it could plausibly be going: the 20th and 80th percentile of the pairwise slopes.
+  const sorted = slopes.sort((a, b) => a - b);
+  const at = (q: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))] : 0);
+  return { slope, intercept: median(pts.map(([x, y]) => y - slope * x)), slopeLo: Math.min(slope, at(0.2)), slopeHi: Math.max(slope, at(0.8)) };
+}
+
+/**
+ * 0.30.2: when it gets there, as a range. Early: at the fastest plausible rate; late: at the slowest (null when the
+ * slowest plausible rate isn't rising at all: it may not get there).
+ */
+export function etaRange(now: number, gap: number, perMsLo: number, perMsHi: number): { lo: number; hi: number | null } {
+  const lo = now + gap / Math.max(perMsHi, 1e-12);
+  return { lo: Math.round(lo), hi: perMsLo > 0 ? Math.round(now + gap / perMsLo) : null };
+}
+
+/**
+ * 0.30.2: where a rise began: a flat stretch, then a line. The break that explains the points best, when it explains
+ * them clearly better than one line (null: rising for as long as there is data).
+ */
+export function riseStart(pts: Array<[number, number]>): number | null {
+  const n = pts.length;
+  if (n < 8) return null;
+  const sse = (a: number, b: number, line: boolean) => {
+    const seg = pts.slice(a, b);
+    if (!line) { const m = seg.reduce((x, p) => x + p[1], 0) / seg.length; return seg.reduce((x, p) => x + (p[1] - m) ** 2, 0); }
+    const mx = seg.reduce((x, p) => x + p[0], 0) / seg.length, my = seg.reduce((x, p) => x + p[1], 0) / seg.length;
+    let sxy = 0, sxx = 0;
+    for (const [x, y] of seg) { sxy += (x - mx) * (y - my); sxx += (x - mx) ** 2; }
+    const b1 = sxx ? sxy / sxx : 0;
+    return seg.reduce((acc, [x, y]) => acc + (y - (my + b1 * (x - mx))) ** 2, 0);
+  };
+  const one = sse(0, n, true);
+  let best = Infinity, at = -1;
+  for (let k = 3; k <= n - 4; k++) { const e = sse(0, k, false) + sse(k, n, true); if (e < best) { best = e; at = k; } }
+  if (at < 0 || best > one * 0.6) return null;
+  return pts[at][0];
 }
 
 export function median(v: number[]): number {
@@ -132,11 +169,27 @@ const MB = 1048576;
 const human = (ms: number): string => {
   const m = Math.round(ms / 60000);
   if (m < 60) return `${Math.max(1, m)} min`;
+  if (m < 48 * 60) { const hh = Math.floor(m / 60), mm = m % 60; return mm && hh < 10 ? `${hh} h ${mm} min` : `${Math.round(m / 60)} h`; }
   const h = ms / HOUR;
-  if (h < 48) { const hh = Math.floor(h), mm = Math.round((h - hh) * 60); return mm && hh < 10 ? `${hh} h ${mm} min` : `${Math.round(h)} h`; }
   return `${Math.round(h / 24)} days`;
 };
 export const inWords = human;
+
+/** 0.30.2: "3–5 h", "20–40 min", "2–4 days", "40 min to 2 h", "3 h or later". */
+export function rangeWords(loMs: number, hiMs: number | null): string {
+  if (hiMs != null && hiMs <= 60000) return 'now';
+  const lo = Math.max(60000, loMs);
+  if (hiMs == null) return `${human(lo)} or later`;
+  const hi = Math.max(lo, hiMs);
+  const unit = (ms: number) => (ms < HOUR ? 'min' : ms < 48 * HOUR ? 'h' : 'days');
+  // Over a day at the earliest and days at the latest: both in days ("2–3 days", not "47 h to 3 days").
+  const u = unit(hi) === 'days' && lo >= DAY ? 'days' : unit(lo);
+  if (u !== unit(hi)) return `${human(lo)} to ${human(hi)}`;
+  const div = u === 'min' ? 60000 : u === 'h' ? HOUR : DAY;
+  // Rounded outward (earliest down, latest up), so the range always holds both.
+  const a = Math.max(1, Math.floor(lo / div)), b = Math.max(a, Math.ceil(hi / div));
+  return a === b ? `${a} ${u === 'days' && a === 1 ? 'day' : u}` : `${a}–${b} ${u}`;
+}
 
 // ---------------------------------------------------------------- memory
 
@@ -159,11 +212,15 @@ export function memoryTrend(track: MemTrack, now: number): { c?: Omit<Candidate,
   const size = 5 * 60000;
   let b = buckets(track.rows, size);
   // A restart (or a big release of memory) starts the line again: cut at the last drop of the floor by a third.
-  for (let i = b.length - 1; i > 0; i--) if (b[i].lo < b[i - 1].lo * 0.67) { b = b.slice(i); break; }
+  let cut = false;
+  for (let i = b.length - 1; i > 0; i--) if (b[i].lo < b[i - 1].lo * 0.67) { b = b.slice(i); cut = true; break; }
   const span = b.length ? b[b.length - 1].t - b[0].t : 0;
   if (b.length < 12 || span < HOUR - size) return { why: `${Math.round(span / 60000)} min of steady memory data so far; needs 1 hour` };
+  // Where the rise began: a restart within the window (memory fell, then grows from there), or a flat stretch, then
+  // the rise. (Data that simply starts later is a new instance: memory() uses its start.)
+  const cutAt = cut ? b[0].t - size / 2 : null;
   const pts = b.map((x) => [x.t, x.lo / MB] as [number, number]);
-  const { slope, intercept } = theilSen(pts);
+  const { slope, intercept, slopeLo, slopeHi } = theilSen(pts);
   const perHour = slope * HOUR;
   const limit = (track.limit / MB) * MEM_AT;
   const rho = spearman(pts);
@@ -179,12 +236,13 @@ export function memoryTrend(track: MemTrack, now: number): { c?: Omit<Candidate,
   if (eta - now > HORIZON.memory) return {};
   const confidence = confidenceOf({ rho, fit, span, need: 2 * HOUR, ahead: eta - now });
   const label = track.what === 'heap' ? 'heap limit' : 'memory limit';
+  const range = etaRange(now, limit - floorNow - amp, slopeLo, slopeHi);
   return {
     c: {
-      value: r1(peakNow), limit: r1(limit), unit: 'MB', slope: r1(perHour), eta: Math.round(eta), confidence,
+      value: r1(peakNow), limit: r1(limit), unit: 'MB', slope: r1(perHour), eta: Math.round(eta), confidence, etaLo: range.lo, etaHi: range.hi, start: cutAt ?? riseStart(pts),
       points: pts.map(([t, v]) => [t, r1(v)]), line: [b[0].t, r1(slope * b[0].t + intercept + amp), Math.round(eta), r1(limit)],
-      basis: `Its lowest memory after garbage collection grew ${r1(perHour)} MB an hour for the last ${human(span)}; at that rate it reaches ${Math.round(MEM_AT * 100)}% of its ${label} (${Math.round(track.limit / MB)} MB) in ${human(eta - now)}.`,
-      extra: { track: track.what, limitMb: Math.round(track.limit / MB), sawtoothMb: r1(amp), floorMb: r1(floorNow) },
+      basis: `Its lowest memory after garbage collection grew ${r1(perHour)} MB an hour for the last ${human(span)}; at that rate it reaches ${Math.round(MEM_AT * 100)}% of its ${label} (${Math.round(track.limit / MB)} MB) in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}.`,
+      extra: { track: track.what, limitMb: Math.round(track.limit / MB), sawtoothMb: r1(amp), floorMb: r1(floorNow), restarted: cutAt != null },
     },
   };
 }
@@ -214,6 +272,12 @@ function memory(db: Db, now: number, cov: Coverage): Candidate[] {
       why ??= r.why;
       if (r.c && (!best || r.c.eta < best.eta)) best = { kind: 'memory', service, instance, name: instance, ...r.c };
     }
+    // 0.30.2: where it began to grow. A restart in the window is the start; otherwise, an instance that started in the
+    // last 12 hours (a deploy) and has grown since: its start. Else the break the trend found, if any.
+    if (best && !best.extra?.restarted) {
+      const first = db.get<{ t: number }>('SELECT MIN(ts) t FROM runtime WHERE service = ? AND instance = ? AND ts > ?', service, instance, now - 12 * HOUR)?.t;
+      if (first && first > now - 12 * HOUR + 15 * 60000 && (best.start == null || best.start - first < 30 * 60000 || first < best.points[0][0])) best.start = first;
+    }
     if (best) out.push(best);
     else if (why) cov.waiting.push({ kind: 'memory', what: `${service} (${instance})`, why });
   }
@@ -231,7 +295,7 @@ export function poolTrend(waits: Array<{ ts: number; d: number }>, now: number):
   if (waits.length < 30 || withWaits < 6) return { why: `${waits.length} waits in 3 hours; needs 30 in at least an hour of it` };
   const p95 = (x: number[]) => { if (!x.length) return 0; const s = [...x].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.ceil(0.95 * s.length) - 1)]; };
   const pts = per.map((x, i) => [from + i * size + size / 2, p95(x)] as [number, number]);
-  const { slope, intercept } = theilSen(pts);
+  const { slope, intercept, slopeLo, slopeHi } = theilSen(pts);
   const perHour = slope * HOUR;
   const rho = spearman(pts);
   const fit = fitOf(pts, slope, intercept);
@@ -241,11 +305,12 @@ export function poolTrend(waits: Array<{ ts: number; d: number }>, now: number):
   const eta = now + ((POOL_LIMIT_MS - nowV) / perHour) * HOUR;
   if (eta - now > HORIZON.pool) return {};
   const confidence = confidenceOf({ rho, fit, span: 3 * HOUR, need: 3 * HOUR, ahead: eta - now });
+  const range = etaRange(now, POOL_LIMIT_MS - nowV, slopeLo, slopeHi);
   return {
     c: {
-      value: Math.round(nowV), limit: POOL_LIMIT_MS, unit: 'ms', slope: Math.round(perHour), eta: Math.round(eta), confidence, points: pts.map(([t, v]) => [t, Math.round(v)]),
+      value: Math.round(nowV), limit: POOL_LIMIT_MS, unit: 'ms', slope: Math.round(perHour), eta: Math.round(eta), confidence, etaLo: range.lo, etaHi: range.hi, start: riseStart(pts), points: pts.map(([t, v]) => [t, Math.round(v)]),
       line: [pts[0][0], Math.max(0, Math.round(slope * pts[0][0] + intercept)), Math.round(eta), POOL_LIMIT_MS],
-      basis: `Calls waited for a connection ${lastHour} times in the last hour (${firstHour} in the hour 2 hours before), and the slowest waits grow ${Math.round(perHour)} ms an hour; at that rate they pass 1 second in ${human(eta - now)}.`,
+      basis: `Calls waited for a connection ${lastHour} times in the last hour (${firstHour} in the hour 2 hours before), and the slowest waits grow ${Math.round(perHour)} ms an hour; at that rate they pass 1 second in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}.`,
       extra: { waitsLastHour: lastHour, waitsFirstHour: firstHour },
     },
   };
@@ -289,6 +354,9 @@ function slos(db: Db, now: number, cov: Coverage): Candidate[] {
     // over the SLO's window, so what is left lasts left × window ÷ burn.
     const floor = held.has(slo.name) ? 1 : SLO_START;
     if (h6.rate <= floor || d1.rate <= floor) continue;
+    // 0.30.2: and still spending too fast in the last hour (a burst that is already over isn't a forecast).
+    const h1 = burnRate(db, slo, HOUR, now);
+    if (h1.rate != null && h1.total >= 20 && h1.rate <= 1) continue;
     const windowMs = slo.windowDays * DAY;
     const eta = now + (left * windowMs) / h6.rate;
     if (eta - now > Math.min(HORIZON.slo, windowMs)) continue;
@@ -297,11 +365,15 @@ function slos(db: Db, now: number, cov: Coverage): Candidate[] {
     const perHour = (h6.rate / windowMs) * HOUR * 100;
     // The budget as it really went over the last two days (the SLO page's burn-down), ending at what is left now.
     const hist = sloHistory(db, slo, now).points.filter((p) => p.budget != null && p.t >= now - 2 * DAY).map((p) => [p.t, r1(p.budget!)] as [number, number]);
+    // The range: at the faster and the slower of the two burns.
+    const lo = Math.round(now + (left * windowMs) / Math.max(h6.rate, d1.rate)), hi = Math.round(now + (left * windowMs) / Math.min(h6.rate, d1.rate));
     out.push({
       kind: 'slo', service: slo.service || 'all apps', instance: null, name: slo.name,
-      value: r1(left * 100), limit: 0, unit: '%', slope: -r1(perHour), eta: Math.round(eta), confidence,
+      value: r1(left * 100), limit: 0, unit: '%', slope: -r1(perHour), eta: Math.round(eta), confidence, etaLo: lo, etaHi: hi,
+      // Where the spending sped up: the budget's fall, flat before (turned upside down to find a rise).
+      start: riseStart(hist.map(([t, v]) => [t, -v] as [number, number])),
       points: [...hist.filter((p) => p[0] < now - 60000), [now, r1(left * 100)]], line: [now, r1(left * 100), Math.round(eta), 0],
-      basis: `${r1(left * 100)}% of its error budget is left, and it is being spent ${r1(h6.rate)}× faster than the SLO allows (${r1(d1.rate)}× over the last day); at that rate it runs out in ${human(eta - now)}.`,
+      basis: `${r1(left * 100)}% of its error budget is left, and it is being spent ${r1(h6.rate)}× faster than the SLO allows (${r1(d1.rate)}× over the last day); at that rate it runs out in ${rangeWords(lo - now, hi - now)}.`,
       extra: { sloId: slo.id, burn6h: r1(h6.rate), burn1d: r1(d1.rate), target: slo.target, windowDays: slo.windowDays },
     });
   }
@@ -313,7 +385,7 @@ function slos(db: Db, now: number, cov: Coverage): Candidate[] {
 /** Daily busy-hours load (CPU share of its limit, or the event loop's busy share), per day: a candidate, or why not. */
 export function capacityTrend(days: Array<[number, number]>, now: number): { c?: Omit<Candidate, 'kind' | 'service' | 'instance' | 'name'>; why?: string } {
   if (days.length < 3) return { why: `${days.length} day${days.length === 1 ? '' : 's'} of data; needs 3` };
-  const { slope, intercept } = theilSen(days);
+  const { slope, intercept, slopeLo, slopeHi } = theilSen(days);
   const perDay = slope * DAY;
   const rho = spearman(days);
   const fit = fitOf(days, slope, intercept);
@@ -323,11 +395,12 @@ export function capacityTrend(days: Array<[number, number]>, now: number): { c?:
   const eta = now + ((CAPACITY_AT - nowV) / perDay) * DAY;
   if (eta - now > HORIZON.capacity) return {};
   const confidence = confidenceOf({ rho, fit, span, need: 7 * DAY, ahead: eta - now });
+  const range = etaRange(now, CAPACITY_AT - nowV, slopeLo, slopeHi);
   return {
     c: {
-      value: r1(nowV), limit: CAPACITY_AT, unit: '%', slope: r1(perDay / 24), eta: Math.round(eta), confidence, points: days.map(([t, v]) => [t, r1(v)]),
+      value: r1(nowV), limit: CAPACITY_AT, unit: '%', slope: r1(perDay / 24), eta: Math.round(eta), confidence, etaLo: range.lo, etaHi: range.hi, start: riseStart(days), points: days.map(([t, v]) => [t, r1(v)]),
       line: [days[0][0], r1(slope * days[0][0] + intercept), Math.round(eta), CAPACITY_AT],
-      basis: `Its busiest hours use ${r1(perDay)} points more of its CPU each day (${days.length} days); at that rate they reach ${CAPACITY_AT}% in ${human(eta - now)}.`,
+      basis: `Its busiest hours use ${r1(perDay)} points more of its CPU each day (${days.length} days); at that rate they reach ${CAPACITY_AT}% in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}.`,
     },
   };
 }
@@ -360,6 +433,71 @@ function capacity(db: Db, now: number, cov: Coverage): Candidate[] {
     else if (r.why) cov.waiting.push({ kind: 'capacity', what: service, why: r.why });
   }
   return out;
+}
+
+// ---------------------------------------------------------------- where it started (0.30.2)
+
+/** The release a rise started with, or that it didn't start with one. */
+export interface StartedWith {
+  /** The version running now, and when it was first seen. */
+  version: string; deployedAt: number;
+  /** When the rise began (null: rising for as long as there is data, so since at least `since`). */
+  start: number | null; since: number;
+  /** The version came up to 12 hours before the rise began (or within 15 minutes after: the deploy itself). */
+  withRelease: boolean;
+  previous: string | null;
+  /** Memory: did the version before it grow the same way? null: not enough data to say. */
+  previousGrew: boolean | null;
+  /** Memory: it restarted since the rise began (it grows again from each start). */
+  restarted?: boolean;
+  now: number;
+}
+
+const RELEASE_BEFORE = 12 * HOUR;
+const RELEASE_AFTER = 15 * 60000;
+
+export function startedWith(db: Db, c: Candidate, now: number): StartedWith | null {
+  const version = (c.instance
+    ? db.get<{ version: string }>('SELECT version FROM traces WHERE service = ? AND instance = ? AND version IS NOT NULL AND ts > ? AND ts <= ? ORDER BY ts DESC LIMIT 1', c.service, c.instance, now - DAY, now)
+    : db.get<{ version: string }>('SELECT version FROM trace_versions WHERE service = ? AND first <= ? ORDER BY last DESC LIMIT 1', c.service, now))?.version;
+  if (!version) return null;
+  const rel = db.get<{ first: number }>('SELECT COALESCE(http_first, first) first FROM trace_versions WHERE service = ? AND version = ?', c.service, version);
+  if (!rel) return null;
+  const prev = db.get<{ version: string; first: number }>(
+    'SELECT version, COALESCE(http_first, first) first FROM trace_versions WHERE service = ? AND version != ? AND COALESCE(http_first, first) < ? ORDER BY COALESCE(http_first, first) DESC LIMIT 1', c.service, version, rel.first);
+  const since = c.start ?? c.points[0]?.[0] ?? now;
+  const withRelease = rel.first <= since + RELEASE_AFTER && rel.first >= since - RELEASE_BEFORE;
+  let previousGrew: boolean | null = null;
+  if (withRelease && prev && c.kind === 'memory') {
+    // The version before, on the same app: its lowest memory in each 15 minutes over its last (up to) 12 hours.
+    const col = (c.extra?.track as string) === 'heap' ? 'heap_used' : 'rss';
+    const rows = db.all<{ ts: number; v: number }>(`SELECT ts, ${col} v FROM runtime WHERE service = ? AND ts >= ? AND ts < ? AND ${col} IS NOT NULL`, c.service, Math.max(prev.first, rel.first - 12 * HOUR), rel.first)
+      .map((r) => ({ ts: r.ts, v: r.v / MB }));
+    const b = buckets(rows, 15 * 60000);
+    if (b.length >= 8) {
+      const pts = b.map((x) => [x.t, x.lo] as [number, number]);
+      const t = theilSen(pts);
+      const rise = t.slope * (pts[pts.length - 1][0] - pts[0][0]);
+      previousGrew = rise >= 20 && spearman(pts) >= 0.7;
+    }
+  }
+  return { version, deployedAt: rel.first, start: c.start, since, withRelease, previous: prev?.version ?? null, previousGrew, restarted: !!c.extra?.restarted, now };
+}
+
+/** "Started with 2.1.0, deployed 7 h before it began to grow; 2.0.9 didn't grow." */
+export function startedWords(w: StartedWith, kind: ForecastKind): string {
+  const verb = kind === 'memory' ? 'grow' : kind === 'pool' ? 'wait longer' : kind === 'slo' ? 'spend faster' : 'climb';
+  if (w.withRelease && w.restarted) {
+    const prev = w.previousGrew === false && w.previous ? `; ${w.previous} didn't` : '';
+    return `It grows again after each restart since ${w.version} was deployed (${human(Math.max(0, w.now - w.deployedAt))} ago)${prev}.`;
+  }
+  if (w.withRelease) {
+    const gap = w.since - w.deployedAt;
+    const when = gap < 20 * 60000 ? `right after ${w.version} was deployed` : `${human(gap)} after ${w.version} was deployed`;
+    const prev = w.previousGrew === false && w.previous ? `; ${w.previous} didn't` : w.previousGrew && w.previous ? `; ${w.previous} did too, so it may be older than this release` : '';
+    return `It began to ${verb} ${when}${prev}.`;
+  }
+  return `Not with a release: ${w.start ? `it began to ${verb} at ${new Date(w.start).toISOString().slice(11, 16)} UTC` : `rising since at least ${new Date(w.since).toISOString().slice(11, 16)} UTC`}, and ${w.version} has run since ${new Date(w.deployedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC.`;
 }
 
 // ---------------------------------------------------------------- the lifecycle
@@ -420,7 +558,7 @@ function anomalyFor(db: Db, f: ForecastRow): number | null {
 }
 
 const COLS = 'kind, service, instance, name, value, limit_value, unit, slope, eta, confidence, detail';
-const detailOf = (c: Candidate) => JSON.stringify({ points: c.points, line: c.line, basis: c.basis, ...c.extra });
+const detailOf = (c: Candidate, started: StartedWith | null) => JSON.stringify({ points: c.points, line: c.line, basis: c.basis, etaLo: c.etaLo, etaHi: c.etaHi, start: c.start, started, ...c.extra });
 
 /**
  * One run: new trends start pending, held ones form, ones that happened or stopped end. Returns what formed or ended
@@ -429,6 +567,7 @@ const detailOf = (c: Candidate) => JSON.stringify({ points: c.points, line: c.li
 export function runForecasts(db: Db, now = Date.now()): ForecastTransition[] {
   const lagged = now - 60000;
   const { found, coverage } = measure(db, lagged);
+  const started = new Map(found.map((c) => [keyOf(c), startedWith(db, c, lagged)]));
   const byKey = new Map(found.map((c) => [keyOf(c), c]));
   const active = new Map(db.all<ForecastRow>("SELECT * FROM forecasts WHERE state IN ('pending', 'forming')").map((r) => [r.key, r]));
   const dismissed = new Set(db.all<{ key: string }>("SELECT key FROM forecasts WHERE state = 'dismissed' AND ended > ?", now - DISMISS_MS).map((r) => r.key));
@@ -450,7 +589,7 @@ export function runForecasts(db: Db, now = Date.now()): ForecastTransition[] {
         const forms = cur.state === 'pending' && hits >= FORM_AFTER;
         db.run(`UPDATE forecasts SET state = ?, formed = COALESCE(formed, ?), last_eval = ?, hits = ?, misses = 0, value = ?, limit_value = ?, unit = ?, slope = ?, eta = ?, confidence = ?, detail = ?,
           anomaly_id = COALESCE(anomaly_id, ?) WHERE id = ?`,
-        forms || cur.state === 'forming' ? 'forming' : 'pending', forms ? now : null, now, hits, c.value, c.limit, c.unit, c.slope, c.eta, c.confidence, detailOf(c),
+        forms || cur.state === 'forming' ? 'forming' : 'pending', forms ? now : null, now, hits, c.value, c.limit, c.unit, c.slope, c.eta, c.confidence, detailOf(c, started.get(cur.key) ?? null),
         cur.state === 'forming' ? anomalyFor(db, cur) : null, cur.id);
         // Not announced yet: offered to the alerts each run (they announce it once it is likely and due soon).
         if (forms || (cur.state === 'forming' && !cur.notified)) out.push({ kind: 'formed', forecast: get(cur.id) });
@@ -468,8 +607,8 @@ export function runForecasts(db: Db, now = Date.now()): ForecastTransition[] {
     }
     for (const [key, c] of byKey) {
       if (dismissed.has(key)) continue;
-      db.run(`INSERT INTO forecasts(key, state, started, last_eval, hits, misses, first_eta, ${COLS}) VALUES(?, 'pending', ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        key, lagged, now, c.eta, c.kind, c.service, c.instance, c.name, c.value, c.limit, c.unit, c.slope, c.eta, c.confidence, detailOf(c));
+      db.run(`INSERT INTO forecasts(key, state, started, last_eval, hits, misses, first_eta, first_lo, first_hi, ${COLS}) VALUES(?, 'pending', ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        key, lagged, now, c.eta, c.etaLo, c.etaHi, c.kind, c.service, c.instance, c.name, c.value, c.limit, c.unit, c.slope, c.eta, c.confidence, detailOf(c, started.get(key) ?? null));
     }
     db.run("DELETE FROM forecasts WHERE state IN ('came_true', 'went_away', 'dismissed') AND ended < ?", now - KEEP_MS);
   });
@@ -490,8 +629,14 @@ export interface ForecastView {
   id: number; kind: ForecastKind; kindLabel: string; service: string; instance: string | null; name: string; state: ForecastState;
   started: number; formed: number | null; ended: number | null; eta: number; firstEta: number; inMs: number; inWords: string;
   value: number; limit: number; unit: string; slope: number; confidence: number; likely: boolean;
-  title: string; plain: string; action: string; basis: string; outcome: string | null; anomalyId: number | null; link: string;
+  title: string; what: string; plain: string; action: string; basis: string; outcome: string | null; anomalyId: number | null; link: string;
   points: Array<[number, number]>; line: [number, number, number, number] | null; extra: Record<string, unknown>;
+  /** 0.30.2: when, as a range ("3–5 h"); latest null when it may not get there at the slowest plausible rate. */
+  etaLo: number; etaHi: number | null; rangeWords: string;
+  /** The range it first gave (for "came true within its range"). */
+  firstLo: number | null; firstHi: number | null;
+  /** The release it started with (or not), and in words. */
+  release: StartedWith | null; releaseText: string | null;
 }
 
 const ACTIONS: Record<ForecastKind, string> = {
@@ -502,24 +647,30 @@ const ACTIONS: Record<ForecastKind, string> = {
 };
 
 export function view(f: ForecastRow, now = Date.now()): ForecastView {
-  const d = JSON.parse(f.detail || '{}') as { points?: Array<[number, number]>; line?: [number, number, number, number]; basis?: string } & Record<string, unknown>;
-  const { points = [], line = null, basis = '', ...extra } = d;
+  const d = JSON.parse(f.detail || '{}') as { points?: Array<[number, number]>; line?: [number, number, number, number]; basis?: string; etaLo?: number; etaHi?: number | null; started?: StartedWith | null } & Record<string, unknown>;
+  const { points = [], line = null, basis = '', etaLo = f.eta, etaHi = f.eta, started: release = null, start: _start, ...extra } = d;
   const inMs = Math.max(0, f.eta - now);
-  const when = human(inMs);
+  // 0.30.2: said as a range ("in 3–5 h"), from the fastest and slowest plausible rate.
+  const when0 = rangeWords(etaLo - now, etaHi == null ? null : etaHi - now);
+  const when = when0 === 'now' ? 'any minute' : when0;
   const who = f.kind === 'memory' ? `${f.service} (${f.instance})` : f.kind === 'pool' ? `${f.service}'s ${f.name}` : f.kind === 'slo' ? `The SLO "${f.name}"` : f.service;
-  const title = f.kind === 'memory' ? `${who} will run out of memory in about ${when}`
-    : f.kind === 'pool' ? `${who} will make requests wait over a second in about ${when}`
-      : f.kind === 'slo' ? `${who} runs out of error budget in about ${when}`
-        : `${who} will reach ${CAPACITY_AT}% CPU at its busiest hours in about ${when}`;
-  const plain = f.kind === 'memory' ? `${f.service} keeps using more memory and will likely crash in about ${when} if nothing changes.`
-    : f.kind === 'pool' ? `${f.service} waits longer and longer for its database; in about ${when} requests will start to stall.`
-      : f.kind === 'slo' ? `"${f.name}" is failing more than its target allows; its error budget is gone in about ${when}.`
-        : `${f.service} gets busier every day and will run short of CPU in about ${when}.`;
+  // What will happen, without when (for ended ones and messages), and the title with when.
+  const what = f.kind === 'memory' ? `${who} will run out of memory`
+    : f.kind === 'pool' ? `${who} will make requests wait over a second`
+      : f.kind === 'slo' ? `${who} runs out of error budget`
+        : `${who} will reach ${CAPACITY_AT}% CPU at its busiest hours`;
+  const title = `${what} in ${when}`;
+  const plain = f.kind === 'memory' ? `${f.service} keeps using more memory and will likely crash in ${when} if nothing changes.`
+    : f.kind === 'pool' ? `${f.service} waits longer and longer for its database; in ${when} requests will start to stall.`
+      : f.kind === 'slo' ? `"${f.name}" is failing more than its target allows; its error budget is gone in ${when}.`
+        : `${f.service} gets busier every day and will run short of CPU in ${when}.`;
   return {
     id: f.id, kind: f.kind, kindLabel: KINDS[f.kind].label, service: f.service, instance: f.instance, name: f.name, state: f.state,
     started: f.started, formed: f.formed, ended: f.ended, eta: f.eta, firstEta: f.first_eta, inMs, inWords: when,
     value: f.value, limit: f.limit_value, unit: f.unit, slope: f.slope, confidence: f.confidence, likely: f.confidence >= LIKELY,
-    title, plain, action: ACTIONS[f.kind], basis, outcome: f.outcome, anomalyId: f.anomaly_id,
+    title, what, plain, action: ACTIONS[f.kind], basis, outcome: f.outcome, anomalyId: f.anomaly_id,
+    etaLo, etaHi, rangeWords: when, firstLo: f.first_lo ?? null, firstHi: f.first_hi ?? null,
+    release, releaseText: release ? startedWords(release, f.kind) : null,
     link: f.kind === 'memory' ? `/profiler?service=${encodeURIComponent(f.service)}` : f.kind === 'pool' ? '/queries' : f.kind === 'slo' ? '/slos' : `/profiler?service=${encodeURIComponent(f.service)}`,
     points, line, extra,
   };
@@ -545,8 +696,12 @@ export function accuracy(db: Db, days = 30, now = Date.now()) {
     const ahead = t.map((r) => (r.ended ?? 0) - (r.formed ?? 0)).filter((x) => x > 0);
     // How close the first estimate was: when it happened vs when it was first said.
     const off = t.map((r) => Math.abs((r.ended ?? 0) - r.first_eta)).filter((x) => x >= 0);
+    // 0.30.2: came true within the range it first gave.
+    const ranged = t.filter((r) => r.first_lo != null);
+    const inside = ranged.filter((r) => (r.ended ?? 0) >= r.first_lo! - 15 * 60000 && (r.first_hi == null || (r.ended ?? 0) <= r.first_hi + 15 * 60000));
     return { cameTrue: t.length, wentAway: g.length, dismissed: d.length, hitRate: judged ? Math.round((t.length / judged) * 100) : null,
-      warnedAheadMs: ahead.length ? Math.round(median(ahead)) : null, etaOffMs: off.length ? Math.round(median(off)) : null };
+      warnedAheadMs: ahead.length ? Math.round(median(ahead)) : null, etaOffMs: off.length ? Math.round(median(off)) : null,
+      inRange: ranged.length ? Math.round((inside.length / ranged.length) * 100) : null };
   };
   const kinds = Object.fromEntries((Object.keys(KINDS) as ForecastKind[]).map((k) => [k, of(rows.filter((r) => r.kind === k))]));
   return { days, ...of(rows), kinds };
@@ -566,7 +721,8 @@ export function replay(db: Db, from: number, now = Date.now(), stepMs = 10 * 600
 export function forecastsForAi(db: Db, now = Date.now()) {
   const { forming, coverage } = forecasts(db, {}, now);
   return {
-    forming: forming.map((f) => ({ id: f.id, what: f.title, kind: f.kind, service: f.service, instance: f.instance ?? undefined, in: f.inWords, at: new Date(f.eta).toISOString(),
+    forming: forming.map((f) => ({ id: f.id, what: f.title, kind: f.kind, service: f.service, instance: f.instance ?? undefined, in: f.rangeWords,
+      between: [new Date(f.etaLo).toISOString(), f.etaHi == null ? 'or later' : new Date(f.etaHi).toISOString()], startedWith: f.releaseText ?? undefined,
       confidence: f.likely ? 'likely' : 'possible', now: `${f.value} ${f.unit}`, limit: `${f.limit} ${f.unit}`, why: f.basis, whatToDo: f.action })),
     notYet: coverage?.waiting.slice(0, 20).map((w) => `${KINDS[w.kind].label}, ${w.what}: ${w.why}`) ?? [],
   };

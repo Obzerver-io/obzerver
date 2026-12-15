@@ -2,6 +2,19 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.30.2
+
+Forecasts say when as a range, and which release it started with.
+
+### Added
+- **When, as a range:** each forecast gives the earliest and latest time it could happen ("in 3–4 h"), from how much its trend's slope varies, rounded outward so the range holds both. When the slowest plausible rate isn't rising at all, it says "or later". The card's chart marks the range on the limit line, and the tooltip gives the exact times.
+- **Where it started:** each forecast names the release it started with, for example *"Started with 2.1.0. It began to grow right after 2.1.0 was deployed; 2.0.9 didn't."* Or it says it didn't start with one, for example *"Not with a release: it began to spend faster at 06:42 UTC, and 0.9.0 has run since…"*. For memory, the version before is checked too, and a leak that comes back after each restart is called that. The card links to Releases, and Ask Obzeri and `list_forecasts` say it too.
+- ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **Within its range:** the accuracy record counts how many forecasts came true inside the range they first gave.
+
+### Changed
+- **SLO forecasts** also need the last hour to be burning too fast: a burst that is already over no longer forecasts (fewer false alarms).
+- **The demo:** billing 2.1.0 was deployed 4 hours before shop-api 1.5.0 and brought the memory leak; 2.0.9 before it didn't leak.
+
 ## v0.30.1
 
 ### Added

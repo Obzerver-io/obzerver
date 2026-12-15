@@ -1,6 +1,6 @@
 # Forecasts
 
-*0.30.0.* Anomalies tell you what is unusual now. Forecasts tell you what will break if nothing changes, before it does: what will hit which limit, when, and how sure Obzerver is. If there isn't enough data, it says so instead of guessing.
+*0.30.0, 0.30.2.* Anomalies tell you what is unusual now. Forecasts tell you what will break if nothing changes, before it does: what will hit which limit, when, and how sure Obzerver is. If there isn't enough data, it says so instead of guessing.
 
 ![Forming: billing's memory heading for its container's limit, with the trend it rests on](screenshots/forecasts.png)
 
@@ -10,7 +10,7 @@
 |---|---|---|---|
 | **Out of memory** | Each instance's memory: heap vs V8's heap limit, and RSS vs its container's memory limit (whichever is hit first) | 95% of the limit | 1 hour of steady growth; a memory limit the SDK can see (`@obzerver/node` sends both) |
 | **Connection pool saturation** | Waits for a database connection (pg, mysql2, MongoDB, mssql) | Waits passing 1 second, when requests stall and start to time out | 30 waits in 3 hours, spread over at least an hour |
-| **SLO budget runs out** | Each SLO's error budget | 0% left | 100 events in the last day, and both the last 6 hours and the last day spending faster than the SLO allows |
+| **SLO budget runs out** | Each SLO's error budget | 0% left | 100 events in the last day, both the last 6 hours and the last day spending faster than the SLO allows, and the last hour still too fast |
 | **CPU capacity** | Each app's busiest hours: CPU as a share of what it may use (its container's quota, else its CPUs), or the event loop's busy share | 90% | 3 whole days |
 
 The checks run every 5 minutes (`OBZERVER_FORECAST_INTERVAL_MS`). How far ahead each kind looks: memory 48 hours, pools 24 hours, SLOs 7 days (or the SLO's window if shorter), capacity 30 days. Anything further off isn't forecast.
@@ -21,6 +21,8 @@ The checks run every 5 minutes (`OBZERVER_FORECAST_INTERVAL_MS`). How far ahead 
 - **Only when it is steady.** The values must rise consistently (rank correlation), the line must fit them, and the rise must be large enough to matter. A spike that goes away doesn't count.
 - **Memory is fitted on its floor.** Each 5 minutes' lowest value (after garbage collection) is used, so the sawtooth of normal GC doesn't look like growth, while a leak raises the floor. The peaks are what hit the limit, so the estimate adds the usual sawtooth on top.
 - **A restart starts over.** When memory drops by a third, the line starts again from there.
+- **When, as a range** (0.30.2): the earliest and latest it could happen, from how much the trend's slope varies (the 20th and 80th percentile of the slopes between its points), rounded outward: *"in 3–4 h"*. If the slowest plausible rate doesn't rise at all, it says *"or later"*.
+- **Where it started** (0.30.2): the release it began with, when that version came up to 12 hours before the rise began. For memory it also checks whether the version before grew the same way: *"Started with 2.1.0. It began to grow right after 2.1.0 was deployed; 2.0.9 didn't."* Otherwise it says it didn't start with a release, and when it began.
 - **Confidence** comes from four things: how steady the trend is, how well the line fits, how much history it rests on, and how far beyond that history it projects. A forecast is shown at 50% or more; at 70% or more it is **likely** (and can notify).
 
 ## What happens to it
@@ -31,7 +33,7 @@ A forecast **forms** after two checks in a row. It ends as one of:
 - **Went away**: the trend stopped for three checks in a row, for example after a deploy, a restart well before the limit, or traffic going back down.
 - **Dismissed**: someone dismissed it. It isn't shown again for 24 hours.
 
-Ended forecasts are kept 90 days. Obzerver Free lists the last 7 days. ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) Obzerver Plus shows all 90 days and **how accurate forecasts are**: how many came true and how many went away (false alarms), the median warning time, and how far the first estimate of *when* was off, overall and per kind. That record is how you know when to trust one.
+Ended forecasts are kept 90 days. Obzerver Free lists the last 7 days. ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) Obzerver Plus shows all 90 days and **how accurate forecasts are**: how many came true and how many went away (false alarms), the median warning time, how many came true within the range they first gave, and how far the first estimate of *when* was off, overall and per kind. That record is how you know when to trust one.
 
 ## Where it shows up
 

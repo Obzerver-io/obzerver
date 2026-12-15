@@ -484,8 +484,8 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
       } else {
         if (!notified) continue;
         state = 'resolved';
-        msg = f.state === 'came_true' ? `It happened: ${f.title.charAt(0).toLowerCase()}${f.title.slice(1)}. ${f.outcome ?? ''}`.trim()
-          : `No longer expected: ${f.title.replace(/ in about .*$/, '').replace(/^./, (c) => c.toLowerCase())}. ${f.outcome ?? ''}`.trim();
+        msg = f.state === 'came_true' ? `It happened: ${f.what.charAt(0).toLowerCase()}${f.what.slice(1)}. ${f.outcome ?? ''}`.trim()
+          : `No longer expected: ${f.what.replace(/^./, (c) => c.toLowerCase())}. ${f.outcome ?? ''}`.trim();
       }
       const link = publicUrl ? withProject(`${publicUrl}/anomalies?tab=forming&forecast=${f.id}`) : null;
       const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, state, f.value, msg, '[]');

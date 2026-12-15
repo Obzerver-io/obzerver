@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Db, bootstrap } from '../dist/db.js';
 import { HOUR, DAY } from '../dist/history.js';
-import { measure, runForecasts, forecasts, dismiss, accuracy, theilSen, spearman, FORM_AFTER, GONE_AFTER, LIKELY } from '../dist/forecasts.js';
+import { measure, runForecasts, forecasts, dismiss, accuracy, theilSen, spearman, rangeWords, FORM_AFTER, GONE_AFTER, LIKELY } from '../dist/forecasts.js';
 import { createAlerts } from '../dist/alerts.js';
 import { saveSlo } from '../dist/slos.js';
 import { createServer } from '../dist/server.js';
@@ -62,6 +62,10 @@ test('a memory leak: forecast with when and how sure, forms, notifies once, come
   const hours = (c.eta - NOW) / HOUR;
   assert.ok(hours > 5 && hours < 7, `eta in ${hours} h`);
   assert.ok(c.confidence >= LIKELY, `confidence ${c.confidence}`);
+  // 0.30.2: a range that holds the estimate and the real crossing (the floor + sawtooth reaching 95% of 1 GB).
+  const truth = NOW - 3 * HOUR + ((0.95 * 1024 - 200 - 30) / 80) * HOUR;
+  assert.ok(c.etaLo <= c.eta && c.etaHi != null && c.etaHi >= c.eta, `${c.etaLo} ${c.eta} ${c.etaHi}`);
+  assert.ok(truth >= c.etaLo - 20 * 60000 && truth <= c.etaHi! + 20 * 60000, `truth ${(truth - NOW) / HOUR} h in ${(c.etaLo - NOW) / HOUR}–${(c.etaHi! - NOW) / HOUR}`);
   assert.match(c.basis, /80 MB an hour/);
 
   // First run: pending (not shown); after FORM_AFTER runs it forms and the alert fires once.
@@ -75,7 +79,7 @@ test('a memory leak: forecast with when and how sure, forms, notifies once, come
   const shown = forecasts(db, {}, t);
   assert.equal(shown.forming.length, 1);
   const f = shown.forming[0];
-  assert.match(f.title, /shop \(shop-1\) will run out of memory in about \d+ h/);
+  assert.match(f.title, /shop \(shop-1\) will run out of memory in \d+(–\d+)? h/);
   assert.ok(f.likely && f.points.length >= 30 && f.line);
   const fired = db.all<{ state: string; message: string }>("SELECT e.state, e.message FROM alert_events e JOIN alert_rules r ON r.id = e.rule_id WHERE r.type = 'forecast'");
   assert.equal(fired.length, 1, 'notified once, not every run');
@@ -98,6 +102,7 @@ test('a memory leak: forecast with when and how sure, forms, notifies once, come
   const acc = accuracy(db, 30, end + DAY);
   assert.equal(acc.cameTrue, 1);
   assert.equal(acc.hitRate, 100);
+  assert.equal(acc.inRange, 100);
   assert.ok(acc.warnedAheadMs! > 4 * HOUR, `warned ${acc.warnedAheadMs! / HOUR} h ahead`);
 });
 
@@ -260,4 +265,44 @@ test('over the API, MCP and Simple mode: forming, dismissing, the heads-up', asy
   // Plus's history isn't here without Plus.
   assert.equal((await req('GET', '/api/forecasts/history')).status, 404);
   await srv.app.close();
+});
+
+test('when, as a range: rounded outward, "or later", "now"', () => {
+  assert.equal(rangeWords(3.2 * HOUR, 3.9 * HOUR), '3–4 h');
+  assert.equal(rangeWords(20 * 60000, 45 * 60000), '20–45 min');
+  assert.equal(rangeWords(40 * 60000, 2 * HOUR), '40 min to 2 h');
+  assert.equal(rangeWords(2.2 * DAY, 3.4 * DAY), '2–4 days');
+  assert.equal(rangeWords(3 * HOUR, null), '3 h or later');
+  assert.equal(rangeWords(-1, 0), 'now');
+});
+
+test('where it started: with the release that brought it (the version before didn\'t grow), or not with one', () => {
+  const db = fresh();
+  const deploy = NOW - 150 * 60000;
+  const version = (v: string, instance: string, from: number, to: number) => db.tx(() => { for (let t = from; t <= to; t += 60000) db.run("INSERT INTO traces(trace_id, service, version, instance, kind, name, status, duration, ts, failed) VALUES(?, 'shop', ?, ?, 'http', 'GET /', 200, 10, ?, 0)", `${instance}${t}`.padStart(32, '0'), v, instance, t); });
+  // 1.0.0 ran 12 hours, flat; 1.1.0 was deployed 2.5 hours ago on a new instance, which has leaked since it started.
+  version('1.0.0', 'shop-0', NOW - 12 * HOUR, deploy - 60000);
+  runtime(db, { from: NOW - 12 * HOUR, to: deploy - 15000, instance: 'shop-0', mem: () => 210 });
+  version('1.1.0', 'shop-1', deploy, NOW);
+  runtime(db, { from: deploy, to: NOW, instance: 'shop-1', mem: (t) => 200 + ((t - deploy) / HOUR) * 90 });
+  db.run("INSERT OR REPLACE INTO trace_versions(service, version, first, last, http_n, http_first, http_last) SELECT service, version, MIN(ts), MAX(ts), COUNT(*), MIN(ts), MAX(ts) FROM traces GROUP BY service, version");
+  runs(db, NOW - 10 * 60000, NOW);
+  const f = forecasts(db, {}, NOW).forming[0];
+  assert.ok(f, 'forming');
+  assert.equal(f.release?.version, '1.1.0');
+  assert.equal(f.release?.withRelease, true);
+  assert.equal(f.release?.previousGrew, false);
+  assert.match(f.releaseText ?? '', /right after 1\.1\.0 was deployed; 1\.0\.0 didn't/);
+
+  // The same leak on a version that has run for two days: not with a release.
+  const db2 = fresh();
+  db2.tx(() => { for (let t = NOW - 2 * DAY; t <= NOW; t += 10 * 60000) db2.run("INSERT INTO traces(trace_id, service, version, instance, kind, name, status, duration, ts, failed) VALUES(?, 'shop', '1.0.0', 'shop-1', 'http', 'GET /', 200, 10, ?, 0)", `${t}`.padStart(32, '0'), t); });
+  db2.run("INSERT OR REPLACE INTO trace_versions(service, version, first, last, http_n, http_first, http_last) SELECT service, version, MIN(ts), MAX(ts), COUNT(*), MIN(ts), MAX(ts) FROM traces GROUP BY service, version");
+  runtime(db2, { from: NOW - 13 * HOUR, to: NOW - 3 * HOUR, mem: () => 200 });
+  runtime(db2, { from: NOW - 3 * HOUR + 15000, to: NOW, mem: (t) => 200 + ((t - (NOW - 3 * HOUR)) / HOUR) * 80 });
+  runs(db2, NOW - 10 * 60000, NOW);
+  const g = forecasts(db2, {}, NOW).forming[0];
+  assert.ok(g, 'forming');
+  assert.equal(g.release?.withRelease, false);
+  assert.match(g.releaseText ?? '', /^Not with a release/);
 });

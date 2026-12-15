@@ -3,12 +3,12 @@
 // and the accuracy record (Obzerver Plus).
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, Cpu, Database, EyeOff, Gem, Hourglass, MemoryStick, Target, X } from 'lucide-react';
+import { Check, Cpu, Database, EyeOff, Gem, Hourglass, MemoryStick, Rocket, Target, X } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { Can } from '../lib/auth';
 import { hasPlus } from '../lib/plus';
-import { exactTime, ms, num, time } from '../lib/format';
+import { exactTime, ms, num } from '../lib/format';
 import { Ago, Card, Empty, HoverTip, StateTag } from './ui';
 import { toast } from './feedback';
 import { PlusTag } from './PlusTag';
@@ -18,12 +18,15 @@ export interface Forecast {
   id: number; kind: ForecastKind; kindLabel: string; service: string; instance: string | null; name: string;
   state: 'forming' | 'came_true' | 'went_away' | 'dismissed'; started: number; formed: number | null; ended: number | null;
   eta: number; firstEta: number; inMs: number; inWords: string; value: number; limit: number; unit: string; slope: number;
-  confidence: number; likely: boolean; title: string; plain: string; action: string; basis: string; outcome: string | null; anomalyId: number | null; link: string;
+  confidence: number; likely: boolean; title: string; what: string; plain: string; action: string; basis: string; outcome: string | null; anomalyId: number | null; link: string;
   points: Array<[number, number]>; line: [number, number, number, number] | null; extra: Record<string, unknown>;
+  // 0.30.2
+  etaLo: number; etaHi: number | null; rangeWords: string; firstLo: number | null; firstHi: number | null;
+  release: { version: string; deployedAt: number; withRelease: boolean; previous: string | null; previousGrew: boolean | null } | null; releaseText: string | null;
 }
 export interface Coverage { at: number; watched: Record<ForecastKind, number>; waiting: Array<{ kind: ForecastKind; what: string; why: string }> }
 export interface ForecastList { forming: Forecast[]; ended: Forecast[]; coverage: Coverage | null; historyDays: number }
-interface Acc { cameTrue: number; wentAway: number; dismissed: number; hitRate: number | null; warnedAheadMs: number | null; etaOffMs: number | null }
+interface Acc { cameTrue: number; wentAway: number; dismissed: number; hitRate: number | null; warnedAheadMs: number | null; etaOffMs: number | null; inRange?: number | null }
 export interface Accuracy extends Acc { days: number; kinds: Record<ForecastKind, Acc> }
 
 export const KIND_ICON: Record<ForecastKind, typeof MemoryStick> = { memory: MemoryStick, pool: Hourglass, slo: Target, capacity: Cpu };
@@ -36,13 +39,21 @@ const dur = (m: number | null) => {
   return min < 60 ? `${Math.max(1, min)} min` : min < 48 * 60 ? `${Math.round(min / 6) / 10} h` : `${Math.round(min / 1440)} days`;
 };
 
+/** Axis labels: hours and minutes (with the day when the chart spans days). */
+const tick = (t: number, span: number) => {
+  const d = new Date(t);
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return span > 36 * 3600e3 ? `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${hm}` : hm;
+};
+
 /** The trend it was fitted on, the line to the limit, the limit, and now. */
 function ProjectionChart({ f }: { f: Forecast }) {
   const W = 640, H = 150, P = { l: 52, r: 14, t: 12, b: 22 };
   const pts = f.points;
   if (!pts.length || !f.line) return null;
   const now = Date.now();
-  const t0 = Math.min(pts[0][0], f.line[0]), t1 = Math.max(f.eta, now) + (Math.max(f.eta, now) - t0) * 0.04;
+  const late = f.state === 'forming' && f.etaHi != null ? f.etaHi : f.eta;
+  const t0 = Math.min(pts[0][0], f.line[0]), t1 = Math.max(late, now) + (Math.max(late, now) - t0) * 0.08;
   const vs = [...pts.map((p) => p[1]), f.line[1], f.line[3], f.limit];
   const lo = Math.min(0, ...vs), hi = Math.max(...vs) * 1.08 || 1;
   const x = (t: number) => P.l + ((t - t0) / (t1 - t0)) * (W - P.l - P.r);
@@ -54,11 +65,22 @@ function ProjectionChart({ f }: { f: Forecast }) {
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-[150px]" role="img" aria-label={`${f.kindLabel}: trend and projection to the limit`}>
       {[0, 0.5, 1].map((k) => { const v = lo + (hi - lo) * k; return <g key={k}><line x1={P.l} x2={W - P.r} y1={y(v)} y2={y(v)} stroke="#23232e" /><text x={P.l - 6} y={y(v) + 3} textAnchor="end" fontSize="10" fill="#7d7d92">{fmt(f, v)}</text></g>; })}
-      {ticks.map((t) => <text key={t} x={x(t)} y={H - 6} textAnchor="middle" fontSize="10" fill="#7d7d92">{time(t, span > 36 * 3600e3)}</text>)}
+      {ticks.map((t) => <text key={t} x={x(t)} y={H - 6} textAnchor="middle" fontSize="10" fill="#7d7d92">{tick(t, span)}</text>)}
       <line x1={P.l} x2={W - P.r} y1={y(f.limit)} y2={y(f.limit)} stroke="#ff5c7a" strokeDasharray="5 4" strokeWidth="1.2" />
       <text x={W - P.r} y={y(f.limit) - 5} textAnchor="end" fontSize="10.5" fill="#ff7a92">limit {fmt(f, f.limit)}</text>
       <path d={path} fill="none" stroke="#c9c9d6" strokeWidth="1.6" />
+      {f.state === 'forming' && (() => {
+        // 0.30.2: the cone from now to the earliest and latest it could get there.
+        const [a, va, b, vb] = f.line!;
+        const vNow = b === a ? va : va + ((vb - va) * (now - a)) / (b - a);
+        const hi = f.etaHi ?? t1;
+        return <polygon points={`${x(now)},${y(vNow)} ${x(f.etaLo)},${y(f.limit)} ${x(hi)},${y(f.limit)}`} fill={color} opacity=".13" />;
+      })()}
       <line x1={x(f.line[0])} y1={y(f.line[1])} x2={x(f.line[2])} y2={y(f.line[3])} stroke={color} strokeWidth="1.6" strokeDasharray="6 4" />
+      {f.state === 'forming' && <>
+        <line x1={x(f.etaLo)} x2={Math.max(x(f.etaLo) + 6, x(f.etaHi ?? t1))} y1={y(f.limit)} y2={y(f.limit)} stroke={color} strokeWidth="5" strokeLinecap="round" />
+        <text x={(x(f.etaLo) + x(f.etaHi ?? t1)) / 2} y={y(f.limit) + 15} textAnchor="middle" fontSize="10.5" fill={color}>in {f.rangeWords}</text>
+      </>}
       {now >= t0 && now <= t1 && <><line x1={x(now)} x2={x(now)} y1={P.t} y2={H - P.b} stroke="#3a3a4a" /><text x={x(now) + 4} y={H - P.b - 5} fontSize="10" fill="#9a9aae">now</text></>}
       {f.state === 'forming' && <circle cx={x(f.eta)} cy={y(f.limit)} r="4" fill={color} />}
     </svg>
@@ -93,9 +115,15 @@ export function ForecastCard({ f, focus, onChanged }: { f: Forecast; focus?: boo
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <Confidence f={f} />
-          <HoverTip tip={`At this rate: ${exactTime(f.eta)}`}><span className="pill tabular-nums">in {f.inWords}</span></HoverTip>
+          <HoverTip tip={f.etaHi == null ? `From ${exactTime(f.etaLo)}; it may not get there at the slowest plausible rate` : `Between ${exactTime(f.etaLo)} and ${exactTime(f.etaHi)} (most likely ${exactTime(f.eta)})`}><span className="pill tabular-nums">in {f.rangeWords}</span></HoverTip>
         </div>
       </div>
+      {f.releaseText && (
+        <Link to={link(`/releases?service=${encodeURIComponent(f.service)}`)} className={`flex items-center gap-2 text-[12.5px] rounded-lg border px-3 py-2 hover:bg-[#1b1b25] ${f.release?.withRelease ? 'border-[rgba(255,178,122,.35)] text-ink' : 'border-line text-ink2'}`}>
+          <Rocket size={13} className={f.release?.withRelease ? 'text-[#ffb27a] shrink-0' : 'text-mute shrink-0'} />
+          <span>{f.release?.withRelease && <b className="font-semibold">Started with {f.release.version}. </b>}{f.releaseText}</span>
+        </Link>
+      )}
       <ProjectionChart f={f} />
       <div className="grid gap-2 @2xl:grid-cols-[1fr_1fr] text-[12.5px]">
         <div><div className="text-mute text-[11px] uppercase tracking-wide mb-1">Why</div><div className="text-ink2">{f.basis}</div></div>
@@ -130,8 +158,8 @@ export function EndedForecasts({ list, days, plus }: { list: Forecast[]; days: n
             <div key={f.id} className="flex items-start gap-3 px-4 py-2.5 text-[12.5px]">
               <Icon size={14} className="text-mute mt-[3px] shrink-0" />
               <div className="min-w-0 flex-1">
-                <div className="font-medium">{f.title.replace(/ in about .*$/, '')}</div>
-                <div className="text-mute text-[11.5px]">{f.outcome}{ahead ? ` Warned ${dur(ahead)} ahead.` : ''}{f.anomalyId != null && <> · <Link className="underline underline-offset-2" to={link(`/anomalies?id=${f.anomalyId}`)}>anomaly</Link></>}</div>
+                <div className="font-medium">{f.what}</div>
+                <div className="text-mute text-[11.5px]">{f.outcome}{ahead ? ` Warned ${dur(ahead)} ahead.` : ''}{f.state === 'came_true' && f.firstLo != null && f.ended && f.formed ? (f.ended >= f.firstLo - 15 * 60000 && (f.firstHi == null || f.ended <= f.firstHi + 15 * 60000) ? ' Within the range it gave.' : ` Outside the range it gave (${dur(f.firstLo - f.formed)}–${f.firstHi ? dur(f.firstHi - f.formed) : 'later'}).`) : ''}{f.releaseText && f.release?.withRelease ? ` Started with ${f.release.version}.` : ''}{f.anomalyId != null && <> · <Link className="underline underline-offset-2" to={link(`/anomalies?id=${f.anomalyId}`)}>anomaly</Link></>}</div>
               </div>
               <StateTag kind={o.kind}>{o.label}</StateTag>
               <span className="text-mute text-[11.5px] w-[84px] text-right shrink-0"><Ago ts={f.ended} /></span>
@@ -177,7 +205,7 @@ function AccuracyPlus() {
             <Stat label="Came true" value={data.hitRate == null ? '—' : `${data.hitRate}%`} sub={`${data.cameTrue} of ${data.cameTrue + data.wentAway} that ended on their own`} />
             <Stat label="False alarms" value={num(data.wentAway)} sub="the trend stopped before the limit" />
             <Stat label="Warned ahead" value={dur(data.warnedAheadMs)} sub="median, from forming to happening" />
-            <Stat label="When it said" value={data.etaOffMs == null ? '—' : `±${dur(data.etaOffMs)}`} sub="median miss of the first estimate" />
+            <Stat label="Within its range" value={data.inRange == null ? '—' : `${data.inRange}%`} sub={data.etaOffMs == null ? 'came true inside the range it first gave' : `median miss of the first estimate ±${dur(data.etaOffMs)}`} />
           </div>
           {kinds.length > 0 && (
             <table className="w-full text-[12px]">

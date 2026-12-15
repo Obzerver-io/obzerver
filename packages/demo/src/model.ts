@@ -71,7 +71,7 @@ function forecasts(): Plan {
       }
       const top = list[0];
       return {
-        summary: `**${top.what}** (${top.confidence}).\n\n${top.why}\n\n**What to do:** ${top.whatToDo}`
+        summary: `**${top.what}** (${top.confidence}).\n\n${top.why}${top.startedWith ? ` ${top.startedWith}` : ''}\n\n**What to do:** ${top.whatToDo}`
           + (list.length > 1 ? `\n\nAlso forming:\n${list.slice(1, 4).map((f) => `- ${f.what} (${f.confidence})`).join('\n')}` : '') + NOTE,
         evidence: list.slice(0, 4).map((f) => ({ claim: f.what, value: `now ${f.now}, limit ${f.limit}`, tool: 'list_forecasts' })),
         links: [],
