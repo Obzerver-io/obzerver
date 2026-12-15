@@ -411,3 +411,11 @@ test("Obzerver's disk: free space shrinking toward full; quiet when steady or wi
   assert.equal(diskTrend(samples(0), 100 * GB, NOW).c, undefined);
   assert.match(diskTrend(shrink.slice(-6), 100 * GB, NOW).why ?? '', /needs 6 hours/);
 });
+
+test('growing errors: a jump with a release that then holds steady is not growth', () => {
+  const db = fresh();
+  db.run("INSERT INTO error_groups(fingerprint, class, message, service, operation, first_seen, last_seen, count, status) VALUES('step', 'TypeError', 'x', 'shop', 'POST /cart', ?, ?, 0, 'open')", NOW - 8 * HOUR, NOW - 60000);
+  // Nothing for 4 hours, then ~30 an hour from the release on, easing off a little.
+  db.tx(() => { for (let h = 4; h < 12; h++) { const n = 34 - h; for (let i = 0; i < n; i++) db.run("INSERT INTO errors(ts, service, fingerprint, class, message) VALUES(?, 'shop', 'step', 'TypeError', 'x')", NOW - 12 * HOUR + h * HOUR + ((i + 0.5) / n) * HOUR); } });
+  assert.equal(measure(db, NOW).found.filter((x) => x.kind === 'errors').length, 0);
+});

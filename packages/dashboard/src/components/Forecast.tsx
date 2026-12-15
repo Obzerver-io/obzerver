@@ -249,7 +249,10 @@ export function FormingTab({ focus }: { focus: number | null }) {
       {data.forming.length ? (
         <>
           <div className="text-[12.5px] font-semibold">Forming · {data.forming.length} <span className="text-mute font-normal">soonest first</span></div>
-          {data.forming.map((f) => <ForecastCard key={f.id} f={f} focus={focus === f.id} onChanged={reload} />)}
+          {/* 0.30.4: two columns on wide screens, instead of one card across the whole page. */}
+          <div className="grid gap-3 grid-cols-1 xl:grid-cols-2 items-start">
+            {data.forming.map((f) => <ForecastCard key={f.id} f={f} focus={focus === f.id} onChanged={reload} />)}
+          </div>
         </>
       ) : (
         <Card><Empty title="Nothing is heading for a limit" icon={<Database size={18} />}>

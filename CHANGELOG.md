@@ -11,6 +11,7 @@ Runtime forecasts: .NET thread pools, errors that keep growing, and Obzerver's o
 - **Growing error:** an open error that happens twice as often every few hours (up to a day), heading past 100 an hour. For example: *"TypeError in POST /checkout will happen 100 times an hour in 9–12 h"*. It links to the error, so it can be fixed while it's still rare. Errors less than 3 hours old are left to the "new error" alert.
 - **Obzerver's disk:** the disk under Obzerver's own database filling up, sampled every 15 minutes, heading to 2% of the disk or 500 MB left. It links to data retention.
 - All three work like the other forecasts: the range, where it started, Simple mode, alerts, Ask Obzeri and `list_forecasts`.
+- **Forming** shows its cards in two columns on wide screens.
 - A forecast whose range is open-ended ("in 1 h or later") is "possible" at most, so it is shown but not sent as an alert.
 - **The demo:** reports-api (.NET) blocks on async code more and more, so its thread pool queue builds up.
 

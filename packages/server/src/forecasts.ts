@@ -633,10 +633,17 @@ function threadPools(db: Db, now: number, cov: Coverage): Candidate[] {
  * One error's count per hour over 12 hours, growing by a factor (a straight line through the log of the counts):
  * "it happens twice as often every 7 hours".
  */
-export function errorsTrend(hourly: Array<[number, number]>, now: number): { c?: Omit<Candidate, 'kind' | 'service' | 'instance' | 'name'>; why?: string } {
+export function errorsTrend(all: Array<[number, number]>, now: number): { c?: Omit<Candidate, 'kind' | 'service' | 'instance' | 'name'>; why?: string } {
+  // From its first hour in the window: empty hours before an error appears (say, with a release) make a jump look
+  // like growth.
+  const first = all.findIndex((p) => p[1] > 0);
+  const hourly = first < 0 ? [] : all.slice(first);
   const seen = hourly.filter((p) => p[1] > 0).length;
   const total = hourly.reduce((a, p) => a + p[1], 0);
   if (seen < 6 || total < 20) return { why: `seen in ${seen} of the last 12 hours (${total} times); needs 6 hours and 20 times` };
+  // Still growing: the last 3 hours above the 3 before.
+  const sum = (a: Array<[number, number]>) => a.reduce((x, p) => x + p[1], 0);
+  if (sum(hourly.slice(-3)) <= sum(hourly.slice(-6, -3)) * 1.2) return {};
   const logs = hourly.map(([t, n]) => [t, Math.log(n + 1)] as [number, number]);
   const { slope, intercept, slopeLo, slopeHi } = theilSen(logs);
   const rho = spearman(logs), fit = fitOf(logs, slope, intercept);
@@ -647,13 +654,13 @@ export function errorsTrend(hourly: Array<[number, number]>, now: number): { c?:
   const gap = Math.log(ERRORS_LIMIT + 1) - Math.log(nowV + 1);
   const eta = now + gap / slope;
   if (eta - now > HORIZON.errors) return {};
-  const confidence = confidenceOf({ rho, fit, span: 12 * HOUR, need: 12 * HOUR, ahead: eta - now });
+  const confidence = confidenceOf({ rho, fit, span: hourly.length * HOUR, need: 12 * HOUR, ahead: eta - now });
   const range = etaRange(now, gap, slopeLo, slopeHi);
   return {
     c: {
       value: r1(nowV), limit: ERRORS_LIMIT, unit: '/h', slope: r1(doubling / HOUR), eta: Math.round(eta), confidence, etaLo: range.lo, etaHi: range.hi, start: riseStart(logs),
       points: hourly, line: [hourly[0][0], r1(Math.exp(slope * hourly[0][0] + intercept) - 1), Math.round(eta), ERRORS_LIMIT],
-      basis: `It happens twice as often every ${human(doubling)}: ${lastHour} in the last hour, ${hourly.slice(0, 3).reduce((a, p) => a + p[1], 0)} in the first 3 of the last 12; at that rate it reaches ${ERRORS_LIMIT} an hour in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}.`,
+      basis: `It happens twice as often every ${human(doubling)}: ${lastHour} in the last hour, ${hourly.slice(0, 3).reduce((a, p) => a + p[1], 0)} in its first 3 hours here; at that rate it reaches ${ERRORS_LIMIT} an hour in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}.`,
       extra: { doublingHours: r1(doubling / HOUR), lastHour },
     },
   };
