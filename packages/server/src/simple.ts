@@ -580,12 +580,47 @@ export function simpleReleases(db: Db, w: Q.Window): SimpleRelease[] {
 
 // ---------------------------------------------------------------- AI calls, in plain words (0.30.5)
 
+export interface AiMonth { spent: number | null; budget: number | null; projected: number | null; billed: boolean; runsOut: string | null; monthName: string; perTenant?: number | null; perUser?: number | null;
+  /** Over their own budget this month, most over first (when a budget per tenant / per user is set). */
+  overTenants?: Array<{ key: string; cost: number }>; overUsers?: Array<{ key: string; cost: number }> }
+
+/**
+ * 0.30.5: this month's AI spend, whatever the window: spent, the budget (Obzerver Plus sets it), where the month ends at
+ * the last day's pace, and each day's spend (for the chart on LLM calls → Spend and Simple mode's AI page).
+ */
+export function aiMonth(db: Db, w: Pick<Q.Window, 'service' | 'env' | 'tenant' | 'user'>, now = Date.now()): AiMonth & { days: Array<{ day: string; cost: number }>; daysInMonth: number } {
+  const d = new Date(now);
+  const monthStart = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+  const monthEnd = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+  const monthName = d.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' });
+  const mq = ['ts > ?', 'ts <= ?'], ma: Array<string | number> = [monthStart, now];
+  if (w.service) { mq.push('service = ?'); ma.push(w.service); }
+  if (w.env) { mq.push('env = ?'); ma.push(w.env); }
+  const where = mq.join(' AND ');
+  const mc = LLM.costBy(db, where, ma, null, monthStart, now);
+  const priced = !!db.get<{ x: number }>(`SELECT EXISTS(SELECT 1 FROM llm_calls WHERE ${where} AND cost IS NOT NULL) x`, ...ma)!.x;
+  const spent = priced ? mc.by.get('') ?? 0 : null;
+  const dayAgo = LLM.costBy(db, where, [Math.max(monthStart, now - 86400e3), ...ma.slice(1)], null, now - 86400e3, now).by.get('') ?? 0;
+  const elapsed = Math.max(1, now - monthStart);
+  const pace = elapsed >= 86400e3 ? dayAgo / 86400e3 : (spent ?? 0) / elapsed;
+  const projected = spent == null ? null : spent + pace * (monthEnd - now);
+  const set = w.service || w.tenant || w.user ? null : llmBudgetSetting(db);
+  const fc = formingForecasts(db, {}, now).forming.find((f) => f.kind === 'llm_budget' && f.name.startsWith('This month'));
+  const byDay = LLM.costBy(db, where, ma, "strftime('%Y-%m-%d', ts / 1000, 'unixepoch')", monthStart, now).by;
+  const days = Array.from({ length: d.getUTCDate() }, (_, i) => { const day = new Date(monthStart + i * 86400e3).toISOString().slice(0, 10); return { day, cost: byDay.get(day) ?? 0 }; });
+  const overOf = (col: string, cap: number | null | undefined) => cap == null ? [] : [...LLM.costBy(db, `${where} AND ${col} IS NOT NULL`, ma, col, monthStart, now).by]
+    .filter(([, c]) => c > cap).sort((x, y) => y[1] - x[1]).map(([key, cost]) => ({ key, cost }));
+  const overTenants = overOf('tenant_id', set?.perTenant), overUsers = overOf('user_id', set?.perUser);
+  return { overTenants, overUsers, spent, budget: set?.monthly ?? null, perTenant: set?.perTenant ?? null, perUser: set?.perUser ?? null, projected, billed: mc.billed, runsOut: fc ? fc.rangeWords : null, monthName,
+    days, daysInMonth: Math.round((monthEnd - monthStart) / 86400e3) };
+}
+
 export interface AiProblem { id: string; tone: Tone; title: string; detail: string; count: number; link?: string; ask?: string }
 export interface AiMoney { kind: 'model' | 'route' | 'user'; name: string; cost: number; share: number; calls: number; change: number | null }
 export interface SimpleAi {
   used: boolean; health: Health; headline: string; summary: string;
   vitals: Array<{ id: 'calls' | 'working' | 'speed' | 'cost'; label: string; value: string; note: string; tone: Tone; usual?: string | null }>;
-  month: { spent: number | null; budget: number | null; projected: number | null; billed: boolean; runsOut: string | null; monthName: string };
+  month: AiMonth;
   timeline: Array<{ t: number; calls: number; failed: number; cost: number }>; bucketMs: number;
   money: AiMoney[]; problems: AiProblem[]; todo: Todo[];
 }
@@ -613,21 +648,10 @@ export function simpleAi(db: Db, w: Q.Window, now = Date.now()): SimpleAi {
   const ov = LLM.overview(db, win) as { total: LLM.UsageTotal; previous: LLM.UsageTotal; billed: boolean; bucketMs: number; points: Array<Record<string, number>> };
   const cur = ov.total, prev = ov.previous;
 
-  // This month, whatever the window: spent, the budget (Obzerver Plus sets it), the pace to the month's end.
-  const mw = { from: monthStart, to: now, service: w.service, env: w.env };
-  const mq = ['ts > ?', 'ts <= ?'], ma: Array<string | number> = [monthStart, now];
-  if (w.service) { mq.push('service = ?'); ma.push(w.service); }
-  if (w.env) { mq.push('env = ?'); ma.push(w.env); }
-  const mc = LLM.costBy(db, mq.join(' AND '), ma, null, mw.from, mw.to);
-  const priced = !!db.get<{ x: number }>(`SELECT EXISTS(SELECT 1 FROM llm_calls WHERE ${mq.join(' AND ')} AND cost IS NOT NULL) x`, ...ma)!.x;
-  const spent = priced ? mc.by.get('') ?? 0 : null;
-  const dayAgo = LLM.costBy(db, mq.join(' AND '), [Math.max(monthStart, now - 86400e3), ...ma.slice(1)], null, now - 86400e3, now).by.get('') ?? 0;
-  const elapsed = Math.max(1, now - monthStart);
-  const pace = elapsed >= 86400e3 ? dayAgo / 86400e3 : (spent ?? 0) / elapsed;
-  const projected = spent == null ? null : spent + pace * (monthEnd - now);
-  const budget = w.service || w.tenant || w.user ? null : llmBudgetSetting(db)?.monthly ?? null;
+  const { days: _days, ...mo } = aiMonth(db, w, now);
+  const { spent, budget, projected } = mo;
   const fc = formingForecasts(db, {}, now).forming.find((f) => f.kind === 'llm_budget' && f.name.startsWith('This month'));
-  const month = { spent, budget, projected, billed: mc.billed, runsOut: fc ? fc.rangeWords : null, monthName };
+  const month = mo;
 
   if (!cur.calls) {
     return { ...empty, month, timeline: ov.points.map((p) => ({ t: p.t, calls: p.calls, failed: p.failed, cost: p.cost })), bucketMs: ov.bucketMs };

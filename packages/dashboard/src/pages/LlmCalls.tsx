@@ -9,6 +9,7 @@ import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Stat, Seg, State
 import { TimeChart, ChartCard, SERIES, type SeriesDef } from '../components/charts';
 import { usd } from '../components/LlmDetail';
 import { ReconcileCard as Reconcile } from '../components/LlmBilling';
+import { MonthCard, MonthChart, type AiMonthDays } from '../components/LlmMonth';
 import { PlusTag } from '../components/PlusTag';
 import { hasPlus, plusOnly } from '../lib/plus';
 const ReconcileCard = plusOnly('llm-costs', Reconcile);
@@ -183,7 +184,6 @@ function ModelsCard({ rows, onModel }: { rows: ReturnType<typeof useApi<{ total:
 }
 
 interface SpendRow { key: string; calls: number; cost: number | null; previous: number | null; share: number; topModel: string | null; failed: number }
-interface Budget { month: string; cost: number; forecast: number | null; pct: number | null; budget: { monthly: number | null; perTenant: number | null; perUser: number | null }; overTenants: number; overUsers: number }
 type Who = 'tenant' | 'user' | 'operation';
 const NONE: Record<Who, string> = { tenant: '(no tenant)', user: '(no user)', operation: '(outside a request)' };
 
@@ -197,19 +197,15 @@ function SpendCard({ onWho }: { onWho: (k: Who, v: string) => void }) {
   const by = (['tenant', 'user', 'operation'] as Who[]).includes(sp.get('by') as Who) ? sp.get('by') as Who : 'tenant';
   const setBy = (v: Who) => { const n = new URLSearchParams(sp); if (v === 'tenant') n.delete('by'); else n.set('by', v); setSp(n, { replace: true }); };
   const d = useApi<{ total: number | null; attributed: number; billed?: boolean; rows: SpendRow[] }>(`/api/llm/spend${win.q({ by })}`, [win.tick, by]);
-  const b = useApi<Budget>(hasPlus(win.meta, 'llm-costs') ? '/api/llm/budget' : null, [win.tick]);
+  const m = useApi<AiMonthDays>(`/api/llm/month${win.q()}`, [win.tick]);
   const noun = by === 'tenant' ? 'Tenant' : by === 'user' ? 'User' : 'Route or job';
   const unattributed = d.data && d.data.total ? 1 - d.data.attributed / d.data.total : 0;
   return (
     <>
-      {b.data && (
-        <div className="card px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-[12.5px]">
-          <span className="inline-flex items-center gap-2 font-medium"><Wallet size={14} className="text-[#2bb3c0]" />This month<PlusTag /></span>
-          <span><span className="num text-[15px] text-ink">{usd(b.data.cost)}</span>{b.data.budget.monthly != null && <span className="text-mute"> of {usd(b.data.budget.monthly)} ({Math.floor(b.data.pct ?? 0)}%)</span>}</span>
-          {b.data.forecast != null && <span className="text-ink2">On pace for {usd(b.data.forecast)}{b.data.budget.monthly != null && b.data.forecast > b.data.budget.monthly ? <span style={{ color: '#ffb38a' }}> · over budget</span> : ''}</span>}
-          {b.data.budget.perTenant != null && <span className="text-ink2">{b.data.overTenants ? <span style={{ color: '#ff8a8a' }}>{b.data.overTenants} tenant{b.data.overTenants > 1 ? 's' : ''} over</span> : 'No tenant over'} {usd(b.data.budget.perTenant)}</span>}
-          {b.data.budget.perUser != null && <span className="text-ink2">{b.data.overUsers ? <span style={{ color: '#ff8a8a' }}>{b.data.overUsers} user{b.data.overUsers > 1 ? 's' : ''} over</span> : 'No user over'} {usd(b.data.budget.perUser)}</span>}
-          <button className="btn ml-auto" onClick={() => nav(link('/usage') + '#llm-budget')}>{b.data.budget.monthly == null && b.data.budget.perTenant == null && b.data.budget.perUser == null ? 'Set a budget…' : 'Budgets…'}</button>
+      {m.data && m.data.spent != null && (
+        <div className="grid grid-cols-1 @4xl:grid-cols-5 gap-3 items-stretch">
+          <MonthChart m={m.data} className="@4xl:col-span-3" />
+          <MonthCard m={m.data} more onSaved={() => win.refresh()} className="@4xl:col-span-2" />
         </div>
       )}
       <ReconcileCard />

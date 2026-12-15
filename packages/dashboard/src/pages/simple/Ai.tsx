@@ -1,14 +1,13 @@
 // Simple mode's AI page (0.30.5): what the app's LLM calls cost, whether they work, where the money goes, and what to do.
-import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { Bot, CircleCheck, CircleAlert, OctagonAlert, Moon, ChevronRight, Cpu, Route, User, Gem, Pencil } from 'lucide-react';
-import { api, useApi } from '../../lib/api';
-import { hasPlus } from '../../lib/plus';
+import { useNavigate } from 'react-router-dom';
+import { Bot, CircleCheck, CircleAlert, OctagonAlert, Moon, ChevronRight, Cpu, Route, User } from 'lucide-react';
+import { useApi } from '../../lib/api';
 import { useWin, useLinkQS } from '../../lib/ctx';
 import { num, time } from '../../lib/format';
 import { Spinner, ErrorBox } from '../../components/ui';
 import { AskButton, AllGood, Question, RANGE_WORDS, type Tone } from './shared';
 import { VitalCard, WhatToDo } from './Home';
+import { MonthCard, type AiMonth } from '../../components/LlmMonth';
 
 type Health = 'healthy' | 'attention' | 'broken' | 'idle' | 'no_data';
 interface Problem { id: string; tone: Tone; title: string; detail: string; count: number; link?: string; ask?: string }
@@ -16,7 +15,7 @@ interface Money { kind: 'model' | 'route' | 'user'; name: string; cost: number; 
 interface SimpleAi {
   used: boolean; health: Health; headline: string; summary: string;
   vitals: Array<{ id: string; label: string; value: string; note: string; tone: Tone; usual?: string | null }>;
-  month: { spent: number | null; budget: number | null; projected: number | null; billed: boolean; runsOut: string | null; monthName: string };
+  month: AiMonth;
   timeline: Array<{ t: number; calls: number; failed: number; cost: number }>; bucketMs: number;
   money: Money[]; problems: Problem[]; todo: any[];
 }
@@ -55,7 +54,7 @@ export default function SimpleAiPage() {
             <WhereMoney items={data.money} />
           </div>
           <div className="@4xl:col-span-2 flex flex-col gap-5">
-            <Month m={data.month} onSaved={() => win.refresh?.()} />
+            <MonthCard m={data.month} onSaved={() => win.refresh()} />
             <WhatToDo items={data.todo} />
           </div>
         </div>
@@ -154,61 +153,3 @@ function WhereMoney({ items }: { items: Money[] }) {
   );
 }
 
-function Month({ m, onSaved }: { m: SimpleAi['month']; onSaved: () => void }) {
-  const win = useWin();
-  const link = useLinkQS();
-  const plus = hasPlus(win.meta, 'llm-costs');
-  const [edit, setEdit] = useState(false);
-  const [v, setV] = useState('');
-  const [err, setErr] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  if (m.spent == null) return null;
-  const top = Math.max(m.budget ?? 0, m.projected ?? 0, m.spent) || 1;
-  const over = m.budget != null && m.projected != null && m.projected > m.budget;
-  const tone: Tone = m.budget == null ? 'neutral' : over ? (m.spent >= m.budget ? 'bad' : 'warn') : 'good';
-  const open = () => { setV(m.budget != null ? String(m.budget) : m.projected ? String(Math.ceil(m.projected / 10) * 10) : ''); setErr(null); setEdit(true); };
-  const save = async (monthly: string | null) => {
-    setSaving(true); setErr(null);
-    try { await api('/api/llm/budget', { method: 'PUT', json: { monthly } }); setEdit(false); onSaved(); } catch (e) { setErr((e as Error).message); }
-    setSaving(false);
-  };
-  return (
-    <Question title={`${m.monthName} so far`} right={<span className="text-[11.5px] text-mute">{m.billed ? 'as billed' : 'estimated'}</span>}>
-      <div className={`tone-${tone} flex flex-col gap-3`}>
-        <div className="flex items-baseline gap-2">
-          <span className="text-[28px] font-semibold tracking-tight tabular-nums">{usd(m.spent)}</span>
-          {m.budget != null && <span className="text-ink2 text-[14px]">of {usd(m.budget)}</span>}
-          <span className="flex-1" />
-          {plus && !edit && m.budget != null && <button className="btn btn-ghost h-7 px-2 text-[12px]" onClick={open}><Pencil size={12} />Change</button>}
-        </div>
-        <div className="relative h-[10px] rounded-full bg-[#1d1d27]">
-          {m.projected != null && <div className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${Math.min(100, (m.projected / top) * 100)}%`, background: 'repeating-linear-gradient(135deg, rgba(139,123,255,.28) 0 4px, transparent 4px 8px)' }} />}
-          <div className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${Math.min(100, (m.spent / top) * 100)}%`, background: tone === 'bad' || tone === 'warn' ? 'var(--tone)' : '#8b7bff' }} />
-          {m.budget != null && <div className="absolute -top-1 -bottom-1 w-[2px] bg-ink rounded" style={{ left: `calc(${Math.min(100, (m.budget / top) * 100)}% - 1px)` }} title={`Budget ${usd(m.budget)}`} />}
-        </div>
-        <div className="text-[12.5px] text-ink2 leading-relaxed">
-          {m.projected != null && <>At this pace, about <b className="text-ink">{usd(m.projected)}</b> by the end of {m.monthName}. </>}
-          {m.budget != null ? (m.runsOut ? <span style={{ color: 'var(--tone)' }}>The budget runs out {m.runsOut === 'now' ? 'any minute' : `in ${m.runsOut}`}.</span> : over ? <span style={{ color: 'var(--tone)' }}>That's over the budget.</span> : 'That stays within the budget.')
-            : <span className="text-mute">No monthly budget yet.</span>}
-        </div>
-        {edit ? (
-          <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); save(v.trim() || null); }}>
-            <label className="text-[12px] text-ink2">A budget for each month, in US dollars</label>
-            <div className="flex items-center gap-2">
-              <div className="relative">
-                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute text-[13px]">$</span>
-                <input autoFocus inputMode="decimal" className="input h-9 w-[130px] pl-6 tabular-nums" value={v} onChange={(e) => setV(e.target.value)} placeholder="100" />
-              </div>
-              <button className="btn btn-primary h-9" disabled={saving}>Save</button>
-              <button type="button" className="btn btn-ghost h-9" onClick={() => setEdit(false)}>Cancel</button>
-              {m.budget != null && <button type="button" className="btn btn-ghost h-9 text-mute" onClick={() => save(null)}>Remove</button>}
-            </div>
-            {err ? <div className="text-[12px] text-[#ff8a8a]">{err}</div> : <div className="text-[11.5px] text-mute">We'll warn you when the month is heading past it, and email you as it fills up.</div>}
-          </form>
-        ) : m.budget == null && (plus
-          ? <button className="btn btn-primary h-8 self-start" onClick={open}>Set a budget</button>
-          : <div className="flex items-center gap-2 text-[12px] text-mute"><Gem size={13} className="text-brand" />Monthly budgets come with Obzerver Plus.<Link className="link" to={link('/settings?tab=plus')}>See Plus</Link></div>)}
-      </div>
-    </Question>
-  );
-}

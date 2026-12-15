@@ -14,6 +14,7 @@ AI in Simple mode: what your app's LLM calls cost, whether they work, and what t
   - **What should I do?** Steps for each problem, for example how to stay under a rate limit.
   - It shares the address of LLM calls (`/llm`), so switching to Advanced opens the full page.
 - **Set a budget from Simple mode** ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square): the month card has *Set a budget* (one amount a month, in dollars), then *Change* and *Remove*. It is the same budget as Advanced → Usage → LLM budget. Without Plus, the card says budgets come with Plus.
+- **LLM calls → Spend, redone:** *Spend this month* (spent so far day by day, where the month ends at this pace, and the budget line) next to *December so far* (the same card as Simple mode, with who is over their tenant or user budget). Budgets are set right on the card: monthly, per tenant and per user, with Change and Remove, instead of a jump to Usage. The old "This month" bar is gone.
 - When all is well, the page says so warmly: *"Your AI is running smoothly"*, *"Every call answered, quickly, and December is on track to stay within its $100 budget."* When it isn't, the title is the plain verdict (*"Your AI is spending too fast"*) and the line under it says when (*"December's $49.00 budget runs out in 3–8 days"*).
 - **Home:** one line for the AI calls under the health cards (calls, failed and cost), opening the AI page.
 - **Alerts:** *AI calls start failing* (more than 5% of LLM calls in 15 minutes), next to *LLM costs spike*, once the project makes LLM calls.
