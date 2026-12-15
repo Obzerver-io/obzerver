@@ -315,7 +315,8 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
     ahead.push({ id: `forecast:${f.id}`, kind: 'forecast', tone: f.likely && f.inMs <= 6 * 3600e3 ? 'bad' : 'warn', ts: f.formed, title: f.title, detail: `${f.plain} ${f.likely ? 'Likely' : 'Possible'}: ${f.basis}`,
       link: `/anomalies?tab=forming&forecast=${f.id}`, ask: 'Is anything about to run out?' });
     if (f.likely && f.inMs <= 24 * 3600e3) {
-      todo.push({ id: `forecast:${f.id}`, urgency: f.inMs <= 6 * 3600e3 ? 'now' : 'soon', title: f.kind === 'memory' ? `Stop ${f.service} running out of memory` : f.kind === 'pool' ? `Stop ${f.service} waiting for its database` : f.kind === 'slo' ? `Save the "${f.name}" error budget` : `Give ${f.service} room to grow`,
+      todo.push({ id: `forecast:${f.id}`, urgency: f.inMs <= 6 * 3600e3 ? 'now' : 'soon', title: f.kind === 'memory' ? `Stop ${f.service} running out of memory` : f.kind === 'pool' ? `Stop ${f.service} waiting for its database` : f.kind === 'slo' ? `Save the "${f.name}" error budget`
+          : f.kind === 'backlog' ? `Catch up ${f.service}'s ${f.name} queue` : f.kind === 'llm_budget' ? `Keep LLM spend within ${f.name.startsWith('This month') ? 'this month\'s' : `${f.name}'s`} budget` : `Give ${f.service} room to grow`,
         why: f.plain, steps: f.action.split(/(?<=\.) /).slice(0, 3), link: `/anomalies?tab=forming&forecast=${f.id}`, linkLabel: 'See the forecast', ask: 'Is anything about to run out?' });
     }
   }

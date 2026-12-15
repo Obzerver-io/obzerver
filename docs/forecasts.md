@@ -1,6 +1,6 @@
 # Forecasts
 
-*0.30.0, 0.30.2.* Anomalies tell you what is unusual now. Forecasts tell you what will break if nothing changes, before it does: what will hit which limit, when, and how sure Obzerver is. If there isn't enough data, it says so instead of guessing.
+*0.30.0–0.30.3.* Anomalies tell you what is unusual now. Forecasts tell you what will break if nothing changes, before it does: what will hit which limit, when, and how sure Obzerver is. If there isn't enough data, it says so instead of guessing.
 
 ![Forming: billing's memory heading for its container's limit, with the trend it rests on](screenshots/forecasts.png)
 
@@ -11,9 +11,11 @@
 | **Out of memory** | Each instance's memory: heap vs V8's heap limit, and RSS vs its container's memory limit (whichever is hit first) | 95% of the limit | 1 hour of steady growth; a memory limit the SDK can see (`@obzerver/node` sends both) |
 | **Connection pool saturation** | Waits for a database connection (pg, mysql2, MongoDB, mssql) | Waits passing 1 second, when requests stall and start to time out | 30 waits in 3 hours, spread over at least an hour |
 | **SLO budget runs out** | Each SLO's error budget | 0% left | 100 events in the last day, both the last 6 hours and the last day spending faster than the SLO allows, and the last hour still too fast |
+| **Job backlog** (0.30.3) | Each job queue's wait before jobs start (BullMQ and others that report it; scheduled jobs aren't queued) | Jobs waiting over 15 minutes, when emails, invoices and exports arrive late | 30 jobs in 3 hours, over at least 1.5 hours |
+| **LLM budget** (0.30.3) ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) | This month's LLM spend against the budgets set in Obzerver Plus (the project's, and any one tenant's or user's) | The budget used up before the month ends (after that it starts over) | An LLM budget, and calls this month |
 | **CPU capacity** | Each app's busiest hours: CPU as a share of what it may use (its container's quota, else its CPUs), or the event loop's busy share | 90% | 3 whole days |
 
-The checks run every 5 minutes (`OBZERVER_FORECAST_INTERVAL_MS`). How far ahead each kind looks: memory 48 hours, pools 24 hours, SLOs 7 days (or the SLO's window if shorter), capacity 30 days. Anything further off isn't forecast.
+The checks run every 5 minutes (`OBZERVER_FORECAST_INTERVAL_MS`). How far ahead each kind looks: memory 48 hours, pools and job queues 24 hours, SLOs 7 days (or the SLO's window if shorter), capacity 30 days, LLM budgets until the month ends. Anything further off isn't forecast.
 
 ## How a forecast is made
 

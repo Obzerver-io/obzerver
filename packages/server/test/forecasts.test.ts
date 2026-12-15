@@ -306,3 +306,58 @@ test('where it started: with the release that brought it (the version before did
   assert.equal(g.release?.withRelease, false);
   assert.match(g.releaseText ?? '', /^Not with a release/);
 });
+
+test('job backlog: a queue whose wait keeps growing; quiet for a burst that cleared and for scheduled jobs', () => {
+  const db = fresh();
+  const jobs = (d: Db, list: Array<{ ts: number; waitMin: number; queue?: string }>) => d.tx(() => { for (const [i, j] of list.entries()) d.run("INSERT INTO traces(trace_id, service, version, kind, name, status, duration, ts, failed, queue, queue_wait) VALUES(?, 'worker', '1', 'job', 'generate-invoice', 200, 50, ?, 0, ?, ?)", `j${i}-${j.ts}`.padStart(32, '0'), j.ts, j.queue ?? 'invoices', j.waitMin * 60000); });
+  // 3 hours of jobs, 2 a minute, waiting 1 minute at first and 2 minutes more each hour (7 min now): 15 in ~4 h.
+  const grow: Array<{ ts: number; waitMin: number }> = [];
+  for (let t = NOW - 3 * HOUR; t <= NOW; t += 30000) grow.push({ ts: t, waitMin: 1 + ((t - (NOW - 3 * HOUR)) / HOUR) * 2 });
+  jobs(db, grow);
+  const c = measure(db, NOW).found.find((x) => x.kind === 'backlog');
+  assert.ok(c, 'backlog forecast');
+  assert.equal(c.name, 'invoices');
+  const h = (c.eta - NOW) / HOUR;
+  assert.ok(h > 3 && h < 5, `${h} h`);
+  assert.match(c.basis, /wait over 15 minutes/);
+
+  // A burst an hour and a half ago (waits up to 12 minutes), cleared since; and cron jobs whose "wait" grows.
+  const db2 = fresh();
+  const burst: Array<{ ts: number; waitMin: number; queue?: string }> = [];
+  for (let t = NOW - 3 * HOUR; t <= NOW; t += 30000) {
+    const m = (t - (NOW - 3 * HOUR)) / 60000;
+    burst.push({ ts: t, waitMin: m < 60 ? 1 + m * 0.18 : 1 });
+    burst.push({ ts: t + 1, waitMin: 1 + m * 0.1, queue: 'cron' });
+  }
+  jobs(db2, burst);
+  assert.deepEqual(measure(db2, NOW).found.filter((x) => x.kind === 'backlog'), []);
+});
+
+test('LLM budget: passed before the month ends at the current pace; quiet when it would last the month, or without a budget', () => {
+  const day1 = Date.UTC(2026, 11, 1);
+  const now = Date.UTC(2026, 11, 14, 12);
+  const calls = (d: Db, perDay: (t: number) => number, tenant?: string) => d.tx(() => {
+    for (let t = day1; t <= now; t += 600000) d.run("INSERT INTO llm_calls(ts, service, provider, model, operation, input_tokens, output_tokens, cost, tenant_id, trace_id) VALUES(?, 'ai', 'openai', 'gpt-4.1', 'chat', 100, 100, ?, ?, 't')", t, perDay(t) / 144, tenant ?? null);
+  });
+  const db = fresh();
+  calls(db, () => 10, 'acme');
+  // $135 spent by now at $10 a day; a $170 budget is used up in ~3.5 days (Dec 18), before the month ends.
+  db.run("INSERT OR REPLACE INTO settings(k, v) VALUES('llm_budget', ?)", JSON.stringify({ monthly: 170, perTenant: 150, perUser: null }));
+  const found = measure(db, now).found.filter((x) => x.kind === 'llm_budget');
+  const project = found.find((x) => x.name === "This month's LLM budget");
+  assert.ok(project, JSON.stringify(found.map((x) => x.name)));
+  const days = (project.eta - now) / DAY;
+  assert.ok(days > 3 && days < 4, `${days} days`);
+  assert.ok(project.confidence >= LIKELY, `${project.confidence}`);
+  assert.match(project.basis, /\$13\d of this month's \$170 is spent/);
+  const tenant = found.find((x) => x.name === 'Tenant acme');
+  assert.ok(tenant && (tenant.eta - now) / DAY < 2, 'tenant acme passes its $150 in ~1.5 days');
+  // A $400 budget lasts the month at this pace: nothing.
+  db.run("INSERT OR REPLACE INTO settings(k, v) VALUES('llm_budget', ?)", JSON.stringify({ monthly: 400 }));
+  assert.equal(measure(db, now).found.filter((x) => x.kind === 'llm_budget').length, 0);
+  // No budget: nothing watched.
+  const db2 = fresh();
+  calls(db2, () => 10);
+  const r = measure(db2, now);
+  assert.equal(r.coverage.watched.llm_budget, 0);
+});

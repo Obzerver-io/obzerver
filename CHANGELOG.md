@@ -2,6 +2,16 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.30.3
+
+Business forecasts: job queues falling behind, and LLM budgets running out.
+
+### Added
+- **Job backlog:** a job queue whose jobs wait longer and longer before they start, heading past 15 minutes (when emails, invoices and exports arrive late). The forecast uses each queue's wait from the jobs themselves (BullMQ and others that report it); scheduled jobs aren't queued, so they're left out. For example: *"shop-worker's invoices queue will make jobs wait over 15 minutes in 1–2 h"*. It links to Jobs.
+- ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **LLM budget:** this month's LLM spend heading past the budget set in Obzerver Plus (the project's, and any one tenant's or user's) before the month ends. It uses the pace of the last day, with the last 6 hours and the month so far setting the range, and the billed cost where the providers have reported. For example: *"This month's LLM budget ($46.00) will be used up in 3–8 days"*. It links to LLM calls → Spend.
+- Both work like the other forecasts: forming, came true or went away, the range, where it started, Simple mode, alerts (the *Forecasts* rule can be narrowed to them), Ask Obzeri and `list_forecasts`.
+- **The demo:** the invoices queue falls behind (about 2 minutes more wait each hour), and Plus's demo sets a monthly LLM budget that the demo's pace passes in a few days.
+
 ## v0.30.2
 
 Forecasts say when as a range, and which release it started with.

@@ -5,6 +5,8 @@
 //   pool      waits for a database connection getting longer, toward a second (requests stall, then time out)
 //   slo       an SLO's error budget running out at the rate it is being spent
 //   capacity  an app's busiest hours using more of its CPU (or event loop) day after day, toward 90%
+//   backlog   (0.30.3) a job queue's wait getting longer, toward 15 minutes (jobs fall behind)
+//   llm_budget (0.30.3) LLM spend heading past this month's budget (project, tenant or user) before the month ends
 //
 // Each is a straight-line trend fitted robustly (Theil–Sen: the median of the slopes between points, so a few odd
 // points don't tilt it) and projected to the limit. A forecast is made only when the trend is steady (rank
@@ -19,8 +21,9 @@ import type { Db } from './db.js';
 import { getSetting, setSetting } from './db.js';
 import { DAY, HOUR } from './history.js';
 import { burnRate, sloHistory, sloStatus, toSlo } from './slos.js';
+import { costBy } from './llm.js';
 
-export type ForecastKind = 'memory' | 'pool' | 'slo' | 'capacity';
+export type ForecastKind = 'memory' | 'pool' | 'slo' | 'capacity' | 'backlog' | 'llm_budget';
 export type ForecastState = 'pending' | 'forming' | 'came_true' | 'went_away' | 'dismissed';
 
 export const KINDS: Record<ForecastKind, { label: string; unit: string }> = {
@@ -28,13 +31,17 @@ export const KINDS: Record<ForecastKind, { label: string; unit: string }> = {
   pool: { label: 'Connection pool saturation', unit: 'ms' },
   slo: { label: 'SLO budget runs out', unit: '%' },
   capacity: { label: 'CPU capacity', unit: '%' },
+  backlog: { label: 'Job backlog', unit: 'min' },
+  llm_budget: { label: 'LLM budget', unit: '$' },
 };
 
 /** Runs in a row a trend must hold before it is shown, and runs without it before it went away. */
 export const FORM_AFTER = 2;
 export const GONE_AFTER = 3;
 /** How far ahead each kind looks: past this the forecast isn't made (too far to say). */
-export const HORIZON: Record<ForecastKind, number> = { memory: 48 * HOUR, pool: 24 * HOUR, slo: 7 * DAY, capacity: 30 * DAY };
+export const HORIZON: Record<ForecastKind, number> = { memory: 48 * HOUR, pool: 24 * HOUR, slo: 7 * DAY, capacity: 30 * DAY, backlog: 24 * HOUR, llm_budget: 31 * DAY };
+/** 0.30.3: jobs waiting this long in their queue have fallen behind (emails, invoices, exports arrive late). */
+export const BACKLOG_LIMIT_MIN = 15;
 /** Below this a trend isn't a forecast; at or above LIKELY it is called likely (and can notify). */
 export const MIN_CONFIDENCE = 0.5;
 export const LIKELY = 0.7;
@@ -435,6 +442,134 @@ function capacity(db: Db, now: number, cov: Coverage): Candidate[] {
   return out;
 }
 
+// ---------------------------------------------------------------- job backlogs (0.30.3)
+
+/** One queue's waits (minutes) in 10-minute buckets over 3 hours: the 95th percentile per bucket. */
+export function backlogTrend(waits: Array<{ ts: number; m: number }>, now: number): { c?: Omit<Candidate, 'kind' | 'service' | 'instance' | 'name'>; why?: string } {
+  const size = 10 * 60000, n = 18, from = now - n * size;
+  const per: number[][] = Array.from({ length: n }, () => []);
+  for (const w of waits) { const i = Math.floor((w.ts - from) / size); if (i >= 0 && i < n) per[i].push(w.m); }
+  const filled = per.map((x, i) => [i, x] as const).filter(([, x]) => x.length);
+  if (waits.length < 30 || filled.length < 9) return { why: `${waits.length} jobs in 3 hours; needs 30, spread over at least 1.5 hours` };
+  const p95 = (x: number[]) => { const s2 = [...x].sort((a, b) => a - b); return s2[Math.min(s2.length - 1, Math.ceil(0.95 * s2.length) - 1)]; };
+  // Only the buckets that ran jobs: a quiet 10 minutes says nothing about the wait.
+  const pts = filled.map(([i, x]) => [from + i * size + size / 2, p95(x)] as [number, number]);
+  const { slope, intercept, slopeLo, slopeHi } = theilSen(pts);
+  const perHour = slope * HOUR;
+  const rho = spearman(pts);
+  const fit = fitOf(pts, slope, intercept);
+  const half = (a: Array<[number, number]>) => median(a.map((p) => p[1]));
+  const firstHour = half(pts.filter((p) => p[0] < from + HOUR)), lastHour = half(pts.filter((p) => p[0] >= now - HOUR));
+  const nowV = Math.max(0, slope * now + intercept);
+  if (perHour <= 0 || rho < 0.7 || fit < 0.5 || lastHour < Math.max(1, firstHour * 1.5) || nowV >= BACKLOG_LIMIT_MIN) return {};
+  const eta = now + ((BACKLOG_LIMIT_MIN - nowV) / perHour) * HOUR;
+  if (eta - now > HORIZON.backlog) return {};
+  const confidence = confidenceOf({ rho, fit, span: pts[pts.length - 1][0] - pts[0][0], need: 3 * HOUR, ahead: eta - now });
+  const range = etaRange(now, BACKLOG_LIMIT_MIN - nowV, slopeLo, slopeHi);
+  return {
+    c: {
+      value: r1(nowV), limit: BACKLOG_LIMIT_MIN, unit: 'min', slope: r1(perHour), eta: Math.round(eta), confidence, etaLo: range.lo, etaHi: range.hi, start: riseStart(pts),
+      points: pts.map(([t, v]) => [t, r1(v)]), line: [pts[0][0], r1(Math.max(0, slope * pts[0][0] + intercept)), Math.round(eta), BACKLOG_LIMIT_MIN],
+      basis: `Its jobs wait longer and longer before they start: ${r1(lastHour)} min in the last hour (${r1(firstHour)} min two hours before), ${r1(perHour)} min more each hour; at that rate they wait over ${BACKLOG_LIMIT_MIN} minutes in ${rangeWords(range.lo - now, range.hi == null ? null : range.hi - now)}.`,
+      extra: { firstHourMin: r1(firstHour), lastHourMin: r1(lastHour) },
+    },
+  };
+}
+
+function backlogs(db: Db, now: number, cov: Coverage): Candidate[] {
+  // Scheduled (cron) jobs don't wait in a queue; their "wait" is just how late the timer fired.
+  const rows = db.all<{ service: string; queue: string; ts: number; w: number }>(
+    "SELECT service, queue, ts, queue_wait w FROM traces WHERE kind = 'job' AND queue IS NOT NULL AND queue != 'cron' AND queue_wait IS NOT NULL AND ts > ? AND ts <= ?", now - 3 * HOUR, now);
+  const by = new Map<string, typeof rows>();
+  for (const r of rows) { const k = `${r.service}\u0000${r.queue}`; let a = by.get(k); if (!a) { a = []; by.set(k, a); } a.push(r); }
+  const out: Candidate[] = [];
+  for (const [k, list] of by) {
+    const [service, queue] = k.split('\u0000');
+    cov.watched.backlog++;
+    const r = backlogTrend(list.map((x) => ({ ts: x.ts, m: x.w / 60000 })), now);
+    if (r.c) out.push({ kind: 'backlog', service, instance: null, name: queue, ...r.c });
+    else if (r.why && list.length >= 5) cov.waiting.push({ kind: 'backlog', what: `${service}: ${queue}`, why: r.why });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- LLM budgets (0.30.3)
+
+/** The LLM budgets (Obzerver Plus sets them: Usage → LLM budget); none set, nothing to forecast. */
+function llmBudgetSetting(db: Db): { monthly: number | null; perTenant: number | null; perUser: number | null } | null {
+  try {
+    const b = JSON.parse(getSetting(db, 'llm_budget') || 'null') as { monthly?: number | null; perTenant?: number | null; perUser?: number | null } | null;
+    if (!b || (!b.monthly && !b.perTenant && !b.perUser)) return null;
+    return { monthly: b.monthly ?? null, perTenant: b.perTenant ?? null, perUser: b.perUser ?? null };
+  } catch { return null; }
+}
+
+const monthStartOf = (t: number) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
+const nextMonthOf = (t: number) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1); };
+const usd = (v: number) => `$${v >= 100 ? Math.round(v).toLocaleString('en-US') : v.toFixed(2)}`;
+
+/**
+ * Spent this month vs the budget, and the pace over the last day and the last 6 hours (and the month so far). The
+ * budget is passed before the month ends at that pace: a forecast; after the month ends, the budget starts over.
+ */
+export function budgetTrend(o: { spent: number; budget: number; day: number; six: number; monthPace: number; points: Array<[number, number]>; covered: number }, now: number): { c?: Omit<Candidate, 'kind' | 'service' | 'instance' | 'name'>; why?: string } {
+  const { spent, budget } = o;
+  if (spent >= budget || o.day <= 0) return {};
+  const paces = [o.day / DAY, o.six / (6 * HOUR), o.monthPace].filter((x) => x > 0);
+  const rate = o.day / DAY;
+  const eta = now + (budget - spent) / rate;
+  const end = nextMonthOf(now);
+  if (eta >= end) return {};
+  const fast = Math.max(...paces), slow = Math.min(...paces);
+  const lo = Math.round(now + (budget - spent) / fast);
+  const hi = Math.round(now + (budget - spent) / slow);
+  const agree = slow / fast;
+  const history = Math.min(1, o.covered / (3 * DAY));
+  const confidence = Math.round(Math.min(1, (0.5 + 0.4 * agree) * (0.65 + 0.35 * history) * (eta - now <= 3 * DAY ? 1 : 0.9)) * 100) / 100;
+  return {
+    c: {
+      value: Math.round(spent * 100) / 100, limit: budget, unit: '$', slope: Math.round(rate * HOUR * 100) / 100, eta: Math.round(eta), confidence,
+      etaLo: lo, etaHi: hi >= end ? null : hi, start: null,
+      points: o.points, line: [now, Math.round(spent * 100) / 100, Math.round(eta), budget],
+      basis: `${usd(spent)} of this month's ${usd(budget)} is spent, and the last day spent ${usd(o.day)}; at that pace the budget is used up in ${rangeWords(lo - now, hi >= end ? null : hi - now)}, before the month ends (it starts over on the 1st).`,
+      extra: { spentUsd: Math.round(spent * 100) / 100, budgetUsd: budget, lastDayUsd: Math.round(o.day * 100) / 100, monthEnd: end },
+    },
+  };
+}
+
+function llmBudgets(db: Db, now: number, cov: Coverage): Candidate[] {
+  const b = llmBudgetSetting(db);
+  if (!b) return [];
+  const from = monthStartOf(now);
+  const firstCall = db.get<{ t: number | null }>('SELECT MIN(ts) t FROM llm_calls WHERE ts >= ?', from)?.t ?? null;
+  if (firstCall == null) return [];
+  const covered = now - firstCall;
+  // Billed where the providers have reported (Obzerver Plus), estimated elsewhere.
+  const sum = (col: string | null, a: number, z: number) => costBy(db, 'ts >= ? AND ts < ? AND cost IS NOT NULL', [a, z], col, a, z).by;
+  const out: Candidate[] = [];
+  const consider = (name: string, budget: number, col: string | null, key: string, month: Map<string, number>, day: Map<string, number>, six: Map<string, number>, where: string, args: Array<string>) => {
+    cov.watched.llm_budget++;
+    const spent = month.get(key) ?? 0;
+    // Cumulative spend each hour this month (estimates, scaled to the total), for the chart.
+    const hours = db.all<{ h: number; c: number }>(`SELECT CAST(ts / ${HOUR} AS INTEGER) h, SUM(cost) c FROM llm_calls WHERE ts >= ? AND ts <= ? AND cost IS NOT NULL${where} GROUP BY h ORDER BY h`, from, now, ...args);
+    const est = hours.reduce((a, r) => a + r.c, 0) || 1;
+    let acc = 0;
+    const points = hours.map((r) => { acc += r.c; return [r.h * HOUR + HOUR, Math.round((acc / est) * spent * 100) / 100] as [number, number]; }).filter((p) => p[0] >= now - 3 * DAY);
+    const r = budgetTrend({ spent, budget, day: day.get(key) ?? 0, six: six.get(key) ?? 0, monthPace: covered > 0 ? spent / covered : 0, points, covered }, now);
+    if (r.c) out.push({ kind: 'llm_budget', service: 'LLM', instance: null, name, ...r.c, extra: { ...r.c.extra, scope: col == null ? 'project' : col === 'tenant_id' ? 'tenant' : 'user', who: key || null } });
+  };
+  const scopes: Array<[string | null, number | null]> = [[null, b.monthly], ['tenant_id', b.perTenant], ['user_id', b.perUser]];
+  for (const [col, budget] of scopes) {
+    if (!budget) continue;
+    const month = sum(col, from, now + 1), day = sum(col, now - DAY, now + 1), six = sum(col, now - 6 * HOUR, now + 1);
+    if (col == null) { consider('This month\'s LLM budget', budget, null, '', month, day, six, '', []); continue; }
+    // The tenants (or users) that already spent a quarter of theirs: the ones that can pass it this month.
+    const top = [...month.entries()].filter(([k, c]) => k && c >= budget * 0.25).sort((x, y) => y[1] - x[1]).slice(0, 5);
+    for (const [k] of top) consider(`${col === 'tenant_id' ? 'Tenant' : 'User'} ${k}`, budget, col, k, month, day, six, ` AND ${col} = ?`, [k]);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- where it started (0.30.2)
 
 /** The release a rise started with, or that it didn't start with one. */
@@ -506,8 +641,8 @@ export const keyOf = (c: Pick<Candidate, 'kind' | 'service' | 'name'>) => [c.kin
 
 /** Everything heading for a limit now, and what was watched (pure reading). */
 export function measure(db: Db, now: number): { found: Candidate[]; coverage: Coverage } {
-  const coverage: Coverage = { at: now, watched: { memory: 0, pool: 0, slo: 0, capacity: 0 }, waiting: [] };
-  const found = [...memory(db, now, coverage), ...pools(db, now, coverage), ...slos(db, now, coverage), ...capacity(db, now, coverage)]
+  const coverage: Coverage = { at: now, watched: { memory: 0, pool: 0, slo: 0, capacity: 0, backlog: 0, llm_budget: 0 }, waiting: [] };
+  const found = [...memory(db, now, coverage), ...pools(db, now, coverage), ...slos(db, now, coverage), ...capacity(db, now, coverage), ...backlogs(db, now, coverage), ...llmBudgets(db, now, coverage)]
     .filter((c) => c.confidence >= MIN_CONFIDENCE);
   return { found, coverage };
 }
@@ -545,6 +680,21 @@ function cameTrue(db: Db, f: ForecastRow, now: number): string | null {
     if (!row) return null;
     const left = sloStatus(db, toSlo(row), now).budgetRemaining;
     return left != null && left <= 0 ? 'The error budget ran out.' : null;
+  }
+  if (f.kind === 'backlog') {
+    const s2 = db.all<{ w: number }>("SELECT queue_wait w FROM traces WHERE kind = 'job' AND service = ? AND queue = ? AND queue_wait IS NOT NULL AND ts > ? ORDER BY queue_wait", f.service, f.name, now - 10 * 60000);
+    const p95 = s2.length >= 5 ? s2[Math.ceil(0.95 * s2.length) - 1].w / 60000 : 0;
+    return p95 >= BACKLOG_LIMIT_MIN ? `Jobs waited ${Math.round(p95)} minutes before they started.` : null;
+  }
+  if (f.kind === 'llm_budget') {
+    const d = JSON.parse(f.detail || '{}') as { scope?: string; who?: string | null; monthEnd?: number };
+    // The month it was about ended: the budget started over before it was used up.
+    if (d.monthEnd && now >= d.monthEnd) return null;
+    const col = d.scope === 'tenant' ? 'tenant_id' : d.scope === 'user' ? 'user_id' : null;
+    const from = monthStartOf(now);
+    const by = costBy(db, `ts >= ? AND ts < ? AND cost IS NOT NULL${col ? ` AND ${col} = ?` : ''}`, col ? [from, now + 1, d.who ?? ''] : [from, now + 1], null, from, now + 1).by;
+    const spent = by.get('') ?? 0;
+    return spent >= f.limit_value ? `${usd(spent)} spent: the ${usd(f.limit_value)} budget is used up.` : null;
   }
   return f.value >= CAPACITY_AT ? `Its busiest hours reached ${Math.round(f.value)}% of its CPU.` : null;
 }
@@ -644,6 +794,8 @@ const ACTIONS: Record<ForecastKind, string> = {
   pool: 'Find the queries that hold connections longest, or what calls the database more than before; a bigger pool only helps if the database can take it.',
   slo: 'Fix what fails (or is slow) now, or pause risky deploys until the budget recovers.',
   capacity: 'Plan more instances or a bigger CPU limit before the busiest hours reach it, or find what makes each request cost more.',
+  backlog: 'Add workers (or concurrency) for this queue, or find what makes each job slower or the queue busier than before: a slow dependency, retries, or more jobs per request.',
+  llm_budget: 'See who and what spends it (LLM calls → spend), move heavy calls to a cheaper model or cache their answers, or raise the budget if the spend is expected.',
 };
 
 export function view(f: ForecastRow, now = Date.now()): ForecastView {
@@ -653,17 +805,23 @@ export function view(f: ForecastRow, now = Date.now()): ForecastView {
   // 0.30.2: said as a range ("in 3–5 h"), from the fastest and slowest plausible rate.
   const when0 = rangeWords(etaLo - now, etaHi == null ? null : etaHi - now);
   const when = when0 === 'now' ? 'any minute' : when0;
-  const who = f.kind === 'memory' ? `${f.service} (${f.instance})` : f.kind === 'pool' ? `${f.service}'s ${f.name}` : f.kind === 'slo' ? `The SLO "${f.name}"` : f.service;
+  const budget = f.kind === 'llm_budget' ? `$${f.limit_value >= 100 ? Math.round(f.limit_value).toLocaleString('en-US') : f.limit_value.toFixed(2)}` : '';
+  const who = f.kind === 'memory' ? `${f.service} (${f.instance})` : f.kind === 'pool' ? `${f.service}'s ${f.name}` : f.kind === 'slo' ? `The SLO "${f.name}"`
+    : f.kind === 'backlog' ? `${f.service}'s ${f.name} queue` : f.kind === 'llm_budget' ? (f.name.startsWith('This month') ? `This month's LLM budget (${budget})` : `${f.name}'s LLM budget (${budget} a month)`) : f.service;
   // What will happen, without when (for ended ones and messages), and the title with when.
   const what = f.kind === 'memory' ? `${who} will run out of memory`
     : f.kind === 'pool' ? `${who} will make requests wait over a second`
       : f.kind === 'slo' ? `${who} runs out of error budget`
-        : `${who} will reach ${CAPACITY_AT}% CPU at its busiest hours`;
+        : f.kind === 'backlog' ? `${who} will make jobs wait over ${BACKLOG_LIMIT_MIN} minutes`
+          : f.kind === 'llm_budget' ? `${who} will be used up`
+            : `${who} will reach ${CAPACITY_AT}% CPU at its busiest hours`;
   const title = `${what} in ${when}`;
   const plain = f.kind === 'memory' ? `${f.service} keeps using more memory and will likely crash in ${when} if nothing changes.`
     : f.kind === 'pool' ? `${f.service} waits longer and longer for its database; in ${when} requests will start to stall.`
       : f.kind === 'slo' ? `"${f.name}" is failing more than its target allows; its error budget is gone in ${when}.`
-        : `${f.service} gets busier every day and will run short of CPU in ${when}.`;
+        : f.kind === 'backlog' ? `${f.service}'s ${f.name} jobs fall further behind every hour; in ${when} they will start more than ${BACKLOG_LIMIT_MIN} minutes late.`
+          : f.kind === 'llm_budget' ? `At the current pace, LLM calls will spend ${f.name.startsWith('This month') ? 'this month\'s' : `${f.name}'s`} ${budget} budget in ${when}, before the month is over.`
+            : `${f.service} gets busier every day and will run short of CPU in ${when}.`;
   return {
     id: f.id, kind: f.kind, kindLabel: KINDS[f.kind].label, service: f.service, instance: f.instance, name: f.name, state: f.state,
     started: f.started, formed: f.formed, ended: f.ended, eta: f.eta, firstEta: f.first_eta, inMs, inWords: when,
@@ -671,7 +829,8 @@ export function view(f: ForecastRow, now = Date.now()): ForecastView {
     title, what, plain, action: ACTIONS[f.kind], basis, outcome: f.outcome, anomalyId: f.anomaly_id,
     etaLo, etaHi, rangeWords: when, firstLo: f.first_lo ?? null, firstHi: f.first_hi ?? null,
     release, releaseText: release ? startedWords(release, f.kind) : null,
-    link: f.kind === 'memory' ? `/profiler?service=${encodeURIComponent(f.service)}` : f.kind === 'pool' ? '/queries' : f.kind === 'slo' ? '/slos' : `/profiler?service=${encodeURIComponent(f.service)}`,
+    link: f.kind === 'memory' ? `/profiler?service=${encodeURIComponent(f.service)}` : f.kind === 'pool' ? '/queries' : f.kind === 'slo' ? '/slos'
+      : f.kind === 'backlog' ? `/jobs?service=${encodeURIComponent(f.service)}` : f.kind === 'llm_budget' ? '/llm/spend' : `/profiler?service=${encodeURIComponent(f.service)}`,
     points, line, extra,
   };
 }

@@ -166,7 +166,7 @@ async function main() {
   // 0.30.0: forecasts: the Forming tab (billing's memory heading for its container limit), and the card up close.
   await shot('forecasts', '/anomalies?range=24h&tab=forming&mode=advanced');
   await shot('forecast-card', '/anomalies?range=24h&tab=forming&mode=advanced', async () => {
-    const card = page.locator('[id^="forecast-"]').first();
+    const card = page.locator('[id^="forecast-"]').filter({ hasText: 'run out of memory' }).first();
     await card.evaluate((el: DomEl) => el.scrollIntoView({ block: 'start' }));
     await wait(300);
   });

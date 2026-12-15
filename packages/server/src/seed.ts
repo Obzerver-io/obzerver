@@ -293,6 +293,15 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
   const billingRelease = release - 4 * 3600e3;
   const billingVersion = (ts: number) => (ts < billingRelease ? '2.0.9' : '2.1.0');
   const billingInstance = (ts: number) => (ts < billingRelease ? 'billing-4f81:1' : 'billing-5c2a:1');
+  // 0.30.3: the invoices queue falls behind: its jobs wait ~2 minutes longer each hour, from 2.5 hours after shop-api
+  // 1.5.0 ships, until the wait passes 15 minutes and the backlog is cleared (a 9-hour cycle, so live top-ups go on).
+  // ms of queue wait; 0 outside the cycle's growth.
+  const invoiceBacklog = (ts: number) => {
+    const p = ts - (release + 2.5 * 3600e3);
+    if (p < 0) return 0;
+    const h = (p % (9 * 3600e3)) / 3600e3;
+    return (1 + h * 2.1) * 60000;
+  };
   const billingLeak = (ts: number) => (ts < billingRelease ? 0 : (((ts - billingRelease) % (7 * 3600e3)) / 3600e3) * 55 + ((ts % 60000) / 60000) * 12);
   const batches = new Map<string, Batch>();
   const batchFor = (service: string, version: string, instance: string): Batch => {
@@ -913,7 +922,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const failed = !!err;
     const tr = baseTrace(t, {
       traceId, kind: 'job', name, route: name, status: failed ? 500 : 200, ts: Math.round(ts), duration: total, failed, queue,
-      queueWait: queue === 'cron' ? logn(5, 0.3) : logn(traffic(ts) > 0.8 ? 1800 : 120, 0.7), attempt: failed ? 1 : chance(0.05) ? 2 : 1,
+      queueWait: queue === 'cron' ? logn(5, 0.3) : queue === 'invoices' && invoiceBacklog(ts) > 0 ? invoiceBacklog(ts) * logn(1, 0.15) : logn(traffic(ts) > 0.8 ? 1800 : 120, 0.7), attempt: failed ? 1 : chance(0.05) ? 2 : 1,
     });
     if (err) {
       Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });

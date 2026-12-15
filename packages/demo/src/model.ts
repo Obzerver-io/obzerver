@@ -27,7 +27,7 @@ export function toolData(text: string): Json {
 
 function plan(question: string): Plan {
   const q = question.toLowerCase();
-  if (has(q, 'forecast', 'predict', 'run out', 'running out', 'will break', 'about to', 'capacity', 'leak', 'out of memory', 'memory', 'weekend', 'getting worse', 'תחזי', 'ייגמר', 'יגמר', 'זיכרון', 'דליפ')) return forecasts();
+  if (has(q, 'forecast', 'predict', 'run out', 'running out', 'will break', 'about to', 'capacity', 'leak', 'out of memory', 'memory', 'weekend', 'getting worse', 'backlog', 'behind', 'llm budget', 'budget', 'תחזי', 'ייגמר', 'יגמר', 'זיכרון', 'דליפ')) return forecasts();
   if (has(q, 'graphql', 'resolver', 'mutation', 'גרף')) return graphql();
   if (has(q, 'release', 'deploy', 'version', 'stable', 'גרס', 'דיפלוי')) return releases();
   if (has(q, 'fix first', 'should i fix', 'broke', 'healthy', 'health', 'noticed', 'problem', 'urgent', 'תקין', 'בעי')) return health();
@@ -64,7 +64,7 @@ function forecasts(): Plan {
       const notYet = (r.notYet || []) as string[];
       if (!list.length) {
         return {
-          summary: `**Nothing is heading for a limit right now.** Memory, connection pools, SLO budgets and CPU are watched every 5 minutes.${notYet.length ? `\n\nNot enough data yet for:\n${notYet.slice(0, 3).map((n) => `- ${n}`).join('\n')}` : ''}${NOTE}`,
+          summary: `**Nothing is heading for a limit right now.** Memory, connection pools, job queues, SLO and LLM budgets, and CPU are watched every 5 minutes.${notYet.length ? `\n\nNot enough data yet for:\n${notYet.slice(0, 3).map((n) => `- ${n}`).join('\n')}` : ''}${NOTE}`,
           evidence: [], links: [], confidence: 'medium', confidenceReason: 'Forecasts need steady trends; none is steady enough to project.',
           followUps: ['Is my app healthy right now?', 'What should I fix first?'],
         };
