@@ -95,8 +95,8 @@ async function seed(): Promise<void> {
   const opened = replay(srv.db, now - 4 * 3600e3, now);
   for (const t of opened) await srv.alerts.onAnomaly(t);
   // 0.30.0: forecasts over the last day (one forming now, and a record of ones that came true).
-  const { replay: replayForecasts } = await import('./forecasts.js');
-  const fc = replayForecasts(srv.db, now - 20 * 3600e3, now);
+  const { replay: replayForecasts, DEMO_REPLAY } = await import('./forecasts.js');
+  const fc = replayForecasts(srv.db, now - 20 * 3600e3, now, DEMO_REPLAY.stepMs, DEMO_REPLAY.kinds);
   for (const t of fc) await srv.alerts.onForecast(t);
   process.stdout.write(`[obzerver] filled 8 weeks of history for baselines (${n} roll-up rows), ${opened.filter((t) => t.kind === 'opened').length} anomalies found, ${srv.db.get<{ n: number }>("SELECT COUNT(*) n FROM forecasts WHERE state = 'forming'")?.n ?? 0} forecasts forming\n`);
   await srv.alerts.evaluate();

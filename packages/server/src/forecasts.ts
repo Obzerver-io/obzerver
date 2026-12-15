@@ -640,10 +640,14 @@ export function startedWords(w: StartedWith, kind: ForecastKind): string {
 export const keyOf = (c: Pick<Candidate, 'kind' | 'service' | 'name'>) => [c.kind, c.service, c.name].join('\u001f');
 
 /** Everything heading for a limit now, and what was watched (pure reading). */
-export function measure(db: Db, now: number): { found: Candidate[]; coverage: Coverage } {
+/** `kinds`: only these (0.30.4: the demo's replay checks the cheap kinds that change over its history). */
+export function measure(db: Db, now: number, kinds?: ForecastKind[]): { found: Candidate[]; coverage: Coverage } {
   const coverage: Coverage = { at: now, watched: { memory: 0, pool: 0, slo: 0, capacity: 0, backlog: 0, llm_budget: 0 }, waiting: [] };
-  const found = [...memory(db, now, coverage), ...pools(db, now, coverage), ...slos(db, now, coverage), ...capacity(db, now, coverage), ...backlogs(db, now, coverage), ...llmBudgets(db, now, coverage)]
-    .filter((c) => c.confidence >= MIN_CONFIDENCE);
+  const on = (k: ForecastKind) => !kinds || kinds.includes(k);
+  const found = [
+    ...(on('memory') ? memory(db, now, coverage) : []), ...(on('pool') ? pools(db, now, coverage) : []), ...(on('slo') ? slos(db, now, coverage) : []),
+    ...(on('capacity') ? capacity(db, now, coverage) : []), ...(on('backlog') ? backlogs(db, now, coverage) : []), ...(on('llm_budget') ? llmBudgets(db, now, coverage) : []),
+  ].filter((c) => c.confidence >= MIN_CONFIDENCE);
   return { found, coverage };
 }
 
@@ -714,12 +718,13 @@ const detailOf = (c: Candidate, started: StartedWith | null) => JSON.stringify({
  * One run: new trends start pending, held ones form, ones that happened or stopped end. Returns what formed or ended
  * (for notifications). `stepMs`: how often it runs.
  */
-export function runForecasts(db: Db, now = Date.now()): ForecastTransition[] {
+export function runForecasts(db: Db, now = Date.now(), kinds?: ForecastKind[]): ForecastTransition[] {
   const lagged = now - 60000;
-  const { found, coverage } = measure(db, lagged);
+  const { found, coverage } = measure(db, lagged, kinds);
   const started = new Map(found.map((c) => [keyOf(c), startedWith(db, c, lagged)]));
   const byKey = new Map(found.map((c) => [keyOf(c), c]));
-  const active = new Map(db.all<ForecastRow>("SELECT * FROM forecasts WHERE state IN ('pending', 'forming')").map((r) => [r.key, r]));
+  // Checking only some kinds: the others' forecasts are left as they are (not counted as gone).
+  const active = new Map(db.all<ForecastRow>("SELECT * FROM forecasts WHERE state IN ('pending', 'forming')").filter((r) => !kinds || kinds.includes(r.kind)).map((r) => [r.key, r]));
   const dismissed = new Set(db.all<{ key: string }>("SELECT key FROM forecasts WHERE state = 'dismissed' AND ended > ?", now - DISMISS_MS).map((r) => r.key));
   const out: ForecastTransition[] = [];
   const get = (id: number) => db.get<ForecastRow>('SELECT * FROM forecasts WHERE id = ?', id)!;
@@ -762,7 +767,7 @@ export function runForecasts(db: Db, now = Date.now()): ForecastTransition[] {
     }
     db.run("DELETE FROM forecasts WHERE state IN ('came_true', 'went_away', 'dismissed') AND ended < ?", now - KEEP_MS);
   });
-  setSetting(db, 'forecast_coverage', JSON.stringify(coverage));
+  if (!kinds) setSetting(db, 'forecast_coverage', JSON.stringify(coverage));
   return out;
 }
 
@@ -870,11 +875,18 @@ export function accuracy(db: Db, days = 30, now = Date.now()) {
  * The runs that would have happened from `from` to `now`, every `stepMs` (demo data generated into the past, so
  * the demo has forecasts that formed, came true and went away). Returns the transitions, for alerts.
  */
-export function replay(db: Db, from: number, now = Date.now(), stepMs = 10 * 60000): ForecastTransition[] {
+export function replay(db: Db, from: number, now = Date.now(), stepMs = 10 * 60000, kinds?: ForecastKind[]): ForecastTransition[] {
   const out: ForecastTransition[] = [];
-  for (let t = from; t <= now; t += stepMs) out.push(...runForecasts(db, t));
+  // 0.30.4: with `kinds`, the past is checked for those only, then every kind at the last two runs (so the rest form
+  // from what is true now). The demo replays memory and job queues (what changes over its day): 8 s → under 1 s.
+  const last = kinds ? now - FORM_AFTER * stepMs : now;
+  for (let t = from; t <= last; t += stepMs) out.push(...runForecasts(db, t, kinds));
+  if (kinds) for (let i = FORM_AFTER - 1; i >= 0; i--) out.push(...runForecasts(db, now - i * 5 * 60000));
   return out;
 }
+
+/** What the demo replays over its past (the kinds its data changes over a day). */
+export const DEMO_REPLAY: { stepMs: number; kinds: ForecastKind[] } = { stepMs: 20 * 60000, kinds: ['memory', 'backlog', 'pool'] };
 
 /** For the MCP tool and Ask Obzeri. */
 export function forecastsForAi(db: Db, now = Date.now()) {
