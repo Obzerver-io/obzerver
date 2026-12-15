@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ScrollText, Search, Radio } from 'lucide-react';
+import { ChevronRight, ScrollText, Search, Radio } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { time, ms, num, exactTime } from '../lib/format';
@@ -10,16 +10,55 @@ import { Input } from '../components/form';
 
 const LEVEL_COLOR: Record<string, string> = { error: STATUS.crit, fatal: STATUS.crit, warn: STATUS.warn, info: '#5aa2f0', debug: '#82829a', trace: '#82829a' };
 
+/** "18:29:45" with the milliseconds dimmed (".779"). */
+function Clock({ ts }: { ts: number }) {
+  const d = new Date(ts);
+  return <>{time(ts)}<span className="text-[#4f4f60]">.{String(d.getMilliseconds()).padStart(3, '0')}</span></>;
+}
+
+const fullDate = (ts: number) => {
+  const d = new Date(ts);
+  return `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })} ${time(ts)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
+};
+
+/**
+ * 0.30.4: a log line that opens. Closed: time, level, app, context and the message on one line. Open: the whole
+ * message, its attributes, when exactly, which app and instance, and the trace it belongs to.
+ */
 export function LogLine({ l, offset, showService }: { l: any; offset?: number; showService?: boolean }) {
   const link = useLinkQS();
+  const [open, setOpen] = useState(false);
+  const bad = l.level === 'error' || l.level === 'fatal';
+  const attrs = l.attrs && typeof l.attrs === 'object' ? Object.entries(l.attrs as Record<string, unknown>) : [];
   return (
-    <div className="logline flex gap-3 px-3.5 py-[5px] border-b border-[#1b1b23] hover:bg-[#16161e] text-[12px] items-start" style={l.level === 'error' || l.level === 'fatal' ? { background: 'rgba(208,59,59,.05)' } : undefined}>
-      <HoverTip tip={exactTime(l.ts)} underline="hover" className="mono text-mute shrink-0 text-[11.5px] tabular-nums">{offset != null ? `+${ms(Math.max(0, offset))}` : time(l.ts)}</HoverTip>
-      <span className="mono shrink-0 w-[42px] text-[11px] font-semibold uppercase" style={{ color: LEVEL_COLOR[l.level] || '#aaa' }}>{l.level}</span>
-      {showService && <span className="text-ink2 shrink-0 w-[92px] truncate">{l.service}</span>}
-      {l.logger && <span className="phone-hide text-mute shrink-0 max-w-[120px] truncate">[{l.logger}]</span>}
-      <span className="logline-msg mono text-[12px] flex-1 min-w-0 whitespace-pre-wrap break-words text-[#d8d8e2]">{l.message}{l.attrs && <span className="text-mute"> {JSON.stringify(l.attrs)}</span>}</span>
-      {l.executionId && offset == null && <Link to={link(`/executions/${l.executionId}`)} className="logline-link link shrink-0 text-[11.5px]">See trace →</Link>}
+    <div className={`logline border-b border-[#1b1b23] ${open ? 'bg-[#15151d]' : ''}`} style={bad ? { background: open ? 'rgba(208,59,59,.09)' : 'rgba(208,59,59,.05)', boxShadow: open ? 'inset 2px 0 0 rgba(255,92,122,.75)' : undefined } : open ? { boxShadow: 'inset 2px 0 0 #3a3a4a' } : undefined}>
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+        className="w-full flex gap-3 px-3 py-[5px] hover:bg-[#16161e] text-[12px] items-center text-left cursor-pointer">
+        <ChevronRight size={13} className={`text-mute shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
+        <HoverTip tip={exactTime(l.ts)} underline="hover" className="mono text-mute shrink-0 text-[11.5px] tabular-nums">{offset != null ? `+${ms(Math.max(0, offset))}` : <Clock ts={l.ts} />}</HoverTip>
+        <span className="mono shrink-0 w-[42px] text-[11px] font-semibold uppercase" style={{ color: LEVEL_COLOR[l.level] || '#aaa' }}>{l.level}</span>
+        {showService && <span className="text-ink2 shrink-0 w-[92px] truncate">{l.service}</span>}
+        {showService && <span className="phone-hide text-mute shrink-0 w-[152px] truncate" title={l.logger || undefined}>{l.logger ? `[${l.logger}]` : ""}</span>}
+        {!showService && l.logger && <span className="phone-hide text-mute shrink-0 max-w-[152px] truncate" title={l.logger}>[{l.logger}]</span>}
+        <span className="logline-msg mono text-[12px] flex-1 min-w-0 truncate text-[#d8d8e2]">{l.message}</span>
+      </button>
+      {open && (
+        <div className="pl-[34px] pr-4 pb-3 pt-0.5 flex flex-col gap-2.5 text-[12px]">
+          <div className="mono whitespace-pre-wrap break-words text-ink leading-relaxed">{l.message}</div>
+          {attrs.length > 0 && (
+            <div className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5 mono text-[11.5px]">
+              {attrs.map(([k, v]) => <Fragment key={k}><span className="text-mute">{k}</span><span className="text-ink2 break-all">{typeof v === 'string' ? v : JSON.stringify(v)}</span></Fragment>)}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-mute">
+            <span className="mono tabular-nums">{fullDate(l.ts)}</span>
+            {l.service && <span>{l.service}{l.instance && l.instance !== l.service ? <span className="text-[#5d5d6e]"> · {l.instance}</span> : null}</span>}
+            {l.logger && <span className="mono">{l.logger}</span>}
+            {l.executionId && offset == null && <Link to={link(`/executions/${l.executionId}`)} className="link underline underline-offset-2">Show trace</Link>}
+            {!l.executionId && l.traceId && <span className="mono text-[#5d5d6e]">trace {String(l.traceId).slice(0, 16)}</span>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

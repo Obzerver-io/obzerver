@@ -13,6 +13,7 @@ Runtime forecasts: .NET thread pools, errors that keep growing, and Obzerver's o
 - All three work like the other forecasts: the range, where it started, Simple mode, alerts, Ask Obzeri and `list_forecasts`.
 - **Forming** shows its cards in two columns on wide screens.
 - A forecast whose range is open-ended ("in 1 h or later") is "possible" at most, so it is shown but not sent as an alert.
+- **Logs:** every line opens, like NestJS Observe: the whole message, its attributes, the exact date and time, the app and instance, and *Show trace*. The time shows milliseconds, and the context in brackets has its own column, so messages line up. *See trace →* at the end of the line is gone.
 - **The demo:** reports-api (.NET) blocks on async code more and more, so its thread pool queue builds up.
 
 ### Changed

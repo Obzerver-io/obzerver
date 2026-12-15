@@ -214,9 +214,8 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
   .tbl-phone .tbl tr.clickable:active td { background: #1a1a22; }
   .pager { flex-wrap: wrap; }
   .pager-label { display: none; }
-  .logline { flex-wrap: wrap; row-gap: 3px; padding-top: 8px !important; padding-bottom: 8px !important; }
-  .logline-msg { flex-basis: 100%; order: 10; }
-  .logline-link { margin-left: auto; }
+  .logline > button { flex-wrap: wrap; row-gap: 3px; padding-top: 8px !important; padding-bottom: 8px !important; }
+  .logline-msg { flex-basis: 100%; order: 10; white-space: normal !important; }
   .slog-row { flex-wrap: wrap; row-gap: 4px; }
   .slog-msg { flex-basis: 100%; order: 10; }
   .slog-svc { margin-left: auto; }

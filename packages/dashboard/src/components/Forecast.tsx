@@ -127,7 +127,7 @@ export function ForecastCard({ f, focus, onChanged }: { f: Forecast; focus?: boo
         </Link>
       )}
       <ProjectionChart f={f} />
-      <div className="grid gap-2 @2xl:grid-cols-[1fr_1fr] text-[12.5px]">
+      <div className="grid gap-x-8 gap-y-3 @2xl:grid-cols-[1fr_1fr] text-[12.5px] leading-relaxed mb-1">
         <div><div className="text-mute text-[11px] uppercase tracking-wide mb-1">Why</div><div className="text-ink2">{f.basis}</div></div>
         <div><div className="text-mute text-[11px] uppercase tracking-wide mb-1">What to do</div><div className="text-ink2">{f.action}</div></div>
       </div>
