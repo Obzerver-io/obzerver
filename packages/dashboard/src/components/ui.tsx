@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Roll } from './Roll';
 import { Check, Copy, Loader2, AlertTriangle, RefreshCw, ArrowUp, ArrowDown, Inbox, CircleAlert, CircleCheck, CircleDot, ChevronUp, ChevronDown } from 'lucide-react';
@@ -8,7 +9,7 @@ export function Card({ title, sub, right, children, className = '', pad = true }
   return (
     <section className={`card ${className}`}>
       {(title || right) && (
-        <div className="card-h">
+        <div className={`card-h ${pad ? '' : 'pb-3'}`}>
           <div className="flex items-center gap-2 min-w-0"><span className="flex items-center min-w-0 overflow-hidden whitespace-nowrap">{title}</span>{sub && <span className="card-sub truncate">{sub}</span>}</div>
           {right}
         </div>
@@ -341,9 +342,10 @@ export function HoverTip({ tip, children, className = '', underline = 'always' }
       onMouseEnter={(e) => { const r = e.currentTarget.getBoundingClientRect(); setPos({ x: r.left + r.width / 2, y: r.top }); }}
       onMouseLeave={() => setPos(null)}>
       {children}
-      {pos && (
+      {pos && createPortal(
         <span ref={tipRef} role="tooltip" className="mono fixed z-[100] -translate-y-full rounded-md border border-[#2c2c36] px-2.5 py-1.5 text-[11.5px] text-ink whitespace-nowrap shadow-2xl pointer-events-none"
-          style={{ left: pos.x, top: pos.y - 6, background: 'rgba(17,17,22,.97)', visibility: 'hidden' }}>{tip}</span>
+          style={{ left: pos.x, top: pos.y - 6, background: 'rgba(17,17,22,.97)', visibility: 'hidden' }}>{tip}</span>,
+        document.body,
       )}
     </span>
   );

@@ -233,7 +233,9 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 @keyframes obz-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes obz-reveal { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
 @keyframes obz-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
-.card, .rise { animation: obz-rise .55s cubic-bezier(.2,.7,.2,1) both; animation-delay: var(--rise, 0ms); }
+/* backwards, not both: once a card has risen the animation lets go of it. A transform left in effect would make the card the
+   frame for anything fixed inside it, and tooltips would land in the wrong place (0.31.0). */
+.card, .rise { animation: obz-rise .55s cubic-bezier(.2,.7,.2,1) backwards; animation-delay: var(--rise, 0ms); }
 :where(.grid, .flex) > :nth-child(2) { --rise: 60ms; }
 :where(.grid, .flex) > :nth-child(3) { --rise: 120ms; }
 :where(.grid, .flex) > :nth-child(4) { --rise: 180ms; }

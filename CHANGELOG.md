@@ -2,6 +2,18 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.31.1
+
+Releases as an accordion, and tooltips in the right place.
+
+### Changed
+- **Releases:** one list across the page, one release open at a time, its details right under it: the comparison with the release before on the left, Evidence and *What changed in the code* on the right. Before, the details sat in a column beside a narrow list. Call names use the column's width, and the full name shows on hover.
+- **On a phone:** each release on one line (*shop-api · 1d ago · 16.6k requests*), the comparison table scrolls inside its card, and each changed call gets its own line with its change and count under it.
+- Card titles above a table have the same space above and below.
+
+### Fixed
+- **Tooltips landed in the wrong place** (rows below and to the right of what you hovered), since 0.30.1. The rise-in animation stayed in effect on every card after it finished, which moved anything fixed inside it. The animation now lets go when it ends, and tooltips render at the top of the page.
+
 ## v0.31.0
 
 Breadcrumbs that follow the path you took.
