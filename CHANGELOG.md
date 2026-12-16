@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.31.2
+
+The investigation goes deeper: when the seven checks leave no clear cause, it follows the strongest finding.
+
+### Added
+- **Went deeper** on the investigation page, right under the verdict. Rules in code, no AI, at most 8 steps; each answer decides the next question and is a numbered fact; no data means "no data", never a guess.
+  - **The release:** is the version that served alongside it affected too? Hit alike → the release is ruled out (and its hypothesis says so); only the new one → confirmed.
+  - **A slow query:** more calls per request, or slower calls? More calls → since which release (an N+1 a release brought in, or more data on the same code). Slower calls → only in this route, or everywhere it runs.
+  - **SQL Server:** which kind of wait grew; for lock waits, who held the locks, which traced request it was (by its session id), and whether that route changed. *"POST /reports/export holds locks that block the others, and it runs 4× as often as before."*
+  - It also runs when the seven checks stop at "the database", which names a place, not a cause.
+  - A high-confidence conclusion becomes the verdict; *Copy investigation for AI* includes the path.
+
+### Fixed
+- Times like *36s ago* no longer break onto two lines in narrow columns.
+
 ## v0.31.1
 
 Releases as an accordion, and tooltips in the right place.

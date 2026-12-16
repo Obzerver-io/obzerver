@@ -354,7 +354,7 @@ export function HoverTip({ tip, children, className = '', underline = 'always' }
 /** "5m ago"; on hover, underlined with the full date and time in a tooltip. */
 export function Ago({ ts, className = '', empty = '—' }: { ts: number | null | undefined; className?: string; empty?: ReactNode }) {
   if (!ts) return <>{empty}</>;
-  return <HoverTip tip={exactTime(ts)} underline="hover" className={className}>{ago(ts)}</HoverTip>;
+  return <HoverTip tip={exactTime(ts)} underline="hover" className={`whitespace-nowrap ${className}`}>{ago(ts)}</HoverTip>;
 }
 
 /** gRPC status code names, by code. */

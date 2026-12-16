@@ -34,7 +34,11 @@ export interface InvestigationData {
   /** 0.26.2: text addressed to an AI, and whether it is in the suspect itself (then no Fix with AI). */
   injection: Array<{ kind: string; at: string; excerpt: string }>;
   fixBlocked: boolean;
+  /** 0.31.2: the questions that followed the strongest finding, when the seven checks left no clear cause. */
+  deeper?: Deeper;
 }
+interface DeepStep { id: string; after: string | null; question: string; answer: string; state: 'found' | 'clear' | 'no_data'; facts: string[]; link?: string }
+interface Deeper { ran: boolean; why: string; steps: DeepStep[]; conclusion: { text: string; confidence: 'high' | 'medium' } | null; ruledOut: string[] }
 
 const STATE = {
   explained: { kind: 'good' as const, text: 'Explained' },
@@ -91,8 +95,11 @@ export default function InvestigationPage() {
         </section>
       )}
 
+      {/* 0.31.2: the path that led to the answer, right under it. */}
+      {data.deeper?.ran && data.deeper.steps.length > 0 && <DeeperCard d={data.deeper} />}
+
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] gap-4 items-start">
-        <Card title="Seven checks" sub="each computed from the data">
+        <Card title="Seven checks" sub="always run first, each computed from the data">
           <ol className="flex flex-col">
             {data.checks.map((c) => {
               const s = CHECK[c.state];
@@ -137,6 +144,45 @@ export default function InvestigationPage() {
         <EvidenceView groupId={data.groupId} data={data.evidence} ask={false} />
       </section>
     </div>
+  );
+}
+
+/**
+ * 0.31.2: the path the investigation took past the seven checks. Each question sits under the answer that asked it,
+ * so the page reads top to bottom: "lock waits grew" → "session 58 held them" → "POST /reports/export" → "4× as often".
+ */
+function DeeperCard({ d }: { d: Deeper }) {
+  const link = useLinkQS();
+  const nav = useNavigate();
+  const depth = (s: DeepStep): number => { let n = 0, cur = s; while (cur.after) { const p = d.steps.find((x) => x.id === cur.after); if (!p) break; n++; cur = p; } return n; };
+  const ICON = { found: { Icon: ArrowRight, color: 'var(--color-brand)' }, clear: { Icon: CircleSlash, color: '#5fd38a' }, no_data: { Icon: CircleDashed, color: 'var(--color-mute)' } };
+  return (
+    <Card title={<span className="inline-flex items-center gap-2"><Microscope size={14} className="text-brand" />Went deeper</span>} sub={d.why}>
+      <ol className="flex flex-col">
+        {d.steps.map((s) => {
+          const k = ICON[s.state];
+          const lvl = depth(s);
+          return (
+            <li key={s.id} className="relative flex gap-3 py-2" style={{ paddingLeft: lvl * 22 }}>
+              {lvl > 0 && <span aria-hidden className="absolute top-0 h-[18px] border-l border-b border-line2 rounded-bl-md" style={{ left: (lvl - 1) * 22 + 9, width: 11 }} />}
+              <span className="w-5 h-5 rounded-full grid place-items-center shrink-0 mt-[1px]" style={{ background: s.state === 'found' ? 'color-mix(in srgb, var(--color-brand) 14%, transparent)' : 'transparent', border: '1px solid var(--color-line2)' }}><k.Icon size={11} style={{ color: k.color }} /></span>
+              <div className="min-w-0 flex-1">
+                <div className="text-[12.5px] font-medium text-ink">{s.question}</div>
+                <div className={`text-[12.5px] mt-0.5 ${s.state === 'no_data' ? 'text-mute' : 'text-ink2'}`}>{s.answer}<Facts ids={s.facts} />
+                  {s.link && <button type="button" className="link text-[12px] ml-2 inline-flex items-center gap-0.5" onClick={() => nav(link(s.link!))}>Open<ArrowRight size={11} /></button>}</div>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      {d.conclusion ? (
+        <div className="mt-2 rounded-lg px-3 py-2.5 text-[13px] flex items-start gap-2" style={{ background: d.conclusion.confidence === 'high' ? 'color-mix(in srgb, #5fd38a 9%, transparent)' : 'color-mix(in srgb, #f0b45a 9%, transparent)', border: `1px solid color-mix(in srgb, ${d.conclusion.confidence === 'high' ? '#5fd38a' : '#f0b45a'} 30%, transparent)` }}>
+          <CheckCircle2 size={14} className="shrink-0 mt-[2px]" style={{ color: d.conclusion.confidence === 'high' ? '#5fd38a' : '#f0b45a' }} />
+          <span><b className="font-semibold">{d.conclusion.confidence === 'high' ? 'Found' : 'Likely'}:</b> {d.conclusion.text}</span>
+        </div>
+      ) : <div className="mt-2 text-[12.5px] text-mute">No deeper cause found. Nothing was guessed: what the questions could not answer is marked “no data”.</div>}
+      {d.ruledOut.length > 0 && <div className="mt-2 text-[12px] text-mute">Ruled out on the way: {d.ruledOut.join(', ')}.</div>}
+    </Card>
   );
 }
 

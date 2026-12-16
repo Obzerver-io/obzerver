@@ -1,0 +1,124 @@
+// 0.31.2: the investigation goes deeper when the seven checks leave no clear cause. Four incidents built from rows:
+// an N+1 query a release brought in, a release that is ruled out because the version before fails alike, a SQL Server
+// blocking chain traced back to the route that holds the locks, and a negative one where nothing deeper is there.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Db, bootstrap } from '../dist/db.js';
+import { investigation, investigationMarkdown } from '../dist/investigation.js';
+import { MAX_STEPS } from '../dist/deeper.js';
+
+type Json = Record<string, any>;
+let seq = 0;
+const now = Date.now();
+const start = now - 20 * 60000;
+
+interface Req { route?: string; version: string; ts: number; failed?: boolean; duration?: number; spans?: Array<{ name: string; kind?: string; ms: number; count?: number; session?: number; system?: string }> }
+function req(db: Db, r: Req): number {
+  const traceId = (++seq).toString(16).padStart(32, '0');
+  const route = r.route ?? 'GET /orders/:id';
+  const row = Number(db.run(`INSERT INTO traces(trace_id, service, version, instance, kind, name, status, duration, ts, failed, fingerprint, sampled, env)
+    VALUES(?, 'shop', ?, 'shop:1', 'http', ?, ?, ?, ?, ?, ?, 1, 'production')`, traceId, r.version, route, r.failed ? 500 : 200, r.duration ?? 40, r.ts, r.failed ? 1 : 0, r.failed ? 'fp-x' : null).lastId);
+  for (const s of r.spans ?? [])
+    db.run(`INSERT INTO spans(trace_row, trace_id, service, name, kind, ts, start, duration, self, count, error, system, operation, session_id) VALUES(?, ?, 'shop', ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?)`,
+      row, traceId, s.name, s.kind ?? 'db', r.ts, s.ms, s.ms, s.count ?? 1, s.system ?? 'postgres', route, s.session ?? null);
+  return row;
+}
+function anomaly(db: Db, signal: 'errors' | 'latency', route = 'GET /orders/:id'): number {
+  const id = Number(db.run(`INSERT INTO anomalies(key, signal, target, service, name, direction, state, started, opened, last_eval, breaches, value, peak, expected, low, high, basis, group_id)
+    VALUES('k', ?, 'http', 'shop', ?, 'up', 'open', ?, ?, ?, 3, 0.4, 0.5, 0.01, 0, 0.02, 'week', NULL)`, signal, route, start, start + 180000, now).lastId);
+  db.run('UPDATE anomalies SET group_id = ? WHERE id = ?', id, id);
+  return id;
+}
+const fresh = () => { const db = new Db(':memory:'); bootstrap(db); return db; };
+const hyp = (inv: Json, kind: string) => inv.hypotheses.find((h: Json) => h.kind === kind);
+
+test('an N+1 query a release brought in: more calls per request, since 1.5.0', () => {
+  const db = fresh();
+  const q = 'SELECT * FROM order_items WHERE order_id = ?';
+  // Before: 1.4.0, one query per request. 1.5.0 started 3 min before the anomaly: the same query 20 times per request.
+  for (let i = 0; i < 110; i++) req(db, { version: '1.4.0', ts: start - 40 * 60000 + i * 20000, duration: 30, spans: [{ name: q, ms: 3 }] });
+  for (let i = 0; i < 50; i++) req(db, { version: '1.5.0', ts: start - 3 * 60000 + i * 25000, duration: 90, spans: [{ name: q, ms: 60, count: 20 }] });
+  const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
+  const d = inv.deeper;
+  assert.equal(d.ran, true, d.why);
+  const qs = d.steps.map((s: Json) => s.question);
+  assert.ok(qs.some((x: string) => /more calls, or slower calls\?$/.test(x)), qs.join(' | '));
+  const more = d.steps.find((s: Json) => /more calls, or slower calls/.test(s.question));
+  assert.equal(more.state, 'found');
+  assert.match(more.answer, /^More calls: 20 per request now, [1-4](\.\d)? before/);
+  const since = d.steps.find((s: Json) => s.question === 'Since which release?');
+  assert.equal(since.after, more.id, 'the release question follows the answer that asked it');
+  assert.match(since.answer, /^1\.5\.0: 20 calls per request on it, 1 on 1\.4\.0/);
+  assert.equal(d.conclusion.confidence, 'high');
+  assert.match(d.conclusion.text, /^An N\+1 query that 1\.5\.0 brought in/);
+  assert.match(inv.summary, /^Most likely: an N\+1 query that 1\.5\.0 brought in/);
+  assert.equal(inv.state, 'explained');
+  // Every fact a step cites exists, and the Markdown carries the path.
+  const ids = new Set(inv.evidence.facts.map((f: Json) => f.id));
+  for (const s of d.steps) for (const f of s.facts) assert.ok(ids.has(f), `${s.id} cites ${f}`);
+  const md = investigationMarkdown(inv as any);
+  assert.match(md, /## Went deeper/);
+  assert.match(md, /\*\*Since which release\?\*\* 1\.5\.0/);
+  assert.match(md, /Conclusion \(high confidence\): An N\+1 query/);
+});
+
+test('a release ruled out: the version before fails just as often during the same minutes', () => {
+  const db = fresh();
+  for (let i = 0; i < 60; i++) req(db, { version: '2.0.0', ts: start - 30 * 60000 + i * 20000 });
+  // 2.1.0 starts rolling out 5 min before; during it, both versions serve and both fail about 40%.
+  for (let i = 0; i < 80; i++) req(db, { version: i % 2 ? '2.1.0' : '2.0.0', ts: start - 5 * 60000 + i * 15000 + (i % 2 ? 0 : 1), failed: i >= 20 && i % 5 < 2 });
+  const inv = investigation(db, anomaly(db, 'errors'), now)! as Json;
+  const st = inv.deeper.steps.find((s: Json) => /^Is 2\.0\.0, which served alongside 2\.1\.0, affected too\?$/.test(s.question));
+  assert.ok(st, inv.deeper.steps.map((s: Json) => s.question).join(' | '));
+  assert.equal(st.state, 'clear');
+  assert.match(st.answer, /^Yes: .* Both versions are hit alike, so the release did not cause it\.$/);
+  assert.ok(inv.deeper.ruledOut.includes('the release 2.1.0'));
+  assert.equal(hyp(inv, 'release').state, 'invalidated', 'the release hypothesis follows the deeper answer');
+  assert.ok(hyp(inv, 'release').facts.includes(st.facts[0]));
+});
+
+test('SQL Server lock waits → the session that held the locks → its request → that route runs 4× as often', () => {
+  const db = fresh();
+  db.run("INSERT INTO mssql_servers(id, name, host, created) VALUES('s1', 'orders-sql', 'sql1', ?)", now);
+  const q = 'SELECT * FROM Orders WHERE Id = ?';
+  // The slow route waits on SQL Server; reports/export runs 4x more often during it and its UPDATE holds the locks.
+  for (let i = 0; i < 40; i++) req(db, { version: '3.0.0', ts: start - 20 * 60000 + i * 30000, spans: [{ name: q, ms: 4, system: 'mssql' }] });
+  for (let i = 0; i < 40; i++) req(db, { version: '3.0.0', ts: start + 20000 + i * 25000, duration: 900, spans: [{ name: q, ms: 800, system: 'mssql' }] });
+  for (let i = 0; i < 5; i++) req(db, { route: 'POST /reports/export', version: '3.0.0', ts: start - 18 * 60000 + i * 200000, spans: [{ name: 'UPDATE Orders SET Exported = 1', ms: 50, system: 'mssql' }] });
+  const headAt = start + 120000;
+  for (let i = 0; i < 20; i++) req(db, { route: 'POST /reports/export', version: '3.0.0', ts: i === 3 ? headAt : start + 10000 + i * 50000, spans: [{ name: 'UPDATE Orders SET Exported = 1', ms: 4000, system: 'mssql', session: i === 3 ? 58 : 60 + i }] });
+  for (let m = 0; m < 20; m++) {
+    db.run("INSERT INTO mssql_waits(ts, server, wait_type, wait_ms, signal_ms, tasks, interval_ms) VALUES(?, 's1', '', 0, 0, 0, 60000)", start - 20 * 60000 + m * 60000);
+    db.run("INSERT INTO mssql_waits(ts, server, wait_type, wait_ms, signal_ms, tasks, interval_ms) VALUES(?, 's1', 'LCK_M_U', 200, 0, 1, 60000)", start - 20 * 60000 + m * 60000);
+    db.run("INSERT INTO mssql_waits(ts, server, wait_type, wait_ms, signal_ms, tasks, interval_ms) VALUES(?, 's1', '', 0, 0, 0, 60000)", start + 30000 + m * 60000);
+    db.run("INSERT INTO mssql_waits(ts, server, wait_type, wait_ms, signal_ms, tasks, interval_ms) VALUES(?, 's1', 'LCK_M_U', 41000, 0, 30, 60000)", start + 30000 + m * 60000);
+  }
+  db.run(`INSERT INTO mssql_blocking(server, ts, last_seen, head_key, head_session, head_req_start, head_program, blocked_max, wait_max_ms, wait_total_ms, head_statement)
+    VALUES('s1', ?, ?, 'h', 58, ?, 'shop', 7, 9000, 50000, 'UPDATE Orders SET Exported = 1')`, headAt + 500, start + 300000, headAt);
+  const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
+  const by = (re: RegExp) => inv.deeper.steps.find((s: Json) => re.test(s.question));
+  assert.match(by(/^Which kind of SQL Server wait grew\?$/).answer, /^Lock waits: 41 s per minute during it, 200 ms before\.$/);
+  assert.match(by(/^Who held the locks\?$/).answer, /^Session 58, running "UPDATE Orders SET Exported = 1", held up 7 sessions\.$/);
+  const which = by(/^Which request was it\?$/);
+  assert.equal(which.answer, 'POST /reports/export (shop).');
+  assert.match(which.link, /^\/executions\/\d+$/);
+  assert.match(by(/^Did POST \/reports\/export change\?$/).answer, /^It runs 4× as often/);
+  assert.equal(inv.deeper.conclusion.confidence, 'high');
+  assert.match(inv.deeper.conclusion.text, /^POST \/reports\/export holds locks that block the others, and it runs 4× as often/);
+  // The path: each question follows the one that asked it.
+  const chain = ['Which kind of SQL Server wait grew?', 'Who held the locks?', 'Which request was it?', 'Did POST /reports/export change?'].map((q) => inv.deeper.steps.find((s: Json) => s.question === q));
+  for (let i = 1; i < chain.length; i++) assert.equal(chain[i].after, chain[i - 1].id);
+  assert.ok(inv.deeper.steps.length <= MAX_STEPS);
+});
+
+test('negative: errors with no release, no database and no pattern to follow find nothing deeper, and say so', () => {
+  const db = fresh();
+  for (let i = 0; i < 60; i++) req(db, { version: '1.0.0', ts: start - 30 * 60000 + i * 30000 });
+  for (let i = 0; i < 38; i++) req(db, { version: '1.0.0', ts: start + 10000 + i * 30000, failed: i % 4 === 0 });
+  const inv = investigation(db, anomaly(db, 'errors'), now)! as Json;
+  assert.equal(inv.deeper.ran, true);
+  assert.equal(inv.deeper.conclusion, null, 'no cause invented');
+  assert.equal(inv.deeper.steps.filter((s: Json) => s.state === 'found').length, 0);
+  assert.match(inv.deeper.why, /no finding had a deeper question to follow|followed the strongest finding/);
+  assert.doesNotMatch(inv.summary, /^Most likely/);
+});

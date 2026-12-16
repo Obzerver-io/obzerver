@@ -13,6 +13,7 @@
 // as much time as the answer.
 import type { Db } from './db.js';
 import { evidence, type Evidence, type Fact } from './investigate.js';
+import { deeper, type Deeper } from './deeper.js';
 import { DATA_NOTICE, cleanInvisible, cleanValue, fence, inlineCode, injectionSignals, signalNotice, type InjectionSignal } from './untrusted.js';
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -75,6 +76,8 @@ export interface Investigation {
   evidence: Evidence;
   /** 0.26.2: text addressed to an AI in what the investigation shows (error messages, source lines, facts). */
   injection: InjectionSignal[];
+  /** 0.31.2: when the seven checks leave no clear cause, the questions that followed the strongest finding. */
+  deeper: Deeper;
 }
 
 type Win = { from: number; to: number };
@@ -403,14 +406,34 @@ function build(db: Db, ev: Evidence, now: number): Investigation {
   const where = suspect && suspect.confidence !== 'low' ? (suspect.kind === 'frame' ? ` The failing calls throw from ${suspect.file}:${suspect.line}${suspect.fn ? ` (${suspect.fn})` : ''}.` : ` ${suspect.why}.`) : '';
   const summary = cause ? `Most likely ${cause.title.charAt(0).toLowerCase() + cause.title.slice(1)}: ${cause.why.charAt(0).toLowerCase() + cause.why.slice(1)}${where}`
     : suspect && suspect.confidence === 'high' ? `No outside cause found.${where}` : `No cause found yet: ${hyps.filter((h) => h.state === 'invalidated').map((h) => h.title.toLowerCase()).join(', ') || 'nothing'} ruled out.${where}`;
-  const state: Investigation['state'] = suspect && suspect.confidence === 'high' && (cause || !failingGroup || suspect.kind === 'frame') ? 'explained' : cause || (suspect && suspect.confidence !== 'low') ? 'partly' : 'unexplained';
+  let state: Investigation['state'] = suspect && suspect.confidence === 'high' && (cause || !failingGroup || suspect.kind === 'frame') ? 'explained' : cause || (suspect && suspect.confidence !== 'low') ? 'partly' : 'unexplained';
+  let finalSummary = summary;
+
+  // 0.31.2: no clear cause yet → follow the strongest finding.
+  const releaseHyp = hyps.find((h) => h.kind === 'release');
+  const deep = deeper(db, { ev, routes, w, before, failingGroup, recentRelease, releaseState: releaseHyp?.state ?? null,
+    databaseValidated: hyps.some((h) => h.kind === 'database' && h.state === 'validated'), fact },
+    // "The database" names a place, not a cause: go on to which query, which wait, which session.
+    state === 'explained' && cause?.kind !== 'database');
+  if (deep.ruledOut.some((r) => r.startsWith('the release')) && releaseHyp && releaseHyp.state !== 'validated') {
+    const st = deep.steps.find((x) => /, which served alongside .*, affected too\?$/.test(x.question))!;
+    releaseHyp.state = 'invalidated'; releaseHyp.why = st.answer.replace(/^Yes: /, '').replace(/^./, (c) => c.toUpperCase()); releaseHyp.facts = [...releaseHyp.facts, ...st.facts];
+  }
+  if (deep.conclusion) {
+    const t = deep.conclusion.text;
+    // Lower-case only a plain word ("An N+1…" → "an N+1…"), never a route, a version or a name ("POST /x", "SQL Server").
+    const lead = /^[A-Z][a-z]/.test(t) && !/^SQL /.test(t) ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+    // A slow query is where it hurts, not why: after a deeper answer, only a line of the app's code is worth adding.
+    finalSummary = `${deep.conclusion.confidence === 'high' ? 'Most likely' : 'Likely'}: ${lead}${suspect?.kind === 'frame' ? where : ''}`;
+    state = deep.conclusion.confidence === 'high' ? 'explained' : state === 'unexplained' ? 'partly' : state;
+  }
 
   // 0.26.2: text addressed to an AI in the parts an agent would read: the suspect's error and source lines, and the facts.
   const injection: InjectionSignal[] = [];
   if (suspect?.error?.message) injection.push(...injectionSignals(suspect.error.message, 'the suspect\'s error message'));
   if (suspect?.context) injection.push(...injectionSignals(suspect.context.lines.join('\n'), 'the suspect\'s source lines'));
   for (const f of facts) injection.push(...injectionSignals(f.text, f.id));
-  return { groupId: ev.group.id, title, computed: now, summary, state, cause: cause?.kind ?? null, checks, hypotheses: hyps, dependencies, database, runtime, suspect, load, evidence: ev, injection };
+  return { groupId: ev.group.id, title, computed: now, summary: finalSummary, state, cause: cause?.kind ?? null, checks, hypotheses: hyps, dependencies, database, runtime, suspect, load, evidence: ev, injection, deeper: deep };
 }
 
 /** The anomaly group on an error group's route (open first, then the latest of the last 24 hours), to investigate it. */
@@ -446,6 +469,12 @@ export function investigationMarkdown(raw: Investigation, base = ''): string {
       if (s.error) L.push('', `Error: ${inlineCode(`${s.error.class ?? 'Error'}: ${String(s.error.message ?? '').slice(0, 200)}`)}`);
       if (s.context) L.push('', fence(s.context.lines.map((ln, i) => `${String(s.context!.start + i).padStart(4)}${s.context!.start + i === s.line ? ' ▶' : '  '} ${ln}`).join('\n'), 'ts'));
     } else L.push(`${s.why} (${s.confidence} confidence).`);
+  }
+  if (inv.deeper?.steps.length) {
+    L.push('', '## Went deeper', '', inv.deeper.why, '');
+    const sym = { found: '→', clear: '✓', no_data: '·' };
+    for (const st of inv.deeper.steps) L.push(`${st.after ? '  ' : ''}- ${sym[st.state]} **${st.question}** ${st.answer}${st.facts.length ? ` [${st.facts.join(', ')}]` : ''}`);
+    if (inv.deeper.conclusion) L.push('', `Conclusion (${inv.deeper.conclusion.confidence} confidence): ${inv.deeper.conclusion.text}`);
   }
   L.push('', '## Facts', '');
   for (const f of inv.evidence.facts) L.push(`- ${f.id}: ${f.text.replace(/\r?\n/g, ' ')}${f.link ? ` (${base}${f.link})` : ''}`);

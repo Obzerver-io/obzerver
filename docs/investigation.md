@@ -27,6 +27,20 @@ It is computed when opened (well under a second; cached for 30 s), from the data
 
 "Before" is the hour before the anomaly began (at least 15 minutes, at most an hour, as long as the anomaly).
 
+## Going deeper (0.31.2)
+
+The seven checks always run first. When they leave no clear cause, or stop at "the database" (a place, not a cause), the investigation follows the strongest finding with questions, each answer deciding the next one. It is rules in code, no AI, at most 8 steps, and every answer is a numbered fact the page and the assistant can cite. A question with no data to answer it says "no data" rather than guessing.
+
+| Finding | Questions it follows |
+| --- | --- |
+| A release around it | Is the version that served alongside it affected too? Hit alike: the release is ruled out. Only the new one: the release is confirmed. |
+| A query that adds time | More calls per request, or slower calls? More calls: since which release (an N+1 query a release brought in, or more data on the same code)? Slower calls: only in this route, or everywhere it runs? |
+| SQL Server waits | Which kind of wait grew (locks, disk, CPU, memory grants, the app reading results)? Lock waits: who held the locks → which traced request it was (by the session id its database spans carry) → did that route change? |
+
+On the page it is the **Went deeper** card, right under the verdict: each question under the answer that asked it, the conclusion at the end, and what was ruled out on the way. A high-confidence conclusion becomes the verdict. *Copy investigation for AI* carries the path too.
+
+![Went deeper: from lock waits to the route that holds the locks](screenshots/investigation-deeper.png)
+
 ## Hypotheses
 
 | Hypothesis | Validated when |
