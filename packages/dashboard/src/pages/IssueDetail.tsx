@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ShieldCheck, RefreshCw, Unlink } from 'lucide-react';
@@ -47,7 +48,7 @@ export default function IssueDetail() {
   const sourceLink = data.sourceType === 'error' ? `/errors/${data.sourceRef}` : data.sourceType === 'execution' ? `/executions/${data.sourceRef}` : data.sourceType === 'alert' ? '/alerts' : null;
   return (
     <div className="flex flex-col gap-4">
-      <Link to={link('/issues')} className="text-mute hover:text-ink text-[12px] -mb-2">← Issues</Link>
+      <Trail label={`#${data.id} ${data.title}`} fallback={[{ path: link('/issues'), label: 'Issues' }]} />
       <div className="flex items-start justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5"><span className="text-mute text-[19px]">#{data.id}</span><h1 className="text-[19px] font-semibold tracking-tight">{data.title}</h1></div>

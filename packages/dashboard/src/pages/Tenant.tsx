@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Building2 } from 'lucide-react';
 import { useApi } from '../lib/api';
@@ -72,7 +73,7 @@ function TenantPage() {
   const usersLink = link(`/users?tenant=${enc(id)}`);
   return (
     <div className="flex flex-col gap-4">
-      <Link to={link('/users')} className="text-mute hover:text-ink text-[12px] -mb-2">← Users</Link>
+      <Trail label={id} fallback={[{ path: link('/users?tab=tenants'), label: 'Tenants' }]} />
       <PageHeader icon={<Building2 size={18} />} title={<span className="inline-flex items-center gap-2">{id}<PlusTag /></span>}
         sub={guessed
           ? <span className="inline-flex items-center gap-1.5">Tenant <span className="text-[10.5px] text-mute border border-line rounded px-1 py-[0.5px]">email domain</span> requests without a tenant, from users <span className="mono">@{id}</span></span>

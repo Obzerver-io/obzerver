@@ -202,7 +202,9 @@ body { background: var(--color-bg); color: var(--color-ink); font-family: var(--
 
 /* 0.28.3: phones. Tables keep their columns and scroll inside their box (both ways), with the header row and the first
    column pinned; a log line puts its message on a line of its own; wide rows (the waterfall) scroll sideways. */
+.phone-only { display: none !important; }
 @media (max-width: 639px) {
+  .phone-only { display: inline-flex !important; }
   .tbl-phone { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; position: relative; }
   .tbl-phone .tbl { min-width: 100%; width: max-content; }
   .tbl-phone .tbl th, .tbl-phone .tbl td { white-space: nowrap; }

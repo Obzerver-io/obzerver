@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { useState } from 'react';
 import { useParams, Link, useSearchParams } from 'react-router-dom';
 import { useApi } from '../lib/api';
@@ -38,7 +39,7 @@ export default function UserSessions() {
   const toggle = (n: number) => { const next = new URLSearchParams(qs); if (n === open) next.delete('session'); else next.set('session', String(n)); setQs(next, { replace: true }); };
   return (
     <div className="flex flex-col gap-4 @5xl:w-4/5">
-      <Link to={link(`/users/${encodeURIComponent(id)}`)} className="text-mute hover:text-ink text-[12px] -mb-2">← {id}</Link>
+      <Trail label="Sessions" fallback={[{ path: link('/users'), label: 'Users' }, { path: link(`/users/${encodeURIComponent(id)}`), label: id }]} />
       <PageHeader title="Sessions" sub={<>{id} · {num(sessions.length)} {sessions.length === 1 ? 'session' : 'sessions'} in this window · a new session starts after 30 minutes without actions</>} right={head.data && <LastSeen ts={head.data.lastSeen} />} />
       <Card title="All sessions" sub="newest first · click a session to see its actions" pad={false}>
         {sessions.length === 0 ? <Empty title="No sessions in this window" /> : (

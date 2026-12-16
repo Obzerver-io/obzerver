@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, History, Repeat } from 'lucide-react';
@@ -39,7 +40,7 @@ export default function Operation() {
   const statuses = Object.entries(data.statuses as Record<string, number>).sort((a, b) => b[1] - a[1]);
   return (
     <div className="flex flex-col gap-4">
-      <Link to={link(isJob ? '/jobs' : '/requests')} className="text-mute hover:text-ink text-[12px] inline-flex items-center gap-1 -mb-2"><ChevronLeft size={13} />{isJob ? 'Jobs' : 'Requests'}</Link>
+      <Trail label={name} fallback={[{ path: link(isJob ? '/jobs' : '/requests'), label: isJob ? 'Jobs' : 'Requests' }]} />
       <PageHeader title={<OpName name={name} />} sub={<span>{service} · {isJob ? 'background job' : data.rpcCodes ? 'gRPC method' : 'HTTP route'}</span>} />
       <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
         <Stat label={isJob ? 'Runs' : 'Calls'} value={num(s.calls)} sub={`${num(s.rpm)} per min`} spark={pts.map((p: any) => p.count)} />

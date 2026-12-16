@@ -2,6 +2,16 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.31.0
+
+Breadcrumbs that follow the path you took.
+
+### Changed
+- **Breadcrumbs instead of a fixed back link:** every detail page (a route, a trace, an error, an issue, a query, an outbound call, a user, a tenant, sessions) shows the path you took to it, for example *Requests › GET /orders/:id › NotFoundError › Trace · GET /orders/:id*. Each crumb returns to that page as you left it, with its tab, filters and time range. Before, the back link always went to the section's list (*← Errors*), wherever you came from.
+  - A menu item starts a new path; going back to a crumb cuts the path there.
+  - A page opened from a link or a refresh starts from its section, as before.
+  - On a phone, just *‹ the previous page*.
+
 ## v0.30.5
 
 AI in Simple mode: what your app's LLM calls cost, whether they work, and what to do.

@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { useParams, Link } from 'react-router-dom';
 import { ChevronLeft, Globe } from 'lucide-react';
 import { useApi } from '../lib/api';
@@ -19,7 +20,7 @@ export default function OutboundDetail() {
   const win = useWin();
   const link = useLinkQS();
   const { data, error } = useApi<any>(`/api/outbound/${enc(id)}${win.q()}`, [win.tick, id]);
-  const back = <Link to={link('/queries?tab=http')} className="text-mute hover:text-ink text-[12px] inline-flex items-center gap-1 -mb-2"><ChevronLeft size={13} />Outbound HTTP</Link>;
+  const back = <Trail label={data?.host ?? 'Outbound call'} fallback={[{ path: link('/queries?tab=http'), label: 'Outbound HTTP' }]} />;
   if (error && (error as { status?: number }).status !== 404) return <ErrorBox error={error} />;
   if (error) {
     return (

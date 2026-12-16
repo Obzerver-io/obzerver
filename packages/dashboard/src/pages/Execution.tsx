@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Bot, ClipboardPlus, ExternalLink, Gauge, TriangleAlert, Lock, Sparkles } from 'lucide-react';
@@ -56,7 +57,7 @@ export default function Execution() {
 
   return (
     <div className="flex flex-col gap-4">
-      <Link to={link(opLink(e.kind, e.service, e.name))} className="text-mute hover:text-ink text-[12px] -mb-2">← {e.name}</Link>
+      <Trail label={`Trace · ${e.name}`} fallback={[{ path: link(e.kind === 'job' ? '/jobs' : '/requests'), label: e.kind === 'job' ? 'Jobs' : 'Requests' }, { path: link(opLink(e.kind, e.service, e.name)), label: e.name }]} />
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-3">

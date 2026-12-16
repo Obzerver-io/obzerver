@@ -16,7 +16,7 @@ const secret = (frame: unknown, sample = 'Login failed for maya password: [REDAC
 
 async function server() {
   const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, anomalyIntervalMs: 1e9, port: 0 });
-  const send = (p: Json) => srv.ingest({ sdk: { name: '@obzerver/node', version: '0.30.5' }, service: { id: 'auth', version: '2.0.0', instance: 'h:1' }, ...p } as never);
+  const send = (p: Json) => srv.ingest({ sdk: { name: '@obzerver/node', version: '0.31.0' }, service: { id: 'auth', version: '2.0.0', instance: 'h:1' }, ...p } as never);
   const groups = async () => (await srv.app.inject({ method: 'GET', url: `/api/secrets?from=${Date.now() - 3600e3}&to=${Date.now() + 60000}` })).json().groups as Json[];
   const detail = async (fp: string) => (await srv.app.inject({ method: 'GET', url: `/api/secrets/${fp}` })).json() as Json;
   return { srv, send, groups, detail };

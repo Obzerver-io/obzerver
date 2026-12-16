@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ClipboardPlus, CheckCircle2, EyeOff, RotateCcw, Microscope } from 'lucide-react';
 import { api, useApi } from '../lib/api';
@@ -28,7 +29,7 @@ export default function ErrorGroup() {
   };
   return (
     <div className="flex flex-col gap-4">
-      <Link to={link('/errors')} className="text-mute hover:text-ink text-[12px] -mb-2">← Errors</Link>
+      <Trail label={g.class} fallback={[{ path: link('/errors'), label: 'Errors' }]} />
       <div className="page-header flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">

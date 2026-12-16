@@ -1,3 +1,4 @@
+import { useTrailSections } from '../lib/trail';
 import { AskPanel } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
@@ -183,8 +184,20 @@ export function Wordmark({ size = 15 }: { size?: number }) {
   );
 }
 
+/** The section a menu page belongs to, for the first breadcrumb (0.31.0): /llm/spend → "LLM calls". */
+function sectionLabel(pathname: string, simple: boolean): string | null {
+  if (pathname === '/') return simple ? 'Home' : 'Overview';
+  const top = '/' + pathname.split('/')[1];
+  const items = simple ? SIMPLE_NAV : NAV.flatMap((g) => g.items);
+  const hit = items.find((it) => it.to === top);
+  if (hit) return hit.label;
+  const w = top.slice(1).replace(/-/g, ' ');
+  return w ? w[0].toUpperCase() + w.slice(1) : null;
+}
+
 export function Layout() {
   const { mode } = useMode();
+  useTrailSections((p) => sectionLabel(p, mode === 'simple'));
   if (!mode) return <div className="h-full flex items-center justify-center"><Spinner /></div>;
   return mode === 'simple' ? <SimpleLayout /> : <AdvancedLayout />;
 }

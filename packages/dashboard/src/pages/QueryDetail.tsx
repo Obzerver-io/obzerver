@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ChevronLeft, Database } from 'lucide-react';
 import { useApi } from '../lib/api';
@@ -18,7 +19,7 @@ export default function QueryDetail() {
   const win = useWin();
   const link = useLinkQS();
   const { data, error } = useApi<any>(`/api/queries/${enc(id)}${win.q()}`, [win.tick, id]);
-  const back = <Link to={link('/queries')} className="text-mute hover:text-ink text-[12px] inline-flex items-center gap-1 -mb-2"><ChevronLeft size={13} />Queries</Link>;
+  const back = <Trail label={data?.statement ? String(data.statement).replace(/\s+/g, ' ').slice(0, 60) : 'Query'} fallback={[{ path: link('/queries'), label: 'Queries' }]} />;
   if (error && (error as { status?: number }).status !== 404) return <ErrorBox error={error} />;
   if (error) {
     return (

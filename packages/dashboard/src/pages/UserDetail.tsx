@@ -1,3 +1,4 @@
+import { Trail } from '../lib/trail';
 import { qUnscoped } from '../components/Scope';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useApi } from '../lib/api';
@@ -20,7 +21,7 @@ export default function UserDetail() {
   const more = data.sessionCount > sessions.length;
   return (
     <div className="flex flex-col gap-4">
-      <Link to={link('/users')} className="text-mute hover:text-ink text-[12px] -mb-2">← Users</Link>
+      <Trail label={id} fallback={[{ path: link('/users'), label: 'Users' }]} />
       <PageHeader title={id} sub={data.tenants.length ? <span className="inline-flex items-center gap-1.5">tenant {data.tenants.map((t: string, i: number) => <span key={t}>{i > 0 && ', '}<Link to={tenantHref(t, data.tenantGuessed)} className="text-ink2 hover:text-ink underline decoration-dotted underline-offset-4">{t}</Link></span>)}{data.tenantGuessed && <span className="text-[10.5px] text-mute border border-line rounded px-1 py-[0.5px]">email domain</span>}</span> : undefined} right={<div className="flex items-center gap-3"><LastSeen ts={data.lastSeen} /><button type="button" className="btn" title="Every page narrowed to this user: requests, queries, errors, logs" onClick={() => { const l = link('/'); nav(`${l}${l.includes('?') ? '&' : '?'}user=${encodeURIComponent(id)}`); }}>See the dashboard as this user</button></div>} />
       <div className={`grid grid-cols-2 gap-3 ${data.rateLimited > 0 ? '@3xl:grid-cols-5' : '@3xl:grid-cols-4'}`}>
         <Stat label="Actions in window" value={num(data.actionCount)} />
