@@ -2,6 +2,20 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.31.3
+
+The investigation goes deeper in five more places.
+
+### Added
+- **Pool waits → who holds the connections:** the route with the most connection time per request × rate and its share of the total, then since which release it holds them longer, or how much more often it runs. *"GET /reports holds a database connection 4.2 s per request (200 ms before), 68% of all connection time: the pool runs out."*
+- **One tenant or user flooding the system:** whose share of calls jumped, on which route, and whether it is nearly all one user.
+- **A scheduled job running twice:** the same job starting on two instances within a minute, since the newer instance came up.
+- **A slower AI provider:** slower everywhere (the provider, with rate-limit hits) or only in this route (and whether it sends more input tokens).
+- **A starved .NET thread pool:** work waiting for a thread, and since which release.
+
+### Changed
+- The investigation also goes deeper when the seven checks stop at "more traffic", which, like "the database", names a place, not a cause.
+
 ## v0.31.2
 
 The investigation goes deeper: when the seven checks leave no clear cause, it follows the strongest finding.

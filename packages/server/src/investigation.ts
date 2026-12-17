@@ -412,9 +412,9 @@ function build(db: Db, ev: Evidence, now: number): Investigation {
   // 0.31.2: no clear cause yet → follow the strongest finding.
   const releaseHyp = hyps.find((h) => h.kind === 'release');
   const deep = deeper(db, { ev, routes, w, before, failingGroup, recentRelease, releaseState: releaseHyp?.state ?? null,
-    databaseValidated: hyps.some((h) => h.kind === 'database' && h.state === 'validated'), fact },
-    // "The database" names a place, not a cause: go on to which query, which wait, which session.
-    state === 'explained' && cause?.kind !== 'database');
+    databaseValidated: hyps.some((h) => h.kind === 'database' && h.state === 'validated'), loadValidated: hyps.some((h) => h.kind === 'load' && h.state === 'validated'), fact },
+    // "The database" and "more traffic" name a place, not a cause: go on to which query, which wait, whose traffic.
+    state === 'explained' && cause?.kind !== 'database' && cause?.kind !== 'load');
   if (deep.ruledOut.some((r) => r.startsWith('the release')) && releaseHyp && releaseHyp.state !== 'validated') {
     const st = deep.steps.find((x) => /, which served alongside .*, affected too\?$/.test(x.question))!;
     releaseHyp.state = 'invalidated'; releaseHyp.why = st.answer.replace(/^Yes: /, '').replace(/^./, (c) => c.toUpperCase()); releaseHyp.facts = [...releaseHyp.facts, ...st.facts];

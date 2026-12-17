@@ -5,6 +5,8 @@
 //                    more calls  → since which release? (an N+1 query a release brought in, or the data)
 //                    slower calls → slower only in this route, or everywhere it runs? (the database side)
 //   SQL Server     → which kind of wait grew? lock waits → who held the locks? → which request was it? → did that route change?
+//   0.31.3: pool waits → who holds the connections → since when; a tenant or user flooding → who, on what;
+//   a job running twice → since when; a slower LLM provider → everywhere or only here; a starved .NET thread pool.
 // Rules in code, no AI, at most MAX_STEPS steps. Every answer is a fact the page can show and the assistant can cite; a
 // question with no data to answer it says so instead of guessing.
 import type { Db } from './db.js';
@@ -36,6 +38,8 @@ export interface DeeperInput {
   recentRelease: { service: string; version: string; first: number } | undefined;
   releaseState: 'validated' | 'invalidated' | 'inconclusive' | null;
   databaseValidated: boolean;
+  /** 0.31.3: traffic went up (the load hypothesis held). */
+  loadValidated?: boolean;
   fact: (kind: Fact['kind'], text: string, link?: string) => string;
 }
 
@@ -201,6 +205,164 @@ export function deeper(db: Db, x: DeeperInput, explained: boolean): Deeper {
     }
   }
 
-  const why = steps.length ? 'The seven checks left no clear cause (or pointed only at the database), so the investigation followed the strongest finding.' : 'The seven checks left no clear cause, and no finding had a deeper question to follow.';
+  const svcs = [...new Set(x.routes.map((r) => r.service))];
+  const inSvc = svcs.map(() => '?').join(', ');
+  const mins = (win: Win) => Math.max(1, (win.to - win.from) / 60000);
+
+  // ---- 0.31.3: pool waits → who holds the connections?
+  const pool = x.ev.steps.flatMap((st) => st.changes.filter((c) => c.kind === 'pool').map((c) => ({ ...c, route: st.route, service: st.service }))).sort((a, b) => b.addedMs - a.addedMs)[0];
+  if (pool && svcs.length && steps.length < MAX_STEPS) {
+    // A connection is held from a request's first database call to the end of its last one.
+    const holds = (win: Win) => {
+      const per = new Map<string, { service: string; name: string; held: number; n: number }>();
+      for (const r of db.all<{ service: string; name: string; a: number; z: number }>(
+        `SELECT t.service, t.name, MIN(s.start) a, MAX(s.start + s.duration) z FROM spans s JOIN traces t ON t.id = s.trace_row
+         WHERE s.kind IN ('db', 'orm') AND t.sampled = 1 AND t.service IN (${inSvc}) AND t.ts >= ? AND t.ts <= ? GROUP BY t.id`, ...svcs, win.from, win.to)) {
+        const k = `${r.service}\u0000${r.name}`;
+        const e = per.get(k) ?? { service: r.service, name: r.name, held: 0, n: 0 };
+        e.held += Math.max(0, r.z - r.a); e.n++; per.set(k, e);
+      }
+      const calls = new Map(db.all<{ service: string; name: string; n: number }>(`SELECT service, name, COUNT(*) n FROM traces WHERE service IN (${inSvc}) AND ts >= ? AND ts <= ? GROUP BY service, name`, ...svcs, win.from, win.to).map((c) => [`${c.service}\u0000${c.name}`, c.n]));
+      return [...per.entries()].map(([k, e]) => ({ ...e, avg: e.held / e.n, total: (e.held / e.n) * (calls.get(k) ?? e.n), calls: calls.get(k) ?? e.n }));
+    };
+    const hd = holds(x.w), hb = holds(x.before);
+    const all = hd.reduce((a, r) => a + r.total, 0);
+    const top = hd.sort((a, b) => b.total - a.total)[0];
+    const q1 = `Requests in ${pool.route} wait ${fmtMs(pool.during.msPerCall)} for a database connection: who holds the connections?`;
+    if (!top || all <= 0) step(null, q1, 'no_data', 'No database calls were sampled in this time, so who held the connections is unknown.');
+    else {
+      const share = top.total / all;
+      const was = hb.find((r) => r.service === top.service && r.name === top.name);
+      const s1 = step(null, q1, share >= 0.3 ? 'found' : 'clear',
+        `${top.name} holds one ${fmtMs(top.avg)} per request${was ? ` (${fmtMs(was.avg)} before)` : ''}: ${pct(share)} of all connection time.`, 'database', opLink(top.service, top.name));
+      if (share >= 0.3) {
+        const longer = was && top.avg >= 2 * was.avg && top.avg - was.avg >= 50;
+        const moreRuns = was && top.calls / mins(x.w) >= 2 * (was.calls / mins(x.before));
+        if (longer) {
+          // Since which release does it hold them longer?
+          const pv = db.all<{ version: string; first: number; a: number; z: number }>(
+            `SELECT t.version, MIN(t.ts) first, MIN(s.start) a, MAX(s.start + s.duration) z FROM spans s JOIN traces t ON t.id = s.trace_row
+             WHERE s.kind IN ('db', 'orm') AND t.sampled = 1 AND t.service = ? AND t.name = ? AND t.ts >= ? AND t.ts <= ? AND t.version IS NOT NULL GROUP BY t.id`,
+            top.service, top.name, x.before.from, x.w.to);
+          const byV = new Map<string, { first: number; held: number; n: number }>();
+          for (const r of pv) { const e = byV.get(r.version) ?? { first: r.first, held: 0, n: 0 }; e.first = Math.min(e.first, r.first); e.held += r.z - r.a; e.n++; byV.set(r.version, e); }
+          const vs = [...byV.entries()].filter(([, e]) => e.n >= 5).sort((a, b) => a[1].first - b[1].first);
+          let jump: string | null = null;
+          for (let i = 1; i < vs.length; i++) if (vs[i][1].held / vs[i][1].n >= 2 * (vs[i - 1][1].held / vs[i - 1][1].n)) { jump = `${vs[i][0]}: ${fmtMs(vs[i][1].held / vs[i][1].n)} a request, ${fmtMs(vs[i - 1][1].held / vs[i - 1][1].n)} on ${vs[i - 1][0]}`; conclude(`${top.name} holds a database connection ${fmtMs(top.avg)} per request since ${vs[i][0]} (${fmtMs(vs[i - 1][1].held / vs[i - 1][1].n)} on ${vs[i - 1][0]}), ${pct(share)} of all connection time: the pool runs out.`, 'high'); break; }
+          if (jump) step(s1, 'Since which release does it hold them longer?', 'found', `${jump}.`, 'release', '/releases');
+          else {
+            step(s1, 'Since which release does it hold them longer?', vs.length >= 2 ? 'clear' : 'no_data', vs.length >= 2 ? 'Every version holds them about as long: what it does with them takes longer (slower queries, or a call made while a connection is open).' : 'Only one version ran in this time.');
+            conclude(`${top.name} holds a database connection ${fmtMs(top.avg)} per request (${fmtMs(was!.avg)} before), ${pct(share)} of all connection time: the pool runs out.`, 'high');
+          }
+        } else if (moreRuns) {
+          step(s1, `Does ${top.name} run more often?`, 'found', `Yes: ${r1(top.calls / mins(x.w))} per minute, ${r1(was!.calls / mins(x.before))} before.`, 'load', opLink(top.service, top.name));
+          conclude(`${top.name} runs ${r1((top.calls / mins(x.w)) / (was!.calls / mins(x.before)))}× as often and holds a connection ${fmtMs(top.avg)} each time: ${pct(share)} of all connection time, so the pool runs out.`, 'high');
+        } else conclude(`${top.name} holds the most connection time: ${fmtMs(top.avg)} per request, ${pct(share)} of the total.`, 'medium');
+      }
+    }
+  }
+
+  // ---- 0.31.3: one tenant or user flooding the system.
+  if (svcs.length && steps.length < MAX_STEPS && (x.loadValidated || !conclusion)) {
+    for (const col of ['tenant_id', 'user_id'] as const) {
+      const share = (win: Win) => {
+        const rows = db.all<{ k: string | null; n: number }>(`SELECT ${col} k, COUNT(*) n FROM traces WHERE service IN (${inSvc}) AND ts >= ? AND ts <= ? GROUP BY ${col}`, ...svcs, win.from, win.to);
+        const total = rows.reduce((a, r) => a + r.n, 0);
+        return { total, rows: rows.filter((r) => r.k).map((r) => ({ k: r.k!, n: r.n, share: total ? r.n / total : 0 })) };
+      };
+      const d = share(x.w), b = share(x.before);
+      if (!d.rows.length) continue;
+      const big = d.rows.sort((p, q) => q.n - p.n)[0];
+      const was = b.rows.find((r) => r.k === big.k)?.share ?? 0;
+      const who = col === 'tenant_id' ? 'tenant' : 'user';
+      const q = `Is one ${who} flooding the system?`;
+      if (big.share >= 0.3 && big.share >= 3 * Math.max(was, 0.01) && big.n >= 30) {
+        const s1 = step(null, q, 'found', `Yes: ${big.k} makes ${pct(big.share)} of the calls, ${pct(was)} before (${big.n} calls).`, 'load', col === 'tenant_id' ? `/tenants/${encodeURIComponent(big.k)}` : `/users/${encodeURIComponent(big.k)}`);
+        const on = db.get<{ name: string; n: number; u: string | null }>(
+          `SELECT name, COUNT(*) n, ${col === 'tenant_id' ? 'MAX(user_id)' : 'NULL'} u FROM traces WHERE service IN (${inSvc}) AND ${col} = ? AND ts >= ? AND ts <= ? GROUP BY name ORDER BY n DESC LIMIT 1`, ...svcs, big.k, x.w.from, x.w.to);
+        if (on) {
+          const by = col === 'tenant_id' ? db.get<{ u: string | null; n: number }>(`SELECT user_id u, COUNT(*) n FROM traces WHERE service IN (${inSvc}) AND tenant_id = ? AND ts >= ? AND ts <= ? GROUP BY user_id ORDER BY n DESC LIMIT 1`, ...svcs, big.k, x.w.from, x.w.to) : undefined;
+          const one = by && by.u && by.n >= 0.6 * big.n;
+          step(s1, 'On what?', 'found', `Mostly ${on.name} (${pct(on.n / big.n)} of ${big.k}'s calls)${one ? `, nearly all from one user, ${by!.u}` : ''}.`, 'load', opLink(svcs[0], on.name));
+          conclude(`${who === 'tenant' ? 'The tenant' : 'The user'} ${big.k} floods the system: ${pct(big.share)} of the calls (${pct(was)} before), mostly ${on.name}${one ? `, nearly all from ${by!.u}` : ''}.`, 'high');
+        }
+        break;
+      } else if (col === 'tenant_id' && x.loadValidated) {
+        step(null, q, 'clear', `No: the biggest, ${big.k}, makes ${pct(big.share)} of the calls (${pct(was)} before). The growth is spread out.`);
+        break;
+      }
+    }
+  }
+
+  // ---- 0.31.3: a job that runs twice (one run per instance, after a scale-up).
+  if (steps.length < MAX_STEPS && (x.loadValidated || x.databaseValidated || !conclusion)) {
+    const runs = (win: Win) => db.all<{ name: string; service: string; instance: string | null; ts: number }>("SELECT name, service, instance, ts FROM traces WHERE kind = 'job' AND ts >= ? AND ts <= ? ORDER BY name, ts", win.from, win.to);
+    const doubles = (rows: ReturnType<typeof runs>) => {
+      const out: Array<{ name: string; service: string; ts: number; instances: string[] }> = [];
+      for (let i = 0; i < rows.length; i++) {
+        const same = rows.filter((r, j) => j > i && r.name === rows[i].name && r.ts - rows[i].ts <= 60000 && r.instance && r.instance !== rows[i].instance);
+        if (same.length && !out.some((o) => o.name === rows[i].name && Math.abs(o.ts - rows[i].ts) <= 60000)) out.push({ name: rows[i].name, service: rows[i].service, ts: rows[i].ts, instances: [rows[i].instance ?? '?', ...same.map((r) => r.instance!)] });
+      }
+      return out;
+    };
+    const dd = doubles(runs(x.w)), db0 = doubles(runs(x.before));
+    const dup = dd.find((d) => !db0.some((b) => b.name === d.name));
+    if (dup) {
+      const at = new Date(dup.ts).toISOString().slice(11, 16);
+      const s1 = step(null, `Did a scheduled job run more than once?`, 'found', `Yes: ${dup.name} started on ${dup.instances.length} instances at ${at} UTC (${dup.instances.join(', ')}).`, 'load', `/operations/job/${encodeURIComponent(dup.service)}/${encodeURIComponent(dup.name)}`);
+      // Since when? The newest of those instances' first appearance.
+      const firsts = dup.instances.map((i) => db.get<{ f: number | null }>('SELECT MIN(ts) f FROM traces WHERE instance = ?', i)?.f ?? 0);
+      const newest = Math.max(...firsts);
+      const newInst = dup.instances[firsts.indexOf(newest)];
+      step(s1, 'Since when?', 'found', `Since ${new Date(newest).toISOString().slice(0, 16).replace('T', ' ')} UTC, when ${newInst} first appeared: each instance runs its own schedule.`, 'load');
+      conclude(`${dup.name} runs once per instance: ${dup.instances.length} runs at ${at} UTC since ${newInst} came up. Run scheduled jobs on one instance only (a lock or a leader).`, 'high');
+    }
+  }
+
+  // ---- 0.31.3: a slower LLM provider.
+  if (x.routes.length && steps.length < MAX_STEPS) {
+    const ops = x.routes.map((r) => r.name);
+    const q = (win: Win, here: boolean) => db.all<{ provider: string; n: number; d: number; tok: number | null; rl: number }>(
+      `SELECT provider, COUNT(*) n, AVG(duration) d, AVG(input_tokens) tok, SUM(status = 429) rl FROM llm_calls WHERE ts >= ? AND ts <= ? AND provider IS NOT NULL
+       AND ${here ? '' : 'NOT '}(operation IN (${ops.map(() => '?').join(', ')})) GROUP BY provider`, win.from, win.to, ...ops);
+    let hd: ReturnType<typeof q> = [], hb: ReturnType<typeof q> = [];
+    try { hd = q(x.w, true); hb = q(x.before, true); } catch { /* no LLM data */ }
+    const slow = hd.map((r) => ({ ...r, b: hb.find((p) => p.provider === r.provider) })).filter((r) => r.b && r.n >= 5 && r.d >= 1.5 * r.b.d && r.d - r.b.d >= 500).sort((a, b) => b.d - b.b!.d - (a.d - a.b!.d))[0];
+    if (slow) {
+      const s1 = step(null, `Did the AI calls in ${x.routes[0].name} get slower?`, 'found', `Yes: calls to ${slow.provider} take ${fmtMs(slow.d)}, ${fmtMs(slow.b!.d)} before${slow.rl ? `; ${slow.rl} hit its rate limit` : ''}.`, 'step', '/llm');
+      const od = q(x.w, false).find((r) => r.provider === slow.provider), ob = q(x.before, false).find((r) => r.provider === slow.provider);
+      if (od && ob && od.n >= 5) {
+        if (od.d >= 1.5 * ob.d) {
+          step(s1, 'Slower everywhere, or only here?', 'found', `Everywhere: ${slow.provider} answers other routes in ${fmtMs(od.d)} too (${fmtMs(ob.d)} before).`, 'dependency', '/llm');
+          conclude(`${slow.provider} got slower for every route: ${fmtMs(slow.d)} a call, ${fmtMs(slow.b!.d)} before. It is the provider, not your code.`, 'high');
+        } else {
+          const more = slow.tok && slow.b!.tok && slow.tok >= 1.5 * slow.b!.tok;
+          step(s1, 'Slower everywhere, or only here?', 'found', `Only here: other routes still get ${slow.provider} in ${fmtMs(od.d)}.${more ? ` This route sends more text: ${Math.round(slow.tok!)} input tokens a call, ${Math.round(slow.b!.tok!)} before.` : ''}`, 'step', '/llm');
+          conclude(more ? `${x.routes[0].name} sends ${slow.provider} more text: ${Math.round(slow.tok!)} input tokens a call (${Math.round(slow.b!.tok!)} before), so each call takes ${fmtMs(slow.d)}.` : `Calls to ${slow.provider} from ${x.routes[0].name} got slower (${fmtMs(slow.d)}, ${fmtMs(slow.b!.d)} before) while other routes did not.`, more ? 'high' : 'medium');
+        }
+      } else {
+        step(s1, 'Slower everywhere, or only here?', 'no_data', `No other route calls ${slow.provider}, so there is nothing to compare with.`);
+        conclude(`Calls to ${slow.provider} got slower: ${fmtMs(slow.d)}, ${fmtMs(slow.b!.d)} before.`, 'medium');
+      }
+    }
+  }
+
+  // ---- 0.31.3: a starved .NET thread pool.
+  if (svcs.length && steps.length < MAX_STEPS) {
+    const tp = (win: Win) => db.get<{ q: number | null; t: number | null; n: number }>(`SELECT AVG(tp_queue) q, AVG(tp_threads) t, COUNT(tp_queue) n FROM runtime WHERE service IN (${inSvc}) AND ts >= ? AND ts <= ?`, ...svcs, win.from, win.to);
+    let d: ReturnType<typeof tp>, b: ReturnType<typeof tp>;
+    try { d = tp(x.w); b = tp(x.before); } catch { d = undefined; b = undefined; }
+    if (d && d.n && d.q != null && d.q >= 10 && d.q >= 3 * Math.max(b?.q ?? 0, 1)) {
+      const s1 = step(null, 'Is the .NET thread pool starved?', 'found', `Yes: ${Math.round(d.q)} work items wait for a thread on average (${Math.round(b?.q ?? 0)} before)${d.t != null && b?.t != null ? `, and threads grew from ${Math.round(b.t)} to ${Math.round(d.t)}` : ''}.`, 'runtime', '/profiler');
+      // Since which release? The version the services ran when the queue first grew.
+      const first = db.get<{ ts: number | null }>(`SELECT MIN(ts) ts FROM runtime WHERE service IN (${inSvc}) AND tp_queue >= ? AND ts >= ?`, ...svcs, Math.max(10, d.q / 3), x.before.from);
+      const ver = first?.ts ? db.get<{ version: string | null; since: number | null }>(`SELECT version, (SELECT MIN(ts) FROM traces t2 WHERE t2.version = traces.version AND t2.service = traces.service) since FROM traces WHERE service IN (${inSvc}) AND ts <= ? AND version IS NOT NULL ORDER BY ts DESC LIMIT 1`, ...svcs, first.ts) : undefined;
+      const tied = ver?.version && ver.since != null && first?.ts != null && first.ts - ver.since <= 2 * 3600000;
+      step(s1, 'Since which release?', tied ? 'found' : 'clear', tied ? `${ver!.version}: the queue grew within ${Math.max(1, Math.round((first!.ts! - ver!.since!) / 60000))} min of it starting.` : `The queue grew on a version that had run fine before, so not a release.`, 'release', '/releases');
+      conclude(`The .NET thread pool is starved: ${Math.round(d.q)} work items wait for a thread${tied ? ` since ${ver!.version}` : ''}. Something blocks threads: usually sync-over-async (.Result, .Wait()) or blocking I/O.`, tied ? 'high' : 'medium');
+    }
+  }
+
+  const why = steps.length ? 'The seven checks left no clear cause (or pointed only at the database or at more traffic), so the investigation followed the strongest finding.' : 'The seven checks left no clear cause, and no finding had a deeper question to follow.';
   return { ran: true, why, steps, conclusion, ruledOut };
 }

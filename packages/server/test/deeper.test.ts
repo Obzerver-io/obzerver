@@ -12,12 +12,12 @@ let seq = 0;
 const now = Date.now();
 const start = now - 20 * 60000;
 
-interface Req { route?: string; version: string; ts: number; failed?: boolean; duration?: number; spans?: Array<{ name: string; kind?: string; ms: number; count?: number; session?: number; system?: string }> }
+interface Req { route?: string; version: string; ts: number; failed?: boolean; duration?: number; kind?: string; instance?: string; tenant?: string; user?: string; spans?: Array<{ name: string; kind?: string; ms: number; count?: number; session?: number; system?: string }> }
 function req(db: Db, r: Req): number {
   const traceId = (++seq).toString(16).padStart(32, '0');
   const route = r.route ?? 'GET /orders/:id';
-  const row = Number(db.run(`INSERT INTO traces(trace_id, service, version, instance, kind, name, status, duration, ts, failed, fingerprint, sampled, env)
-    VALUES(?, 'shop', ?, 'shop:1', 'http', ?, ?, ?, ?, ?, ?, 1, 'production')`, traceId, r.version, route, r.failed ? 500 : 200, r.duration ?? 40, r.ts, r.failed ? 1 : 0, r.failed ? 'fp-x' : null).lastId);
+  const row = Number(db.run(`INSERT INTO traces(trace_id, service, version, instance, kind, name, status, duration, ts, failed, fingerprint, sampled, env, tenant_id, user_id)
+    VALUES(?, 'shop', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'production', ?, ?)`, traceId, r.version, r.instance ?? 'shop:1', r.kind ?? 'http', route, r.failed ? 500 : 200, r.duration ?? 40, r.ts, r.failed ? 1 : 0, r.failed ? 'fp-x' : null, r.tenant ?? null, r.user ?? null).lastId);
   for (const s of r.spans ?? [])
     db.run(`INSERT INTO spans(trace_row, trace_id, service, name, kind, ts, start, duration, self, count, error, system, operation, session_id) VALUES(?, ?, 'shop', ?, ?, ?, 0, ?, ?, ?, 0, ?, ?, ?)`,
       row, traceId, s.name, s.kind ?? 'db', r.ts, s.ms, s.ms, s.count ?? 1, s.system ?? 'postgres', route, s.session ?? null);
@@ -121,4 +121,85 @@ test('negative: errors with no release, no database and no pattern to follow fin
   assert.equal(inv.deeper.steps.filter((s: Json) => s.state === 'found').length, 0);
   assert.match(inv.deeper.why, /no finding had a deeper question to follow|followed the strongest finding/);
   assert.doesNotMatch(inv.summary, /^Most likely/);
+});
+
+// ---- 0.31.3: five more paths.
+const concl = (inv: Json) => inv.deeper.conclusion?.text ?? `(none: ${inv.deeper.why}; ${inv.deeper.steps.map((s: Json) => s.question + ' → ' + s.answer).join(' | ')})`;
+
+test('pool waits: GET /reports holds the connections longer', () => {
+  const db = fresh();
+  for (let i = 0; i < 110; i++) {
+    const ts = start - 40 * 60000 + i * 20000;
+    req(db, { version: '1.4.0', ts, duration: 30, spans: [{ name: 'connection wait (postgres)', kind: 'pool', ms: 2 }, { name: 'SELECT * FROM orders WHERE id = ?', ms: 4 }] });
+    req(db, { route: 'GET /reports', version: '1.4.0', ts: ts + 5000, duration: 220, spans: [{ name: 'SELECT * FROM report_rows', ms: 200 }] });
+  }
+  for (let i = 0; i < 60; i++) {
+    const ts = start + i * 18000;
+    req(db, { version: '1.4.0', ts, duration: 900, spans: [{ name: 'connection wait (postgres)', kind: 'pool', ms: 850 }, { name: 'SELECT * FROM orders WHERE id = ?', ms: 4 }] });
+    req(db, { route: 'GET /reports', version: '1.4.0', ts: ts + 5000, duration: 4300, spans: [{ name: 'SELECT * FROM report_rows', ms: 4200 }] });
+  }
+  const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
+  const st = inv.deeper.steps.find((s: Json) => /who holds the connections\?$/.test(s.question));
+  assert.ok(st, concl(inv));
+  assert.equal(st.state, 'found');
+  assert.match(st.answer, /^GET \/reports holds one 4\.2 ?s per request \(200 ?ms before\)/);
+  assert.match(concl(inv), /^GET \/reports holds a database connection 4\.2 ?s per request/);
+  assert.equal(inv.deeper.conclusion.confidence, 'high');
+});
+
+test('one tenant floods the system: acme, mostly POST /export, from one user', () => {
+  const db = fresh();
+  for (let i = 0; i < 120; i++) req(db, { version: '1.4.0', ts: start - 40 * 60000 + i * 18000, tenant: i % 20 === 0 ? 'acme' : `t${i % 7}`, user: `u${i % 9}` });
+  for (let i = 0; i < 100; i++) req(db, { version: '1.4.0', ts: start + i * 6000, duration: 400, tenant: `t${i % 7}`, user: `u${i % 9}` });
+  for (let i = 0; i < 300; i++) req(db, { route: 'POST /export', version: '1.4.0', ts: start + i * 2000, duration: 400, tenant: 'acme', user: i % 10 ? 'bot@acme.io' : 'dana@acme.io' });
+  const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
+  assert.match(concl(inv), /^The tenant acme floods the system: 7\d% of the calls \([\d.]+% before\), mostly POST \/export, nearly all from bot@acme\.io/);
+  const on = inv.deeper.steps.find((s: Json) => s.question === 'On what?');
+  assert.ok(on.after, 'follows the flooding answer');
+});
+
+test('a scheduled job runs once per instance after a scale-up', () => {
+  const db = fresh();
+  for (let h = 0; h < 6; h++) req(db, { route: 'nightly-sync', kind: 'job', version: '1.4.0', ts: start - (6 - h) * 3600000, duration: 60000 });
+  for (let i = 0; i < 110; i++) req(db, { version: '1.4.0', ts: start - 40 * 60000 + i * 20000 });
+  req(db, { version: '1.4.0', instance: 'shop:2', ts: start - 4 * 60000 });
+  req(db, { route: 'nightly-sync', kind: 'job', version: '1.4.0', ts: start + 60000, duration: 60000 });
+  req(db, { route: 'nightly-sync', kind: 'job', version: '1.4.0', instance: 'shop:2', ts: start + 61000, duration: 60000 });
+  for (let i = 0; i < 50; i++) req(db, { version: '1.4.0', ts: start + i * 20000, duration: 600 });
+  const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
+  assert.match(concl(inv), /^nightly-sync runs once per instance: 2 runs at \d\d:\d\d UTC since shop:2 came up/);
+  const s = inv.deeper.steps.find((x: Json) => x.question === 'Since when?');
+  assert.match(s.answer, /when shop:2 first appeared/);
+});
+
+function llm(db: Db, op: string, ts: number, duration: number, tokens: number, status = 200) {
+  db.run(`INSERT INTO llm_calls(ts, service, operation, provider, model, duration, status, input_tokens) VALUES(?, 'shop', ?, 'openai', 'gpt-5', ?, ?, ?)`, ts, op, duration, status, tokens);
+}
+test('a slower LLM provider: only this route, because it sends more text', () => {
+  const db = fresh();
+  for (let i = 0; i < 110; i++) { const ts = start - 40 * 60000 + i * 20000; req(db, { version: '1.4.0', ts }); llm(db, 'GET /orders/:id', ts, 900, 1200); llm(db, 'POST /chat', ts, 800, 1000); }
+  for (let i = 0; i < 50; i++) { const ts = start + i * 20000; req(db, { version: '1.4.0', ts, duration: 4200 }); llm(db, 'GET /orders/:id', ts, 4000, 9000); llm(db, 'POST /chat', ts, 820, 1000); }
+  const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
+  const s = inv.deeper.steps.find((x: Json) => x.question === 'Slower everywhere, or only here?');
+  assert.ok(s, concl(inv));
+  assert.match(s.answer, /^Only here: other routes still get openai in 8\d\d ?ms\. This route sends more text: 9000 input tokens a call, 1\d{3} before\./);
+  assert.match(concl(inv), /^GET \/orders\/:id sends openai more text/);
+});
+test('a slower LLM provider everywhere: the provider, not the code', () => {
+  const db = fresh();
+  for (let i = 0; i < 110; i++) { const ts = start - 40 * 60000 + i * 20000; req(db, { version: '1.4.0', ts }); llm(db, 'GET /orders/:id', ts, 900, 1200); llm(db, 'POST /chat', ts, 800, 1000); }
+  for (let i = 0; i < 50; i++) { const ts = start + i * 20000; req(db, { version: '1.4.0', ts, duration: 4200 }); llm(db, 'GET /orders/:id', ts, 4000, 1200, i % 5 ? 200 : 429); llm(db, 'POST /chat', ts, 3900, 1000); }
+  const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
+  assert.match(concl(inv), /^openai got slower for every route: 4(\.0)? ?s a call, 9\d\d ?ms before/);
+  assert.match(inv.deeper.steps[0].answer, /10 hit its rate limit/);
+});
+
+test('a starved .NET thread pool since 2.0.0', () => {
+  const db = fresh();
+  for (let i = 0; i < 110; i++) req(db, { version: '1.9.0', ts: start - 40 * 60000 + i * 20000 });
+  for (let i = 0; i < 70; i++) req(db, { version: '2.0.0', ts: start - 5 * 60000 + i * 20000, duration: 2000 });
+  for (let t = start - 40 * 60000; t <= now; t += 15000)
+    db.run("INSERT INTO runtime(ts, service, instance, tp_queue, tp_threads) VALUES(?, 'shop', 'shop:1', ?, ?)", t, t < start - 4 * 60000 ? 1 : 45, t < start - 4 * 60000 ? 12 : 60);
+  const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
+  assert.match(concl(inv), /^The \.NET thread pool is starved: \d+ work items wait for a thread since 2\.0\.0/);
 });

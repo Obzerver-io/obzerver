@@ -27,19 +27,28 @@ It is computed when opened (well under a second; cached for 30 s), from the data
 
 "Before" is the hour before the anomaly began (at least 15 minutes, at most an hour, as long as the anomaly).
 
-## Going deeper (0.31.2)
+## Going deeper (0.31.2, more paths in 0.31.3)
 
-The seven checks always run first. When they leave no clear cause, or stop at "the database" (a place, not a cause), the investigation follows the strongest finding with questions, each answer deciding the next one. It is rules in code, no AI, at most 8 steps, and every answer is a numbered fact the page and the assistant can cite. A question with no data to answer it says "no data" rather than guessing.
+The seven checks always run first. When they leave no clear cause, or stop at "the database" or "more traffic" (a place, not a cause), the investigation follows the strongest finding with questions, each answer deciding the next one. It is rules in code, no AI, at most 8 steps, and every answer is a numbered fact the page and the assistant can cite. A question with no data to answer it says "no data" rather than guessing.
 
 | Finding | Questions it follows |
 | --- | --- |
 | A release around it | Is the version that served alongside it affected too? Hit alike: the release is ruled out. Only the new one: the release is confirmed. |
 | A query that adds time | More calls per request, or slower calls? More calls: since which release (an N+1 query a release brought in, or more data on the same code)? Slower calls: only in this route, or everywhere it runs? |
 | SQL Server waits | Which kind of wait grew (locks, disk, CPU, memory grants, the app reading results)? Lock waits: who held the locks → which traced request it was (by the session id its database spans carry) → did that route change? |
+| Waits for a pooled connection (0.31.3) | Who holds the connections? The route with the most connection time (from its first to its last database call, per request × how often it runs) and its share of the total. It holds them longer: since which release? It runs more often: how much more? |
+| More traffic, or no cause (0.31.3) | Is one tenant or user flooding the system (their share of calls at least tripled to 30%+)? On which route, and is it nearly all one user? |
+| Scheduled jobs (0.31.3) | Did a job start on two instances within a minute? Since when: the moment the newer instance first appeared (each instance runs its own schedule). |
+| AI calls (0.31.3) | Did the calls to an AI provider from this route get slower (and hit rate limits)? Slower everywhere: the provider. Only here: does this route send more text (input tokens)? |
+| .NET thread pool (0.31.3) | Is work waiting for a thread (the queue at least tripled, 10+)? Since which release? Usually sync-over-async (`.Result`, `.Wait()`) or blocking I/O. |
 
 On the page it is the **Went deeper** card, right under the verdict: each question under the answer that asked it, the conclusion at the end, and what was ruled out on the way. A high-confidence conclusion becomes the verdict. *Copy investigation for AI* carries the path too.
 
 ![Went deeper: from lock waits to the route that holds the locks](screenshots/investigation-deeper.png)
+
+![Went deeper: pool waits → the route that holds the connections](screenshots/investigation-deeper-pool.png)
+
+![Went deeper: more traffic → the tenant flooding the system](screenshots/investigation-deeper-tenant.png)
 
 ## Hypotheses
 
