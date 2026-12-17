@@ -2,6 +2,16 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.31.4
+
+Investigate a forecast before it happens.
+
+### Added
+- **Investigate on Forming cards** (`/forecasts/<id>/investigate`): questions by rules in code, each answer deciding the next. Memory: one instance or all, since which release, which route it grows with. Connection pool: who holds the connections, since which release, or more calls. Job backlog: more jobs, fewer workers or slower jobs, then which job and since which release. AI budget: who spends it faster, more calls or dearer calls (and a move to another model), since when. .NET thread pool: since which release, which route the queue follows. Errors: which route throws it, since which release.
+- **The likely cause on the card itself**, so the Forming tab says why before you open anything.
+- **Fix with AI on forecast cards** when the answer points at a route or a job: the conclusion, evidence, what was ruled out and what to look for. Withheld when the data holds text addressed to an AI.
+- `GET /api/forecasts/<id>/investigation` and the `get_forecast_investigation` MCP tool (44 tools with Plus).
+
 ## v0.31.3
 
 The investigation goes deeper in five more places.

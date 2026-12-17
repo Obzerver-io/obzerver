@@ -37,8 +37,8 @@ export interface InvestigationData {
   /** 0.31.2: the questions that followed the strongest finding, when the seven checks left no clear cause. */
   deeper?: Deeper;
 }
-interface DeepStep { id: string; after: string | null; question: string; answer: string; state: 'found' | 'clear' | 'no_data'; facts: string[]; link?: string }
-interface Deeper { ran: boolean; why: string; steps: DeepStep[]; conclusion: { text: string; confidence: 'high' | 'medium' } | null; ruledOut: string[] }
+export interface DeepStep { id: string; after: string | null; question: string; answer: string; state: 'found' | 'clear' | 'no_data'; facts: string[]; link?: string }
+export interface Deeper { ran: boolean; why: string; steps: DeepStep[]; conclusion: { text: string; confidence: 'high' | 'medium' } | null; ruledOut: string[] }
 
 const STATE = {
   explained: { kind: 'good' as const, text: 'Explained' },
@@ -151,13 +151,13 @@ export default function InvestigationPage() {
  * 0.31.2: the path the investigation took past the seven checks. Each question sits under the answer that asked it,
  * so the page reads top to bottom: "lock waits grew" → "session 58 held them" → "POST /reports/export" → "4× as often".
  */
-function DeeperCard({ d }: { d: Deeper }) {
+export function DeeperCard({ d, title = 'Went deeper' }: { d: Deeper; title?: string }) {
   const link = useLinkQS();
   const nav = useNavigate();
   const depth = (s: DeepStep): number => { let n = 0, cur = s; while (cur.after) { const p = d.steps.find((x) => x.id === cur.after); if (!p) break; n++; cur = p; } return n; };
   const ICON = { found: { Icon: ArrowRight, color: 'var(--color-brand)' }, clear: { Icon: CircleSlash, color: '#5fd38a' }, no_data: { Icon: CircleDashed, color: 'var(--color-mute)' } };
   return (
-    <Card title={<span className="inline-flex items-center gap-2"><Microscope size={14} className="text-brand" />Went deeper</span>} sub={d.why}>
+    <Card title={<span className="inline-flex items-center gap-2"><Microscope size={14} className="text-brand" />{title}</span>} sub={d.why}>
       <ol className="flex flex-col">
         {d.steps.map((s) => {
           const k = ICON[s.state];

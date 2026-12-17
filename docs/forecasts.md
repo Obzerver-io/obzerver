@@ -45,7 +45,24 @@ Ended forecasts are kept 90 days. Obzerver Free lists the last 7 days. ![Plus](h
 - **Anomalies → Forming**: one card per forecast. Each card has the trend and the line to the limit, when, how sure, why, and what to do. Below the cards are the ones that ended and what is watched, including what can't be forecast yet and why (for example *"20 min of steady memory data so far; needs 1 hour"* or *"no memory limit known"*).
 - **Simple mode**: *What's about to run out?* lists them in plain words, and a likely one due within a day goes on the to-do list. A forecast doesn't make the app "broken": it is a heads-up.
 - **Alerts**: a built-in *Forecasts* rule (in the app only, until you add email, Slack or a webhook). It notifies once, when a forecast is likely and due within 24 hours (both can be changed per rule), and again when it ends.
-- **MCP and Ask Obzeri**: `list_forecasts` (what is forming, when, how sure, why, and what can't be forecast yet). ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) `forecast_accuracy` returns the accuracy record. Ask *"Is anything about to run out?"*
+- **MCP and Ask Obzeri**: `list_forecasts` (what is forming, when, how sure, why, and what can't be forecast yet) and `get_forecast_investigation` (why, 0.31.4). ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) `forecast_accuracy` returns the accuracy record. Ask *"Is anything about to run out?"*
+
+## Investigating a forecast (0.31.4)
+
+A Forming card can be investigated before it happens: **Investigate** opens `/forecasts/<id>/investigate`, and the card shows the likely cause itself. Questions come from rules in code, no AI; each answer decides the next, and a question with no data says so instead of guessing.
+
+| Forecast | Questions |
+|---|---|
+| Memory | Only this instance, or every instance? Since which release? Which route does it grow with (memory added per quarter-hour against each route's calls)? |
+| Connection pool | Who holds the connections (per request × how often, share of all connection time)? Since which release does it hold them longer, or does it run more often? |
+| Job backlog | More jobs coming in, fewer workers, or each job slower? Slower: which job, since which release? |
+| AI budget | Who spends it faster (route, model, tenant, user; a route is preferred when it carries most of the rise)? More calls, or each call costs more, and did it move to another model? Since when, and did a release come up then? |
+| .NET thread pool | Since which release? Which route does the queue follow? |
+| Errors | Which route throws it? Since which release? Then the error's own investigation. |
+
+SLO, capacity and disk forecasts have no questions yet. When the answer points at a route or a job, **Fix with AI** (on the card and on the page) hands a coding agent the conclusion, the evidence, what was ruled out and what to look for; it is withheld when the data holds text addressed to an AI. `GET /api/forecasts/<id>/investigation` and the `get_forecast_investigation` MCP tool return the same.
+
+![Investigating a forecast: memory grows with GET /search since 2.0.0](screenshots/forecast-investigation.png)
 
 ## API
 

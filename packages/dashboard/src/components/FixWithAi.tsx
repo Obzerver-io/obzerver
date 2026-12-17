@@ -16,7 +16,7 @@ async function copy(t: string) {
   }
 }
 
-export function FixWithAi({ prompt }: { prompt: string }) {
+export function FixWithAi({ prompt, small }: { prompt: string; small?: boolean }) {
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -33,7 +33,7 @@ export function FixWithAi({ prompt }: { prompt: string }) {
   const item = 'w-full text-left flex items-start gap-2.5 px-3 py-2 rounded-md hover:bg-[#22222d] disabled:opacity-50 disabled:hover:bg-transparent';
   return (
     <div className="relative inline-flex" ref={ref}>
-      <button type="button" className="btn btn-primary btn-shimmer h-8" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}
+      <button type="button" className={`btn btn-primary btn-shimmer ${small ? 'h-7' : 'h-8'}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}
         title="Hand the fix to Claude Code, Cursor or any coding agent">
         {done ? <Check size={13} /> : <Sparkles size={13} />}{done === 'prompt' ? 'Prompt copied' : done === 'claude' ? 'Command copied' : 'Fix with AI'}
         <ChevronDown size={13} className={`transition-transform ${open ? 'rotate-180' : ''}`} />

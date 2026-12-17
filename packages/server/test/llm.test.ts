@@ -245,7 +245,7 @@ test('0.24.1: one-hour cache writes cost twice the input price; the rest of the 
   close(costOf(p, { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 400_000, cacheWrite1hTokens: 100_000 }), 0.6 * 2 + 0.3 * 2.5 + 0.1 * 4);
 });
 
-test('0.31.3: Simple mode AI page and Home line', async () => {
+test('0.31.4: Simple mode AI page and Home line', async () => {
   const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, port: 0 });
   const get = async (url: string) => (await srv.app.inject({ url })).json() as Json;
   assert.equal((await get('/api/simple/ai')).health, 'no_data', 'no LLM calls yet');
@@ -257,7 +257,7 @@ test('0.31.3: Simple mode AI page and Home line', async () => {
   for (let i = 0; i < 90; i++) call(now - 5 * 60e3 - i * 20e3);
   for (let i = 0; i < 10; i++) call(now - 4 * 60e3 - i * 1000, { status: 429, error: '429 rate_limit_error: too many requests', inputTokens: null, outputTokens: null, ttftMs: null });
   await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'k' }, payload: {
-    sdk: { name: '@obzerver/node', version: '0.31.3' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1' }, errors: [], logs: [], runtime: [], metrics: [], llm,
+    sdk: { name: '@obzerver/node', version: '0.31.4' }, service: { id: 'bot', version: '1.0.0', instance: 'h:1' }, errors: [], logs: [], runtime: [], metrics: [], llm,
     traces: [{ traceId: '1'.repeat(32), spanId: '1'.repeat(16), parentSpanId: null, kind: 'http', name: 'POST /chat', method: 'POST', route: '/chat', path: '/chat', status: 200, ts: now - 60e3, duration: 900,
       userId: null, failed: false, errorClass: null, fingerprint: null, errorMessage: null, queue: null, queueWait: null, attempt: null, sampled: false, spans: [] }] } });
   const a = await get(`/api/simple/ai?range=${3600e3}`);

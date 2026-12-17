@@ -58,6 +58,32 @@ const WAIT_KIND: Array<{ kind: 'lock' | 'io' | 'cpu' | 'memory' | 'network'; lab
   { kind: 'network', label: 'waits on the app reading results', test: /^ASYNC_NETWORK_IO/ },
 ];
 
+/** 0.31.3: per route, how long a request holds a database connection (its first to its last database call), and how much in all. */
+export function connectionHolds(db: Db, svcs: string[], win: Win) {
+  const inSvc = svcs.map(() => '?').join(', ');
+  const per = new Map<string, { service: string; name: string; held: number; n: number }>();
+  for (const r of db.all<{ service: string; name: string; a: number; z: number }>(
+    `SELECT t.service, t.name, MIN(s.start) a, MAX(s.start + s.duration) z FROM spans s JOIN traces t ON t.id = s.trace_row
+     WHERE s.kind IN ('db', 'orm') AND t.sampled = 1 AND t.service IN (${inSvc}) AND t.ts >= ? AND t.ts <= ? GROUP BY t.id`, ...svcs, win.from, win.to)) {
+    const k = `${r.service}\u0000${r.name}`;
+    const e = per.get(k) ?? { service: r.service, name: r.name, held: 0, n: 0 };
+    e.held += Math.max(0, r.z - r.a); e.n++; per.set(k, e);
+  }
+  const calls = new Map(db.all<{ service: string; name: string; n: number }>(`SELECT service, name, COUNT(*) n FROM traces WHERE service IN (${inSvc}) AND ts >= ? AND ts <= ? GROUP BY service, name`, ...svcs, win.from, win.to).map((c) => [`${c.service}\u0000${c.name}`, c.n]));
+  return [...per.entries()].map(([k, e]) => ({ ...e, avg: e.held / e.n, total: (e.held / e.n) * (calls.get(k) ?? e.n), calls: calls.get(k) ?? e.n }));
+}
+
+/** 0.31.3: how long one route holds a connection per request, per version, oldest version first (5+ requests each). */
+export function holdsByVersion(db: Db, service: string, name: string, win: Win): Array<[string, { first: number; held: number; n: number }]> {
+  const pv = db.all<{ version: string; first: number; a: number; z: number }>(
+    `SELECT t.version, MIN(t.ts) first, MIN(s.start) a, MAX(s.start + s.duration) z FROM spans s JOIN traces t ON t.id = s.trace_row
+     WHERE s.kind IN ('db', 'orm') AND t.sampled = 1 AND t.service = ? AND t.name = ? AND t.ts >= ? AND t.ts <= ? AND t.version IS NOT NULL GROUP BY t.id`,
+    service, name, win.from, win.to);
+  const byV = new Map<string, { first: number; held: number; n: number }>();
+  for (const r of pv) { const e = byV.get(r.version) ?? { first: r.first, held: 0, n: 0 }; e.first = Math.min(e.first, r.first); e.held += r.z - r.a; e.n++; byV.set(r.version, e); }
+  return [...byV.entries()].filter(([, e]) => e.n >= 5).sort((a, b) => a[1].first - b[1].first);
+}
+
 export function deeper(db: Db, x: DeeperInput, explained: boolean): Deeper {
   if (explained) return { ran: false, why: 'The seven checks found a clear cause.', steps: [], conclusion: null, ruledOut: [] };
   const steps: DeepStep[] = [];
@@ -213,18 +239,7 @@ export function deeper(db: Db, x: DeeperInput, explained: boolean): Deeper {
   const pool = x.ev.steps.flatMap((st) => st.changes.filter((c) => c.kind === 'pool').map((c) => ({ ...c, route: st.route, service: st.service }))).sort((a, b) => b.addedMs - a.addedMs)[0];
   if (pool && svcs.length && steps.length < MAX_STEPS) {
     // A connection is held from a request's first database call to the end of its last one.
-    const holds = (win: Win) => {
-      const per = new Map<string, { service: string; name: string; held: number; n: number }>();
-      for (const r of db.all<{ service: string; name: string; a: number; z: number }>(
-        `SELECT t.service, t.name, MIN(s.start) a, MAX(s.start + s.duration) z FROM spans s JOIN traces t ON t.id = s.trace_row
-         WHERE s.kind IN ('db', 'orm') AND t.sampled = 1 AND t.service IN (${inSvc}) AND t.ts >= ? AND t.ts <= ? GROUP BY t.id`, ...svcs, win.from, win.to)) {
-        const k = `${r.service}\u0000${r.name}`;
-        const e = per.get(k) ?? { service: r.service, name: r.name, held: 0, n: 0 };
-        e.held += Math.max(0, r.z - r.a); e.n++; per.set(k, e);
-      }
-      const calls = new Map(db.all<{ service: string; name: string; n: number }>(`SELECT service, name, COUNT(*) n FROM traces WHERE service IN (${inSvc}) AND ts >= ? AND ts <= ? GROUP BY service, name`, ...svcs, win.from, win.to).map((c) => [`${c.service}\u0000${c.name}`, c.n]));
-      return [...per.entries()].map(([k, e]) => ({ ...e, avg: e.held / e.n, total: (e.held / e.n) * (calls.get(k) ?? e.n), calls: calls.get(k) ?? e.n }));
-    };
+    const holds = (win: Win) => connectionHolds(db, svcs, win);
     const hd = holds(x.w), hb = holds(x.before);
     const all = hd.reduce((a, r) => a + r.total, 0);
     const top = hd.sort((a, b) => b.total - a.total)[0];
@@ -240,13 +255,7 @@ export function deeper(db: Db, x: DeeperInput, explained: boolean): Deeper {
         const moreRuns = was && top.calls / mins(x.w) >= 2 * (was.calls / mins(x.before));
         if (longer) {
           // Since which release does it hold them longer?
-          const pv = db.all<{ version: string; first: number; a: number; z: number }>(
-            `SELECT t.version, MIN(t.ts) first, MIN(s.start) a, MAX(s.start + s.duration) z FROM spans s JOIN traces t ON t.id = s.trace_row
-             WHERE s.kind IN ('db', 'orm') AND t.sampled = 1 AND t.service = ? AND t.name = ? AND t.ts >= ? AND t.ts <= ? AND t.version IS NOT NULL GROUP BY t.id`,
-            top.service, top.name, x.before.from, x.w.to);
-          const byV = new Map<string, { first: number; held: number; n: number }>();
-          for (const r of pv) { const e = byV.get(r.version) ?? { first: r.first, held: 0, n: 0 }; e.first = Math.min(e.first, r.first); e.held += r.z - r.a; e.n++; byV.set(r.version, e); }
-          const vs = [...byV.entries()].filter(([, e]) => e.n >= 5).sort((a, b) => a[1].first - b[1].first);
+          const vs = holdsByVersion(db, top.service, top.name, { from: x.before.from, to: x.w.to });
           let jump: string | null = null;
           for (let i = 1; i < vs.length; i++) if (vs[i][1].held / vs[i][1].n >= 2 * (vs[i - 1][1].held / vs[i - 1][1].n)) { jump = `${vs[i][0]}: ${fmtMs(vs[i][1].held / vs[i][1].n)} a request, ${fmtMs(vs[i - 1][1].held / vs[i - 1][1].n)} on ${vs[i - 1][0]}`; conclude(`${top.name} holds a database connection ${fmtMs(top.avg)} per request since ${vs[i][0]} (${fmtMs(vs[i - 1][1].held / vs[i - 1][1].n)} on ${vs[i - 1][0]}), ${pct(share)} of all connection time: the pool runs out.`, 'high'); break; }
           if (jump) step(s1, 'Since which release does it hold them longer?', 'found', `${jump}.`, 'release', '/releases');

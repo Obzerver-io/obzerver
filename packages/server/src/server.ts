@@ -22,6 +22,7 @@ import * as F from './forecasts.js';
 import * as C from './correlate.js';
 import * as I from './investigate.js';
 import * as INV from './investigation.js';
+import * as FI from './forecast-investigation.js';
 import * as DS from './dbservers.js';
 import * as LLM from './llm.js';
 import { FEATURES, addFeatures, type FeatureContext, type ServerFeature } from './features/index.js';
@@ -354,7 +355,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   otlpTimer.unref();
   app.addHook('onClose', async () => { await reader.close(); });
   app.addHook('preClose', async () => { clearInterval(otlpTimer); await flushOtlp(true); });
-  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, forecasts: F, correlate: C, investigate: I, investigation: INV, dbservers: DS, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
+  const MODULES = { queries: Q, simple: S, history: H, anomalies: A, forecasts: F, correlate: C, investigate: I, investigation: INV, forecastInvestigation: FI, dbservers: DS, llm: LLM, maintenance: { retention, pruneSpanTrees } } as const;
   /** 0.28.1: Obzerver Plus's read modules (name → path), imported on first use here and in the read worker. */
   const extModules = new Map<string, { path: string; load: () => Promise<Record<string, unknown>>; mod?: Promise<Record<string, unknown>> }>();
   const read = <T = any>(module: keyof typeof MODULES | (string & {}), fn: string, ...args: unknown[]): Promise<T> => {
@@ -1171,6 +1172,13 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/errors/fixes', async (req) => await read('investigate', 'latestFixes', w(req.query)));
   // 0.30.0: forecasts. Forming ones and what ended in the last 7 days (Obzerver Plus: the accuracy record and 90 days).
   app.get<WQ>('/api/forecasts', async (req) => await read('forecasts', 'forecasts', { service: req.query.service || null }));
+  // 0.31.4: investigate a forecast before it happens: questions by rules in code, and Fix with AI when it points at code.
+  app.get<{ Params: { id: string } }>('/api/forecasts/:id/investigation', async (req, reply) => {
+    const inv = await read<FI.ForecastInvestigation | null>('forecastInvestigation', 'investigateForecast', Number(req.params.id));
+    if (!inv) return reply.code(404).send({ error: 'No such forecast' });
+    const base = originOf(req, config.publicUrl) ?? '';
+    return { ...inv, markdown: FI.forecastInvestigationMarkdown(inv), fixPrompt: FI.forecastFixPrompt(inv, base) };
+  });
   app.post<{ Params: { id: string } }>('/api/forecasts/:id/dismiss', async (req, reply) => {
     const f = F.dismiss(db, Number(req.params.id), userOf(req)?.name ?? null);
     if (!f) return notFound(reply);

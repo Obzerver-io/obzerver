@@ -3,7 +3,8 @@
 // and the accuracy record (Obzerver Plus).
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bug, Check, Cpu, Database, EyeOff, Gem, HardDrive, Hourglass, Layers, ListOrdered, MemoryStick, Rocket, Target, Wallet, X } from 'lucide-react';
+import { Bug, Check, Cpu, Database, EyeOff, Gem, HardDrive, Hourglass, Layers, ListOrdered, MemoryStick, Microscope, Rocket, Target, Wallet, X } from 'lucide-react';
+import { FixWithAi } from './FixWithAi';
 import { api, useApi } from '../lib/api';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { Can } from '../lib/auth';
@@ -97,8 +98,14 @@ function Confidence({ f }: { f: Forecast }) {
   );
 }
 
+/** 0.31.4: the kinds a forecast investigation has questions for. */
+export const INVESTIGABLE: ForecastKind[] = ['memory', 'threadpool', 'pool', 'backlog', 'llm_budget', 'errors'];
+
 export function ForecastCard({ f, focus, onChanged }: { f: Forecast; focus?: boolean; onChanged?: () => void }) {
   const link = useLinkQS();
+  // 0.31.4: the likely cause on the card itself, and Fix with AI when it points at a route or a job.
+  const canInvestigate = f.state === 'forming' && INVESTIGABLE.includes(f.kind);
+  const inv = useApi<{ conclusion: { text: string; confidence: 'high' | 'medium' } | null; fixPrompt: string | null }>(canInvestigate ? `/api/forecasts/${f.id}/investigation` : null, [f.id, f.eta]);
   const Icon = KIND_ICON[f.kind];
   const [busy, setBusy] = useState(false);
   const dismiss = async () => {
@@ -131,7 +138,15 @@ export function ForecastCard({ f, focus, onChanged }: { f: Forecast; focus?: boo
         <div><div className="text-mute text-[11px] uppercase tracking-wide mb-1">Why</div><div className="text-ink2">{f.basis}</div></div>
         <div><div className="text-mute text-[11px] uppercase tracking-wide mb-1">What to do</div><div className="text-ink2">{f.action}</div></div>
       </div>
+      {inv.data?.conclusion && (
+        <div className="flex items-start gap-2 text-[12.5px] rounded-lg border px-3 py-2" style={{ borderColor: `color-mix(in srgb, ${inv.data.conclusion.confidence === 'high' ? '#5fd38a' : '#f0b45a'} 30%, transparent)`, background: `color-mix(in srgb, ${inv.data.conclusion.confidence === 'high' ? '#5fd38a' : '#f0b45a'} 7%, transparent)` }}>
+          <Microscope size={13} className="shrink-0 mt-[2px]" style={{ color: inv.data.conclusion.confidence === 'high' ? '#5fd38a' : '#f0b45a' }} />
+          <span className="text-ink"><b className="font-semibold">{inv.data.conclusion.confidence === 'high' ? 'Cause' : 'Likely cause'}:</b> {inv.data.conclusion.text}</span>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
+        {canInvestigate && <Link className="btn h-7" to={link(`/forecasts/${f.id}/investigate`)}><Microscope size={13} />Investigate</Link>}
+        {inv.data?.fixPrompt && <FixWithAi prompt={inv.data.fixPrompt} small />}
         <Link className="btn h-7" to={link(f.link)}>{f.kind === 'memory' || f.kind === 'capacity' || f.kind === 'threadpool' ? 'Open the profiler' : f.kind === 'pool' ? 'Open queries' : f.kind === 'backlog' ? 'Open jobs' : f.kind === 'llm_budget' ? 'See who spends it' : f.kind === 'errors' ? 'Open the error' : f.kind === 'disk' ? 'Data retention' : 'Open SLOs'}</Link>
         {f.anomalyId != null && <Link className="btn h-7" to={link(`/anomalies?id=${f.anomalyId}`)}>The anomaly it became</Link>}
         <Can perm="data.triage"><button type="button" className="btn btn-ghost h-7 ml-auto" disabled={busy} onClick={dismiss} title="Hide it for 24 hours (counted as dismissed in the accuracy record)"><EyeOff size={13} />Dismiss</button></Can>

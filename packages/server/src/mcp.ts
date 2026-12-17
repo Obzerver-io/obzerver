@@ -13,6 +13,7 @@ import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 import { anomalyGroups } from './correlate.js';
 import { forecastsForAi } from './forecasts.js';
+import { investigateForecast, forecastInvestigationMarkdown, forecastFixPrompt } from './forecast-investigation.js';
 import { investigation, investigationMarkdown, fixPrompt } from './investigation.js';
 import { DATA_NOTICE, cleanValue, scanValue, signalNotice } from './untrusted.js';
 import { anomalyStandsOutById, errorStandsOut, evidence, releaseFix, releaseFixes } from './investigate.js';
@@ -225,6 +226,12 @@ const CORE_TOOLS: Tool[] = [
     description: 'Forecasts: what is heading for a limit before it gets there: an instance running out of memory (heap or container limit), a connection pool whose waits are growing toward a second, an SLO whose error budget runs out at the current burn, an app whose busiest hours approach 90% CPU day after day. Each: when (in, at), how sure (likely or possible), now vs the limit, why (the trend it is based on) and what to do. notYet lists what can\'t be forecast yet and why (too little data, no memory limit known). Use it for "will anything break?", "is something about to run out?", capacity questions, and before a deploy or a weekend.',
     inputSchema: schema({}),
     run: (db) => forecastsForAi(db),
+  },
+  {
+    name: 'get_forecast_investigation',
+    description: 'Why a forecast (id from list_forecasts) is heading for its limit, before it gets there, as Markdown: questions answered from the data by rules (memory: one instance or all, since which release, which route it grows with; connection pool: who holds the connections; job backlog: more jobs, fewer workers or slower jobs; AI budget: who spends it, more calls or dearer calls, since when; thread pool; errors), the conclusion, what was ruled out, and numbered facts. When it points at a route or job, fixPrompt says what to change to prevent it.',
+    inputSchema: schema({ id: { type: 'number', description: 'From list_forecasts' } }, ['id']),
+    run: (db, a) => { const inv = investigateForecast(db, Number(a.id)); return inv ? { markdown: forecastInvestigationMarkdown(inv), summary: inv.summary, fixPrompt: forecastFixPrompt(inv) } : { error: 'No such forecast' }; },
   },
   {
     name: 'investigate_anomaly',
