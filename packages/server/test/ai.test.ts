@@ -75,7 +75,17 @@ test('Anthropic: tools run against the project, the answer is verified before it
   const base = await model.listen();
 
   await t.test('settings: not configured, then saved with a masked key', async () => {
-    assert.deepEqual((await req('GET', '/api/settings/ai')).json(), { configured: false });
+    assert.deepEqual((await req('GET', '/api/settings/ai')).json(), { configured: false, keepLookingAuto: false });
+    // 0.31.5: Let AI keep looking needs the connection; running it on its own is off until turned on.
+    const look = await req('POST', '/api/anomalies/groups/1/investigation/keep-looking');
+    assert.equal(look.status, 400);
+    assert.match(look.json().error, /^Connect AI first/);
+    // Running it on its own is part of Obzerver Plus; turning it off is always allowed.
+    const auto = await req('PUT', '/api/settings/ai/keep-looking', { auto: true });
+    assert.equal(auto.status, 402);
+    assert.equal(auto.json().plus, 'keep-looking');
+    assert.equal((await req('GET', '/api/settings/ai')).json().keepLookingAuto, false);
+    assert.deepEqual((await req('PUT', '/api/settings/ai/keep-looking', { auto: false })).json(), { auto: false });
     const ask = await req('POST', '/api/ai/ask', { question: 'hi' });
     assert.equal(ask.status, 400);
     assert.match(ask.json().error, /not set up/);

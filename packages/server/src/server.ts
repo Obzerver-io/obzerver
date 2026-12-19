@@ -23,6 +23,7 @@ import * as C from './correlate.js';
 import * as I from './investigate.js';
 import * as INV from './investigation.js';
 import * as FI from './forecast-investigation.js';
+import { keepLooking, type KeepLooking } from './keep-looking.js';
 import * as DS from './dbservers.js';
 import * as LLM from './llm.js';
 import { FEATURES, addFeatures, type FeatureContext, type ServerFeature } from './features/index.js';
@@ -1163,7 +1164,42 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (!inv) return reply.code(404).send({ error: 'No such anomaly group' });
     const base = originOf(req, config.publicUrl) ?? '';
     // 0.26.1: fixPrompt (when the suspect is specific enough) is what Fix with AI copies or opens in Cursor.
-    return { ...inv, markdown: INV.investigationMarkdown(inv, base), fixPrompt: INV.fixPrompt(inv, base), fixBlocked: INV.fixBlocked(inv) };
+    const look = savedLook(inv.groupId);
+    const md = INV.investigationMarkdown(inv, base) + (look ? lookMarkdown(look) : '');
+    return { ...inv, markdown: md, fixPrompt: INV.fixPrompt(inv, base), fixBlocked: INV.fixBlocked(inv),
+      keepLooking: { connected: !!aiConfig(root)?.model, auto: plan.isPlus() && getSetting(root, 'ai_keep_looking_auto') === '1', offered: !inv.deeper.conclusion && inv.state !== 'explained', blocked: inv.injection.length ? 'The data holds text addressed to an AI, so AI stays out of this one.' : null, result: look } };
+  });
+  // 0.31.5: "Let AI keep looking". One run per click (or on its own when the setting is on), saved with the group.
+  const lookTable = () => db.exec('CREATE TABLE IF NOT EXISTS ai_looks (group_id INTEGER PRIMARY KEY, computed INTEGER NOT NULL, result TEXT NOT NULL)');
+  const savedLook = (id: number): KeepLooking | null => {
+    try { lookTable(); const r = db.get<{ result: string }>('SELECT result FROM ai_looks WHERE group_id = ?', id); return r ? JSON.parse(r.result) as KeepLooking : null; } catch { return null; }
+  };
+  const lookMarkdown = (l: KeepLooking) => ['', '', '## AI kept looking', '', `Checks chosen by ${l.model}; every answer comes from the data.`, '',
+    ...l.steps.map((x) => `- [${x.id}] **${x.question}** ${x.answer} (${x.state})`),
+    ...(l.conclusion ? ['', `**Likely (checked against the data):** ${l.conclusion.text} (${l.conclusion.cites.join(', ')})`] : ['', 'No cause found.'])].join('\n');
+  app.post<{ Params: { id: string } }>('/api/anomalies/groups/:id/investigation/keep-looking', async (req, reply) => {
+    const cfg = aiConfig(root);
+    if (!cfg?.model) return reply.code(400).send({ error: 'Connect AI first: Integrations → Ask Obzeri.' });
+    const inv = await read<INV.Investigation | null>('investigation', 'investigation', Number(req.params.id));
+    if (!inv) return reply.code(404).send({ error: 'No such anomaly group' });
+    if (inv.injection.length) return reply.code(409).send({ error: 'The data holds text addressed to an AI, so AI stays out of this one.' });
+    if (inv.deeper.conclusion || inv.state === 'explained') return reply.code(409).send({ error: 'The rules already found a cause.' });
+    const session = cookieToken(req.headers.cookie);
+    const asker = userOf(req);
+    const block = aiMeter.check(asker ? `u:${asker.id}` : session ? `s:${crypto.createHash('sha256').update(session).digest('hex').slice(0, 24)}` : `ip:${req.ip}`, Date.now(), asker?.id ?? null);
+    if (block) { if (block.retryAfter) reply.header('retry-after', String(block.retryAfter)); return reply.code(block.status).send({ error: block.error, limit: block.kind }); }
+    if (aiMeter.overBudget()) return reply.code(429).send({ error: 'This month\'s AI budget is used up.' });
+    const project = currentProjectSlug();
+    const ac = new AbortController();
+    reply.raw.on('close', () => { if (!reply.raw.writableEnded) ac.abort(); });
+    const look = await keepLooking(db, cfg, inv, { signal: ac.signal, onTokens: (t, first) => aiMeter.record(project, cfg.model, t, first, Date.now(), asker?.id ?? null) });
+    if (look.stopped !== 'error') { lookTable(); db.run('INSERT OR REPLACE INTO ai_looks(group_id, computed, result) VALUES(?, ?, ?)', inv.groupId, look.computed, JSON.stringify(look)); }
+    return look;
+  });
+  // Running it on its own is part of Obzerver Plus; the button stays Free.
+  app.put<{ Body: { auto?: boolean } }>('/api/settings/ai/keep-looking', async (req, reply) => {
+    if (req.body?.auto && !plan.isPlus()) return reply.code(402).send({ error: 'Running Let AI keep looking on its own is part of Obzerver Plus: Settings → Plus. The button stays free.', plus: 'keep-looking' });
+    setSetting(root, 'ai_keep_looking_auto', req.body?.auto ? '1' : '0'); return { auto: !!req.body?.auto };
   });
   app.get<{ Params: { fp: string } }>('/api/errors/:fp/investigation', async (req) => ({ group: await read('investigation', 'groupForError', req.params.fp) }));
   app.get<{ Params: { id: string } }>('/api/anomalies/:id/standsout', async (req, reply) => await read('investigate', 'anomalyStandsOutById', Number(req.params.id)) ?? notFound(reply));
@@ -1517,7 +1553,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   });
 
   // ---------------------------------------------------------------- Ask Obzeri (server-wide model settings)
-  app.get('/api/settings/ai', async () => publicAiConfig(root));
+  app.get('/api/settings/ai', async () => ({ ...publicAiConfig(root), keepLookingAuto: plan.isPlus() && getSetting(root, 'ai_keep_looking_auto') === '1' }));
   app.put<{ Body: AiInput | null }>('/api/settings/ai', async (req, reply) => {
     if (aiConfig(root)?.source === 'env') return reply.code(409).send({ error: 'The assistant is configured with OBZERVER_AI_* environment variables; change it there' });
     try { saveAiConfig(root, req.body ?? null); return publicAiConfig(root); }

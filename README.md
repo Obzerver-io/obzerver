@@ -549,6 +549,10 @@ They feed hypotheses: a release, more traffic, an outbound service, the database
 
 ![Fix with AI: copy the prompt, open it in Cursor, or a Claude Code command](docs/screenshots/investigation-fix.png)
 
+- **Let AI keep looking** (0.31.5): when the rules end with no cause, one click lets your AI model (the one Ask Obzeri uses) pick up to 6 more checks, each answered by code from your data. Its conclusion shows only when every number in it is in the checks it cites. Running it on its own when an investigation finds no cause is part of Obzerver Plus.
+
+![Let AI keep looking: the checks it chose, their answers from the data, and a verified conclusion](docs/screenshots/investigation-ai-keep-looking.png)
+
 - **Copy investigation for AI** puts it all on the clipboard as Markdown, for Claude Code, Cursor or any coding agent. The `get_investigation` MCP tool returns the same.
 - Anomaly alerts link to the investigation and include its verdict.
 

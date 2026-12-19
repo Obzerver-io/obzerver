@@ -50,6 +50,30 @@ On the page it is the **Went deeper** card, right under the verdict: each questi
 
 ![Went deeper: more traffic → the tenant flooding the system](screenshots/investigation-deeper-tenant.png)
 
+## Let AI keep looking (0.31.5)
+
+When the seven checks and the questions after them end with no cause, the investigation offers **Let AI keep looking**. One click, for that investigation, on Obzerver's AI connection (Integrations → Ask Obzeri; not `@obzerver/plugin-llm`, which only monitors your app's own LLM calls). Without a connection it offers **Connect AI to keep looking**.
+
+The model only **chooses** what to check next, from seven checks written in code; it never states a fact:
+
+| Check | What it answers from the data |
+|---|---|
+| `compare_route` | One route or job before and during: calls a minute, average and p95, error rate |
+| `route_steps` | Which step inside a route takes more time per request |
+| `split_by` | Whether one version, instance, tenant or user is much slower or failing more than the rest |
+| `errors` | Errors that are new or growing |
+| `outbound` | A host the service calls that got slower or started failing |
+| `runtime` | CPU, memory, event-loop delay and GC before and during |
+| `jobs` | A job that runs more often, longer, or fails more |
+
+- **Verified conclusions.** The model's conclusion is shown only when it cites a check that found something and every number in it appears in what it cites; otherwise the page says what it suggested and why it isn't shown.
+- **Limits.** At most 6 checks, 9 model turns and 2 minutes a run, counted in Usage and limited like Ask Obzeri. Nothing else can run: a call to anything but the checks is refused.
+- **Stays out** when the data holds text addressed to an AI.
+- The result is kept with the incident, shown on its page, and added to **Copy investigation for AI**.
+- **Running it on its own** when an investigation with no cause is opened is part of **Obzerver Plus** (Integrations → Ask Obzeri), off by default. The button stays free.
+
+![Let AI keep looking: the checks it chose, their answers from the data, and a verified conclusion](screenshots/investigation-ai-keep-looking.png)
+
 ## Hypotheses
 
 | Hypothesis | Validated when |

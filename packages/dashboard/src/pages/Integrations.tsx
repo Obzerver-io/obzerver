@@ -9,7 +9,7 @@ import { useTrackers, type TrackerSettings, type Provider } from '../lib/tracker
 import { GithubForm, LinearForm, ClickupForm, TrelloForm, JiraForm, AzureForm, AutoCreateToggle, SyncExplainer, GithubWebhook, LinearWebhook } from './TrackerForms';
 import { Combobox, Input } from '../components/form';
 import { confirm } from '../components/feedback';
-import { hasPlus } from '../lib/plus';
+import { hasPlus, plusTier } from '../lib/plus';
 import { PlusTag } from '../components/PlusTag';
 import { useWin } from '../lib/ctx';
 
@@ -424,6 +424,9 @@ const PROVIDERS: Record<AiProv, { label: string; tab: string; keyHint: string; k
 
 function AiDetail({ ctx }: { ctx: Ctx }) {
   const cur = ctx.ai || { configured: false };
+  const { meta } = useWin();
+  const plus = plusTier(meta);
+  const link = useLinkQS();
   const [provider, setProvider] = useState<AiProv>((cur.provider as AiProv) || 'anthropic');
   const P = PROVIDERS[provider];
   const [apiKey, setApiKey] = useState(cur.apiKey || '');
@@ -479,6 +482,21 @@ function AiDetail({ ctx }: { ctx: Ctx }) {
           </div>
         </div>
       </Card>
+      {cur.configured && (
+        <Card title={<span className="inline-flex items-center gap-2"><Sparkles size={14} className="text-brand" />When an investigation finds no cause</span>}>
+          <div className="flex flex-col gap-2.5 text-[12.5px] text-ink2">
+            <div>When the rules end with no cause, the investigation offers <b className="font-semibold text-ink">Let AI keep looking</b>: the model picks up to 6 more checks, each answered from your data, and its conclusion shows only when the checks back it. It runs when someone clicks.</div>
+            <div className={`rounded-lg border px-3 py-2.5 flex flex-col gap-1.5 ${plus ? 'border-line' : 'border-[rgba(255,61,127,.25)] bg-[rgba(255,61,127,.04)]'}`}>
+              <label className={`inline-flex items-center gap-2 w-fit ${plus ? 'cursor-pointer text-ink' : 'text-mute'}`}><input type="checkbox" checked={plus && !!cur.keepLookingAuto} disabled={busy || !plus}
+                onChange={(e) => run(async () => { await api('/api/settings/ai/keep-looking', { method: 'PUT', json: { auto: e.target.checked } }); ctx.reload(); return e.target.checked ? 'It runs on its own when an investigation finds no cause.' : 'It runs only on a click.'; })} />
+                Run it on its own when an investigation finds no cause<PlusTag /></label>
+              {plus
+                ? <div className="text-mute">Opening an investigation with no cause starts it, no click needed. Each run makes a few model calls on this connection, counted in Usage like Ask Obzeri.</div>
+                : <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-mute">Part of Obzerver Plus: opening an investigation with no cause starts it, no click needed. The button stays free.<Link className="link inline-flex items-center gap-1" to={link('/settings?tab=plus')}><Gem size={12} />See Obzerver Plus</Link></div>}
+            </div>
+          </div>
+        </Card>
+      )}
       <Card title="How answers are built">
         <div className="text-[12.5px] text-ink2 flex flex-col gap-1.5">
           <div>The model never touches the database. It can only call the same read-only tools as the MCP server, against the project you are in, and must finish with a structured answer.</div>

@@ -76,13 +76,13 @@ export function saveAiConfig(root: Db, input: AiInput | null): void {
 // ---------------------------------------------------------------- provider-neutral model calls
 
 // `sig`: Gemini's thought signature, which has to go back with the part it came on (other providers ignore it).
-type Part =
+export type Part =
   | { type: 'text'; text: string; sig?: string }
   | { type: 'tool_call'; id: string; name: string; input: Record<string, unknown>; sig?: string }
   | { type: 'tool_result'; id: string; content: string; isError: boolean };
-interface Msg { role: 'user' | 'assistant'; content: Part[] }
-interface ToolDef { name: string; description: string; inputSchema: Record<string, unknown> }
-interface ModelTurn { parts: Part[]; stop: 'tool' | 'end'; tokens: Tokens }
+export interface Msg { role: 'user' | 'assistant'; content: Part[] }
+export interface ToolDef { name: string; description: string; inputSchema: Record<string, unknown> }
+export interface ModelTurn { parts: Part[]; stop: 'tool' | 'end'; tokens: Tokens }
 
 /** What the provider reports, or an estimate when it reports nothing (some local models). */
 function tokensOf(reported: { input?: number; output?: number } | null, body: unknown, parts: Part[]): Tokens {
@@ -200,7 +200,7 @@ async function callGemini(cfg: AiConfig, system: string, msgs: Msg[], tools: Too
 }
 
 const CALLS: Record<AiProvider, typeof callAnthropic> = { anthropic: callAnthropic, openai: callOpenAi, gemini: callGemini };
-const callModel = (cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal) =>
+export const callModel = (cfg: AiConfig, system: string, msgs: Msg[], tools: ToolDef[], signal?: AbortSignal) =>
   CALLS[cfg.provider](cfg, system, msgs, tools, signal);
 
 /** Check the key and model with a one-word reply. */

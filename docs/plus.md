@@ -9,7 +9,7 @@ The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a 
 | Area | Free | ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) |
 |---|---|---|
 | **Requests, traces, errors, logs, jobs, services, service map, queries, releases, users** | ✓ all of it | — |
-| **Ask Obzeri, the incident Investigator, Fix with AI, MCP** | ✓ all of it, on your own model key | **AI governance**: a daily share per person, use by person, budgets |
+| **Ask Obzeri, the incident Investigator, Fix with AI, MCP** | ✓ all of it, on your own model key, with **Let AI keep looking** on a click (0.31.5) | **AI governance**: a daily share per person, use by person, budgets; **Let AI keep looking on its own** when an investigation finds no cause (0.31.5) |
 | **Anomaly detection** | ✓ all of it | — |
 | **Forecasts** (0.30.0) | ✓ what will run out and when: memory, connection pools, SLO budgets, CPU capacity, with alerts; the last 7 days of ended ones | **How accurate they are** (came true, false alarms, how far ahead, per kind) and 90 days of history; LLM budget forecasts (0.30.3); [forecasts.md](forecasts.md) |
 | **Secret leaks, built-in redaction, prompt-injection protection** | ✓ all of it | **Custom redaction rules** |

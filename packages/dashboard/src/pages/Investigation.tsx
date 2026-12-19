@@ -10,6 +10,7 @@ import { askObzeri } from '../lib/mode';
 import { Card, CopyButton, ErrorBox, PageHeader, Spinner, StateTag } from '../components/ui';
 import { EvidenceView, type Evidence } from '../components/Investigate';
 import { FixWithAi } from '../components/FixWithAi';
+import { KeepLookingCard, type KeepLookingInfo } from '../components/KeepLooking';
 
 type HypState = 'validated' | 'invalidated' | 'inconclusive';
 interface Hypothesis { kind: string; title: string; state: HypState; why: string; facts: string[] }
@@ -28,7 +29,7 @@ interface DatabaseCheck {
 export interface InvestigationData {
   groupId: number; title: string; computed: number; summary: string; state: 'explained' | 'partly' | 'unexplained';
   checks: Check[]; hypotheses: Hypothesis[]; dependencies: Dependency[]; database: DatabaseCheck; suspect: Suspect | null;
-  evidence: Evidence & { group: { state: 'open' | 'closed'; services: string[] } }; markdown: string;
+  evidence: Evidence & { group: { state: 'open' | 'closed'; services: string[] } }; markdown: string; keepLooking?: KeepLookingInfo;
   /** 0.26.1: the Fix with AI prompt, when the suspect is specific enough. */
   fixPrompt: string | null;
   /** 0.26.2: text addressed to an AI, and whether it is in the suspect itself (then no Fix with AI). */
@@ -97,6 +98,8 @@ export default function InvestigationPage() {
 
       {/* 0.31.2: the path that led to the answer, right under it. */}
       {data.deeper?.ran && data.deeper.steps.length > 0 && <DeeperCard d={data.deeper} />}
+      {/* 0.31.5: when the rules end with no cause, AI may pick more checks (on a click, or on its own if set). */}
+      {data.keepLooking && <KeepLookingCard groupId={Number(id)} info={data.keepLooking} />}
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] gap-4 items-start">
         <Card title="Seven checks" sub="always run first, each computed from the data">

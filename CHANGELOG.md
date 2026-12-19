@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.31.5
+
+Let AI keep looking, when the rules find no cause.
+
+### Added
+- **Let AI keep looking** on an investigation that ends with no cause: one click, on Obzerver's AI connection (the one Ask Obzeri uses). The model picks up to 6 checks from seven written in code (a route before and during, its steps, one version/instance/tenant/user worse than the rest, new or growing errors, outbound hosts, the runtime, jobs); every answer comes from the data. Its conclusion shows only when it cites a check that found something and every number in it is in what it cites. Limits: 6 checks, 9 turns, 2 minutes; counted in Usage like Ask Obzeri. Kept with the incident and added to Copy investigation for AI. **Connect AI to keep looking** when there is no connection; off when the data holds text addressed to an AI.
+- **Obzerver Plus:** run it on its own when an investigation with no cause is opened (Integrations → Ask Obzeri), off by default.
+
+### Fixed
+- `npm test` now runs the investigation tests added in 0.31.2–0.31.4 (deeper paths, forecast investigations).
+
 ## v0.31.4
 
 Investigate a forecast before it happens.

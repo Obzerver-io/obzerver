@@ -80,7 +80,7 @@ export const ROUTES: Record<string, Need> = {
 
   // server-wide settings (one per server, not per project)
   'PUT /api/settings/email': A('settings.manage'), 'POST /api/settings/email/test': A('settings.manage'),
-  'PUT /api/settings/ai': A('settings.manage'), 'POST /api/settings/ai/test': A('settings.manage'), 'POST /api/settings/ai/models': A('settings.manage'),
+  'PUT /api/settings/ai': A('settings.manage'), 'PUT /api/settings/ai/keep-looking': A('settings.manage'), 'POST /api/settings/ai/test': A('settings.manage'), 'POST /api/settings/ai/models': A('settings.manage'),
   'PUT /api/ai/usage': A('settings.manage'),
   // sign-in providers and who may join (0.27.3)
   'GET /api/settings/sso': A('settings.manage'), 'POST /api/settings/sso/providers': A('settings.manage'),
@@ -97,6 +97,8 @@ export const ROUTES: Record<string, Need> = {
 
   // the assistant
   'POST /api/ai/ask': P('ask.use'),
+  // 0.31.5: Let AI keep looking uses the same AI connection and limits as Ask Obzeri.
+  'POST /api/anomalies/groups/:id/investigation/keep-looking': P('ask.use'),
 
   // alerts and SLOs
   'POST /api/alerts': P('alerts.manage'), 'PUT /api/alerts/:id': P('alerts.manage'), 'DELETE /api/alerts/:id': P('alerts.manage'),
