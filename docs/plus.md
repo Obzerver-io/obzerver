@@ -15,14 +15,14 @@ The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a 
 | **Secret leaks, built-in redaction, prompt-injection protection** | ✓ all of it | **Custom redaction rules** |
 | **Profiler** | The last 24 hours: a flame graph per route or job, hot functions | 30–90 days of history, **comparing releases**, always-on on every server, from an anomaly straight to its profile |
 | **SLOs** | 1 SLO | Unlimited, with error budgets and burn-rate alerts |
-| **Status pages** | 1 page, *Powered by Obzerver* | Unlimited, no branding, your own domain |
+| **Status pages** | 1 page, *Powered by Obzerver* | Unlimited, no branding |
 | **History** (and the baselines anomalies are judged against) | 30 days | 90–365 days |
 | **Alerts** | Email, Slack, webhooks | Microsoft Teams, PagerDuty, Opsgenie |
 | **Issue trackers** | Create a ticket in one click (GitHub, Linear, ClickUp, Trello) | **Two-way sync**, **Jira** and **Azure DevOps** (0.29.0) |
 | **LLM calls** | Every call traced, with its tokens and cost | Provider billing sync, budgets |
 | **Tenants** | Filter any page by tenant | Tenant pages and views, **tenant isolation** |
 | **SQL Server** | Queries from your traces | The collector: blocking, deadlocks, wait stats |
-| **Team** | 10 accounts, 3 projects, the 4 roles, sign-in with Google, Microsoft or GitHub | Unlimited, roles per project and custom roles, any OIDC provider (Okta, Auth0…), join by email domain, required SSO, SCIM |
+| **Team** | 10 accounts, 3 projects, the 4 roles, sign-in with Google, Microsoft or GitHub | Unlimited, roles per project, any OIDC provider (Okta, Auth0…), join by email domain |
 | **Audit** | Settings → Activity, the last 7 days, sign-ins included | The **audit log**: searched and filtered, exported (CSV, JSON), kept 90 days to 3 years |
 | **Windows and IIS** | — | App-pool state, why pools recycled or crashed, each site's request queue, HTTP.sys 503s (0.29.1; [iis.md](iis.md)) |
 
