@@ -6,7 +6,10 @@
 # Data lives in /data (SQLite). Run exactly one container per volume.
 
 # ---------------------------------------------------------------- build
-FROM node:22-alpine AS build
+# 0.31.6: the build stage runs on the builder's own platform, never under emulation. Its output is platform-independent
+# (JavaScript, the dashboard's static files, and production dependencies installed with --ignore-scripts, none of them
+# native), so an arm64 image takes it as is. Running Node under QEMU for arm64 crashed (Illegal instruction).
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 WORKDIR /app
 
 # Install dependencies first so this layer is cached when only source changes.
