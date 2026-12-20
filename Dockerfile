@@ -41,6 +41,13 @@ RUN rm -rf node_modules \
 # ---------------------------------------------------------------- runtime
 FROM node:22-alpine
 
+# 0.31.6: the latest Alpine fixes (BusyBox and the rest), and no package managers. The server runs as `node dist/cli.js`
+# and never calls npm, npx, yarn or corepack; the base image ships them with their own dependencies (tar, cross-spawn,
+# sigstore…), which were most of what image scanners reported. Dependencies are installed in the build stage above.
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+      /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-* /root/.npm /tmp/*
+
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="Obzerver" \

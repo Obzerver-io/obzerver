@@ -1,7 +1,7 @@
 {
   "name": "obzerver",
   "private": true,
-  "version": "0.31.5",
+  "version": "0.31.6",
   "type": "module",
   "description": "Zero-config observability for Express and Fastify: tracing, errors, logs, jobs, runtime, alerts and an MCP server.",
   "repository": {
@@ -51,6 +51,7 @@
   },
   "overrides": {
     "rettime": "0.11.12",
+    "semver": "^7.8.6",
     "@prisma/adapter-better-sqlite3": {
       "better-sqlite3": "$better-sqlite3"
     },

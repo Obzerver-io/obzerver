@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.31.6
+
+A cleaner Docker image.
+
+### Changed
+- **The image carries only what it runs.** npm, npx, yarn and corepack are removed from the runtime image: the server runs as `node dist/cli.js` and never calls them, and the base image ships them with their own dependencies (`tar`, `cross-spawn`, `sigstore`, `pacote`, `ip-address`…), which were about 55 of the 65 findings image scanners reported for 0.31.5, the one critical included. Dependencies are still installed in the build stage. Commands inside the container stay `node dist/cli.js …`.
+- **Alpine's latest fixes** are applied when the image is built (`apk upgrade`), BusyBox's included.
+- **`semver` 7.8.6** (through Fastify): fixes a ReDoS in range parsing.
+
+The Plus image is built on this one, so it gets the same.
+
 ## v0.31.5
 
 Let AI keep looking, when the rules find no cause.

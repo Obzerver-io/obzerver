@@ -290,6 +290,7 @@ docker compose -f docker-compose.demo.yml down -v   # remove it again
 What the image does:
 - Data is in `/data/obzerver.db` (SQLite). Mount a volume there, or every restart starts empty.
 - **Run exactly one container per volume.** SQLite allows a single writer, so don't scale it to replicas.
+- Only what it runs (0.31.6): Node.js, the server and its production dependencies, on Alpine with its latest fixes. npm, npx, yarn and corepack are removed, since the server never calls them; for commands inside the container use `node dist/cli.js …`.
 - Runs as the non-root `node` user; `GET /healthz` backs the built-in `HEALTHCHECK` (and works as a Kubernetes probe, without the dashboard password).
 - Stops cleanly on `SIGTERM` (`docker stop`).
 - Image tags: `0.3.2` (exact), `0.3` (latest patch), `latest`.
