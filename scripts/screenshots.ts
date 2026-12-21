@@ -213,6 +213,10 @@ async function main() {
   await shot('rate-limited', `/operations/http/shop-api/${encodeURIComponent('POST /auth/login')}?range=1h`);
   // GraphQL: the operations tab, and one OrderHistory execution (the 1.5.0 N+1 behind Order.items).
   await shot('requests-graphql', '/requests?range=24h&tab=graphql');
+  // 0.32.1: the demo's Next.js storefront: its routes, its server actions (their own tab), and a page error.
+  await shot('nextjs-requests', '/requests?range=24h&service=storefront');
+  await shot('nextjs-actions', '/requests?range=24h&tab=action');
+  await shot('nextjs-error', '/errors/1bc0ffee00000032?range=24h');
   if (gqlRow) await shot('execution-graphql', `/executions/${gqlRow.id}`, async () => { await page.locator('text=Waterfall').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' })).catch(() => {}); });
   if (distributed) await shot('execution-distributed', `/executions/${distributed.id}`);
   if (failed) await shot('execution-error', `/executions/${failed.id}`, async () => { await page.locator('text=/source|Stack/i').first().scrollIntoViewIfNeeded().catch(() => {}); });

@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.32.1
+
+Server actions get their own tab.
+
+### Added
+- **Requests → Server actions:** a tab next to HTTP, GraphQL and gRPC with every Next.js server action by name (`addToCart`, `checkout`, inline ones by their file): calls, latency, time in the database, failures, and charts of its own. Shown only when an app has server actions, so Express and Fastify apps don't get an empty tab. HTTP lists only pages, route handlers and other routes. `GET /api/operations?protocol=action` returns them.
+- **The demo has a Next.js app:** `storefront` (Next.js 16.5.3 with Prisma), with pages, route handlers, server actions, middleware, a checkout that calls billing in the same trace, and two errors with their lines in `app/`. [docs/nextjs.md](docs/nextjs.md) has its screenshots.
+
+### Changed
+- **ACTION** is near-white, so it no longer looks like PATCH.
+
 ## v0.32.0
 
 Next.js, with its own package: `@obzerver/next`.

@@ -634,17 +634,19 @@ export function operationsBy(db: Db, w: Window, kind: string, protocol?: string)
   return rows.filter((o) => protocolOf(o.method || o.name.split(' ')[0]) === protocol);
 }
 
-/** The protocols requests come in, each its own tab on Requests: HTTP routes, GraphQL operations, gRPC methods. */
-export const PROTOCOLS = ['http', 'graphql', 'grpc'] as const;
+/** The protocols requests come in, each its own tab on Requests: HTTP routes, GraphQL operations, gRPC methods,
+ *  and (0.32.0) Next.js server actions (stored as ACTION requests). */
+export const PROTOCOLS = ['http', 'graphql', 'grpc', 'action'] as const;
 export type Protocol = typeof PROTOCOLS[number];
-export const protocolOf = (method: string | null | undefined): Protocol => (isGraphqlMethod(method) ? 'graphql' : method === 'GRPC' ? 'grpc' : 'http');
+export const protocolOf = (method: string | null | undefined): Protocol => (isGraphqlMethod(method) ? 'graphql' : method === 'GRPC' ? 'grpc' : method === 'ACTION' ? 'action' : 'http');
 
 /** Throughput and latency for one protocol's requests (each Requests tab's charts). */
 export function protocolSeries(db: Db, w: Window, protocol: string) {
   const b = scopeBase(w);
-  const OTHER = [...GRAPHQL_METHODS, 'GRPC'];
+  const OTHER = [...GRAPHQL_METHODS, 'GRPC', 'ACTION'];
   const [cond, args] = protocol === 'graphql' ? [`COALESCE(method, '') IN (${GRAPHQL_METHODS.map(() => '?').join(', ')})`, [...GRAPHQL_METHODS]]
     : protocol === 'grpc' ? ["method = 'GRPC'", []]
+    : protocol === 'action' ? ["method = 'ACTION'", []]
     : [`COALESCE(method, '') NOT IN (${OTHER.map(() => '?').join(', ')})`, OTHER];
   return seriesOf(readWindow(db, `kind = 'http'${b.sql} AND ${cond}`, [...b.args, ...args], w.from, w.to), w);
 }

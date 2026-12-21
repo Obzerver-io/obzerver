@@ -321,7 +321,7 @@ export function Field({ label, children, hint }: { label: ReactNode; children: R
 
 /** Instant styled tooltip (fixed-positioned, so tables with overflow don't clip it). */
 /** HTTP method colours, shared by route names and the method filter. */
-export const METHOD_COLORS: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070', QUERY: '#e86fc4', MUTATION: '#f0a35a', SUBSCRIPTION: '#6fc8e8', GRPC: '#2dd4bf', ACTION: '#a78bfa' };
+export const METHOD_COLORS: Record<string, string> = { GET: '#5aa2f0', POST: '#3fbf8f', PUT: '#e0a33a', PATCH: '#c99af0', DELETE: '#f07070', QUERY: '#e86fc4', MUTATION: '#f0a35a', SUBSCRIPTION: '#6fc8e8', GRPC: '#2dd4bf', ACTION: '#f4f4f5' };
 /** GraphQL requests are named after their operation type: QUERY GetOrders. */
 export const GRAPHQL_METHODS = ['QUERY', 'MUTATION', 'SUBSCRIPTION'];
 

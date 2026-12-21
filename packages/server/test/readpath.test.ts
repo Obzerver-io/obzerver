@@ -151,8 +151,8 @@ for (const [label, w] of windows) {
       for (let i = 1; i < got.length; i++) assert.ok(got[i - 1].calls >= got[i].calls, 'busiest first');
     }
 
-    for (const protocol of ['http', 'graphql', 'grpc']) {
-      const cond = protocol === 'graphql' ? "COALESCE(method, '') IN ('QUERY', 'MUTATION', 'SUBSCRIPTION')" : protocol === 'grpc' ? "method = 'GRPC'" : "COALESCE(method, '') NOT IN ('QUERY', 'MUTATION', 'SUBSCRIPTION', 'GRPC')";
+    for (const protocol of ['http', 'graphql', 'grpc', 'action']) {
+      const cond = protocol === 'graphql' ? "COALESCE(method, '') IN ('QUERY', 'MUTATION', 'SUBSCRIPTION')" : protocol === 'grpc' ? "method = 'GRPC'" : protocol === 'action' ? "method = 'ACTION'" : "COALESCE(method, '') NOT IN ('QUERY', 'MUTATION', 'SUBSCRIPTION', 'GRPC', 'ACTION')";
       const rows = db.all<TimedRow>(`SELECT duration, failed, status, ts, queue_wait FROM traces WHERE kind = 'http' AND ${s.sql} AND ${cond}`, ...s.args);
       same(Q.protocolSeries(db, w, protocol), series(rows, w), `${protocol} chart`);
     }
@@ -353,6 +353,7 @@ test('gRPC: its own tab, code names on the method and host pages, the call on it
   assert.deepEqual((Q.operationsBy(db, w, 'http', 'grpc') as Json[]).map((o) => o.name), ['GRPC inv.Stock/Reserve']);
   assert.equal((Q.operationsBy(db, w, 'http', 'http') as Json[]).length, 0, 'not on the HTTP tab');
   assert.equal(Q.protocolOf('GRPC'), 'grpc');
+  assert.equal(Q.protocolOf('ACTION'), 'action');
   const op = Q.operation(db, w, { kind: 'http', name: 'GRPC inv.Stock/Reserve', service: 'gsvc' }) as Json;
   assert.deepEqual(op.rpcCodes, { OK: 2, FAILED_PRECONDITION: 1, UNAVAILABLE: 1 });
   assert.equal(op.stats.failed, 1, 'only UNAVAILABLE failed');

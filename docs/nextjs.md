@@ -12,7 +12,15 @@ outbound `fetch`, logs, CPU and memory.
 | Errors Next.js catches (pages, route handlers, server actions) | with their route, and a stack that points at your source file and line, not at `.next/` |
 | Next.js's own files | not recorded: `/_next/static`, `/_next/image`, the favicon |
 
-![Requests from a Next.js app: routes as Next.js names them, server actions by name](screenshots/nextjs-requests.png)
+![Requests from a Next.js app: pages and route handlers as Next.js names them](screenshots/nextjs-requests.png)
+
+Server actions have their own tab on **Requests**, next to HTTP (shown only when an app has them): each action
+apart, by name, with its calls, latency, time in the database and failures (an action that throws). On HTTP they
+would all be `POST`s to the pages that call them.
+
+![The Server actions tab: addToCart, checkout and an inline action, each apart](screenshots/nextjs-actions.png)
+
+The live demo has a Next.js app (`storefront`) to try this on.
 
 Apps hosted on Vercel use the OpenTelemetry route instead (see [Any language](../README.md#any-language-opentelemetry)).
 The Edge runtime isn't covered: on it, `@obzerver/next` does nothing.
