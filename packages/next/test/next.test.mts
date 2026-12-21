@@ -1,0 +1,89 @@
+// @obzerver/next (0.32.0): the parts that don't need a running Next.js server. The end-to-end test, against a real
+// Next.js build, is e2e.test.mts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const next = require('../dist/index.js');
+
+test('withObzerver keeps the SDK out of the server bundle and turns on server source maps, keeping the app\'s settings', async () => {
+  assert.deepEqual(next.withObzerver({}), { serverExternalPackages: ['@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm'], experimental: { serverSourceMaps: true } });
+  const mine = next.withObzerver({ reactStrictMode: true, serverExternalPackages: ['sharp', '@obzerver/node'], experimental: { serverSourceMaps: false, ppr: true } });
+  assert.deepEqual(mine, { reactStrictMode: true, serverExternalPackages: ['sharp', '@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm'], experimental: { serverSourceMaps: false, ppr: true } });
+  // A config function (next.config with phases) stays a function.
+  const fn = next.withObzerver(async (phase: string) => ({ env: { phase } }));
+  assert.equal(typeof fn, 'function');
+  assert.deepEqual(await fn('phase-production-server', { defaultConfig: {} }), { env: { phase: 'phase-production-server' }, serverExternalPackages: ['@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm'], experimental: { serverSourceMaps: true } });
+});
+
+test('nextRoute drops Next.js\'s file suffix', () => {
+  assert.equal(next.nextRoute('/orders/[id]/page'), '/orders/[id]');
+  assert.equal(next.nextRoute('/api/hello/route'), '/api/hello');
+  assert.equal(next.nextRoute('/page'), '/');
+  assert.equal(next.nextRoute('/(shop)/cart'), '/(shop)/cart');
+});
+
+test('onNextSpan names the request from Next.js\'s spans, first route wins, internal routes ignored', () => {
+  const t = { route: null as string | null };
+  next.onNextSpan(t, { 'next.span_type': 'LoadComponents.loadRouteModule' }, 'load route module');
+  assert.equal(t.route, null);
+  next.onNextSpan(t, { 'next.route': '/_not-found' }, 'resolve page components');
+  assert.equal(t.route, null);
+  next.onNextSpan(t, { 'next.route': '/orders/[id]' }, 'resolve page components');
+  assert.equal(t.route, '/orders/[id]');
+  next.onNextSpan(t, { 'next.route': '/api/hello' }, 'resolve page components');
+  assert.equal(t.route, '/orders/[id]');
+  // A request Next.js handled without a route module: the handleRequest span's name.
+  const u = { route: null as string | null };
+  next.onNextSpan(u, { 'next.span_type': 'BaseServer.handleRequest' }, 'GET /blog/[slug]/page');
+  assert.equal(u.route, '/blog/[slug]');
+  next.onNextSpan(null, { 'next.route': '/x' }, 'y'); // no request: nothing to name
+});
+
+test('server actions are named from the build\'s manifest: exported by name, inline ones by file and order', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'obz-next-'));
+  fs.mkdirSync(path.join(dir, 'server'), { recursive: true });
+  const manifest = (node: Record<string, unknown>) => fs.writeFileSync(path.join(dir, 'server', 'server-reference-manifest.json'), JSON.stringify({ node, edge: {}, encryptionKey: 'k' }));
+  manifest({
+    a1: { workers: {}, filename: 'app/actions.ts', exportedName: 'createOrder' },
+    a2: { workers: {}, filename: 'app/form/page.tsx', exportedName: '$$RSC_SERVER_ACTION_0' },
+    a3: { workers: {}, filename: 'app/form/page.tsx', exportedName: '$$RSC_SERVER_ACTION_1' },
+  });
+  const before = process.env.OBZERVER_NEXT_DIST_DIR;
+  process.env.OBZERVER_NEXT_DIST_DIR = dir;
+  try {
+    const name = (id: string | undefined) => {
+      const t = { method: 'POST', operationId: null as string | null };
+      next.nameAction(t, { headers: id ? { 'next-action': id } : {} });
+      return `${t.method} ${t.operationId}`;
+    };
+    assert.equal(name('a1'), 'ACTION createOrder');
+    assert.equal(name('a2'), 'ACTION app/form/page.tsx (inline 1)');
+    assert.equal(name('a3'), 'ACTION app/form/page.tsx (inline 2)');
+    assert.equal(name('ffffffffffff'), 'ACTION unknown action ffffffff');
+    assert.equal(name(undefined), 'POST null');
+    // A new build (next dev rebuilds it): read again.
+    manifest({ b1: { workers: {}, filename: 'app/cart.ts', exportedName: 'addToCart' } });
+    const t = new Date(Date.now() + 5000);
+    fs.utimesSync(path.join(dir, 'server', 'server-reference-manifest.json'), t, t);
+    assert.equal(name('b1'), 'ACTION addToCart');
+  } finally {
+    if (before === undefined) delete process.env.OBZERVER_NEXT_DIST_DIR; else process.env.OBZERVER_NEXT_DIST_DIR = before;
+  }
+});
+
+test('on the Edge runtime, register and onRequestError do nothing', () => {
+  const before = process.env.NEXT_RUNTIME;
+  process.env.NEXT_RUNTIME = 'edge';
+  try {
+    next.register({ enabled: false });
+    next.onRequestError(new Error('x'), {}, {});
+    assert.equal(require('@obzerver/node').default.agent, null);
+  } finally {
+    if (before === undefined) delete process.env.NEXT_RUNTIME; else process.env.NEXT_RUNTIME = before;
+  }
+});

@@ -10,7 +10,7 @@
 
 **On your phone (0.28.3):** below 1024px the dashboard has a compact header, the sidebar as a drawer, and pages that fit the screen. ![On a phone](docs/screenshots/mobile.png)
 
-Apps in other languages (Python, .NET, Java, Go…) and Next.js report through the official **OpenTelemetry** SDKs: see [Any language](#any-language-opentelemetry).
+Self-hosted Next.js connects with [`@obzerver/next`](docs/nextjs.md) (0.32.0). Apps in other languages (Python, .NET, Java, Go…) and Next.js on Vercel report through the official **OpenTelemetry** SDKs: see [Any language](#any-language-opentelemetry).
 
 Obzerver is modelled on the product shape of [NestJS Observe](https://www.observe.nestjs.com/), adapted to plain Express 4/5 and Fastify 4/5 apps and fully self-hosted. It is an independent project, not affiliated with NestJS.
 
@@ -159,6 +159,25 @@ const app = Fastify({ logger: true }); // its logs are forwarded too, with the r
 // Explicit form if you prefer: await app.register(fastify) with `import { fastify } from '@obzerver/node'`
 ```
 
+### Connect a Next.js app (0.32.0)
+
+Self-hosted Next.js (`next start`, standalone, Docker) with [`@obzerver/next`](docs/nextjs.md): pages and route handlers by their route (`GET /orders/[id]`), server actions by name (`ACTION createOrder`), middleware as a step, and errors with the line in your source.
+
+```bash
+npm i @obzerver/node @obzerver/next
+```
+
+```ts
+// instrumentation.ts (project root, or src/)
+export { register, onRequestError } from '@obzerver/next';
+
+// next.config.ts
+import { withObzerver } from '@obzerver/next';
+export default withObzerver({ /* your config */ });
+```
+
+With `OBZERVER_KEY`, `OBZERVER_ENDPOINT` and `OBZERVER_SERVICE` in the server's environment (never `NEXT_PUBLIC_`). The full guide, with users and tenants, an existing `register()` and standalone builds: [docs/nextjs.md](docs/nextjs.md). Apps hosted on Vercel use the OpenTelemetry route below.
+
 ### Zero code
 
 ```bash
@@ -168,7 +187,7 @@ node -r @obzerver/node/register dist/server.js      # compiled / CommonJS apps
 
 ### Any language: OpenTelemetry
 
-Apps that aren't Node (Python, .NET, Java, Go, Ruby…), and Node apps like Next.js, can report with the official OpenTelemetry SDKs. Obzerver takes their traces, logs and metrics over OTLP/HTTP on `/v1/traces`, `/v1/logs` and `/v1/metrics`, as protobuf (the SDKs' default) or JSON, gzipped or not. Point the exporter at Obzerver with an ingest key:
+Apps that aren't Node (Python, .NET, Java, Go, Ruby…), and Next.js apps hosted on Vercel, can report with the official OpenTelemetry SDKs. Obzerver takes their traces, logs and metrics over OTLP/HTTP on `/v1/traces`, `/v1/logs` and `/v1/metrics`, as protobuf (the SDKs' default) or JSON, gzipped or not. Point the exporter at Obzerver with an ingest key:
 
 ```bash
 OTEL_EXPORTER_OTLP_ENDPOINT=https://obzerver.example.com
@@ -185,14 +204,13 @@ opentelemetry-bootstrap -a install
 opentelemetry-instrument uvicorn main:app
 ```
 
-**Next.js:** an `instrumentation.ts` in the project root, plus the variables above.
+**Next.js on Vercel:** an `instrumentation.ts` in the project root, plus the variables above. Self-hosted Next.js gets more with [`@obzerver/next`](docs/nextjs.md).
 
 ```ts
 import { registerOTel } from '@vercel/otel';
 export function register() { registerOTel({ serviceName: 'storefront' }); }
 ```
 
-This works self-hosted and on Vercel.
 
 **.NET (ASP.NET Core):** five NuGet packages and a few lines in `Program.cs`; the full guide is [docs/dotnet.md](docs/dotnet.md).
 
@@ -645,6 +663,7 @@ All source is TypeScript (`strict`).
 ```
 packages/sdk         @obzerver/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
 packages/plugin-llm  @obzerver/plugin-llm: LLM calls, a plugin for @obzerver/node (the only LLM capture since 0.25.0)
+packages/next        @obzerver/next: Next.js (routes, server actions, middleware, errors), on @obzerver/node's adapter API (0.32.0)
 packages/server      @obzerver/server: Fastify collector, query API, projects, alerts, issues, trackers, MCP, demo seeder (ESM, dist/)
 packages/dashboard   React + Vite + Tailwind + Recharts UI, built into packages/server/public
 packages/demo        the live demo: dashboard + server in the browser behind a Mock Service Worker (static site)

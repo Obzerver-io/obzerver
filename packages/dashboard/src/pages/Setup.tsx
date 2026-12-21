@@ -20,7 +20,7 @@ const LANGS: Array<{ id: Lang; label: string; frameworks: Framework[] }> = [
   { id: 'dotnet', label: '.NET', frameworks: [{ id: 'aspnet', label: 'ASP.NET Core' }] },
   { id: 'java', label: 'Java', frameworks: [{ id: 'agent', label: 'Spring Boot and others (agent)' }] },
   { id: 'go', label: 'Go', frameworks: [{ id: 'nethttp', label: 'net/http' }] },
-  { id: 'nextjs', label: 'Next.js', frameworks: [{ id: 'vercel', label: '@vercel/otel' }] },
+  { id: 'nextjs', label: 'Next.js', frameworks: [{ id: 'next', label: 'Self-hosted' }, { id: 'vercel', label: 'On Vercel (@vercel/otel)' }] },
   { id: 'otel', label: 'Other (OpenTelemetry)', frameworks: [{ id: 'any', label: 'Any OTLP exporter' }] },
 ];
 
@@ -39,7 +39,7 @@ const m = (s: string) => <span className="mono">{s}</span>;
 function recipe(lang: Lang, fw: string, key: string, endpoint: string): Recipe {
   const obz = `OBZERVER_KEY=${key}\nOBZERVER_ENDPOINT=${endpoint}\nOBZERVER_SERVICE=my-api`;
   const otel = `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=x-obzerver-key=${key}\nOTEL_SERVICE_NAME=my-api\nOTEL_RESOURCE_ATTRIBUTES=service.version=1.0.0,deployment.environment.name=production`;
-  const env: Step = { title: 'Environment', code: lang === 'node' ? obz : otel };
+  const env: Step = { title: 'Environment', code: lang === 'node' || (lang === 'nextjs' && fw !== 'vercel') ? obz : otel };
   const otelTraced = <>Requests (by route), outbound calls, database queries, errors with their stack traces, and logs, from the official OpenTelemetry instrumentation. Your own counters and histograms become custom metrics.</>;
   const readme = { href: `${DOCS}/README.md#any-language-opentelemetry`, label: 'OpenTelemetry guide' };
   if (lang === 'node') {
@@ -117,6 +117,54 @@ otel.SetTracerProvider(tp)
 otel.SetTextMapPropagator(propagation.TraceContext{})
 
 http.ListenAndServe(":8080", otelhttp.NewHandler(mux, "server"))` },
+    ] };
+  }
+  if (lang === 'nextjs' && fw !== 'vercel') {
+    // 0.32.0: @obzerver/next, the Node SDK in Next.js's Node.js runtime (next start, standalone, Docker).
+    return { tested: true, traced: <>Pages and route handlers by their route ({m('GET /orders/[id]')}, not the URL), server actions by name ({m('ACTION createOrder')}, not {m('POST /checkout')}), middleware as a step of each request, errors Next.js catches while rendering with the line in your source, and everything the Node SDK records: database queries (Prisma, {m('pg')}, Drizzle…), outbound {m('fetch')}, logs, CPU and memory. Not covered: the Edge runtime; for apps hosted on Vercel, use the <b>On Vercel</b> tab.</>, guide: { href: `${DOCS}/docs/nextjs.md`, label: 'Next.js guide' }, steps: [
+      { title: 'Install', code: 'npm i @obzerver/node @obzerver/next' },
+      { title: 'Environment (server-only)', code: `# .env.local, or your host's environment. Never prefix these with NEXT_PUBLIC_:
+# the key must stay on the server.
+${obz}` },
+      { title: 'instrumentation.ts (in the project root, or in src/ if your app is there)', code: `// Next.js loads this file once, when the server starts.
+//  - register starts Obzerver in the Node.js runtime (on the Edge runtime it does nothing).
+//  - onRequestError reports the errors Next.js catches in pages, route handlers and server
+//    actions, with their route and the line in your source.
+export { register, onRequestError } from '@obzerver/next';
+
+// Already have a register()? Call Obzerver's first inside it:
+//   import { register as startObzerver } from '@obzerver/next';
+//   export async function register() {
+//     startObzerver({ serviceId: 'storefront' });
+//     // ...your own setup
+//   }
+//   export { onRequestError } from '@obzerver/next';` },
+      { title: 'next.config.ts', code: `import type { NextConfig } from 'next';
+import { withObzerver } from '@obzerver/next';
+
+const nextConfig: NextConfig = {
+  // your config, unchanged
+};
+
+// withObzerver keeps the SDK out of Next.js's server bundle (it has to load as a package
+// to trace Prisma, pg, fetch…) and turns on server source maps, so errors point at your
+// files instead of .next/.
+export default withObzerver(nextConfig);` },
+      { title: 'Who the user is (optional)', code: `// In a server action, route handler or page, once you know who is signed in:
+import { setUser, setTenant } from '@obzerver/node';
+
+const session = await auth();
+if (session) {
+  setUser(session.user.id);          // Users page, "users affected" on errors
+  setTenant(session.user.orgId);     // multi-tenant apps: per-customer views
+}` },
+      { title: 'Build and run', code: `next build && next start
+
+# output: 'standalone' (and Docker):
+node .next/standalone/server.js
+
+# Requests appear under their routes within a few seconds:
+#   GET /orders/[id]   GET /api/hello   ACTION createOrder` },
     ] };
   }
   if (lang === 'nextjs') {

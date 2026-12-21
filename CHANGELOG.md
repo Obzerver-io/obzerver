@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.32.0
+
+Next.js, with its own package: `@obzerver/next`.
+
+### Added
+- **`@obzerver/next`** for self-hosted Next.js (`next start`, standalone, Docker), on top of `@obzerver/node`. Two one-line changes: `export { register, onRequestError } from '@obzerver/next'` in `instrumentation.ts`, and `withObzerver()` around `next.config`.
+  - **Routes as Next.js names them:** `GET /orders/[id]`, `GET /api/hello`, read from the spans Next.js reports through the OpenTelemetry API by a small tracer of its own (no OpenTelemetry SDK needed).
+  - **Server actions by name:** `ACTION createOrder` instead of `POST /the-page`, from the `Next-Action` header and the build's server-reference manifest; inline actions by file and order. **ACTION** is a method on Requests, with its own color and filter.
+  - **Middleware** (`proxy.ts`, `middleware.ts`) as a step of each request.
+  - **Errors Next.js catches** (`onRequestError`) recorded on their request, with their route.
+  - `withObzerver()` keeps the SDK out of the server bundle and turns on server source maps. Next.js's own files (`/_next/static`, `/_next/image`) aren't requests. The Edge runtime gets a no-op entry, so the build doesn't pull the Node SDK into it.
+  - Tested end to end against a real Next.js 16 build.
+- **Connect an app → Next.js → Self-hosted:** a step-by-step guide (install, environment, `instrumentation.ts`, `next.config`, users and tenants, build and run). **On Vercel** keeps the `@vercel/otel` route. [docs/nextjs.md](docs/nextjs.md).
+- `@obzerver/node/adapter`: what a framework package needs from the SDK, and nothing more (like the plugin API).
+
+### Changed
+- **Stack lines mapped through a bundler's source map** (`../../app/page.tsx`, `webpack://app/./app/page.tsx`) point at the project's file and count as your code, for any bundled app; a framework's own sources stay outside it.
+
 ## v0.31.6
 
 A cleaner Docker image.

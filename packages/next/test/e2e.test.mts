@@ -1,0 +1,126 @@
+// @obzerver/next end to end (0.32.0): a real Next.js 16 build of test/app with the one-line setup (instrumentation.ts
+// and withObzerver), @obzerver/node and @obzerver/next installed in it as packages, and a stub collector. Checks that
+// requests are named by Next.js's routes, server actions by their names, errors come with their route and a source
+// line in the app, and Next.js's own files aren't requests.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const app = path.join(here, 'app');
+const pkg = path.resolve(here, '..');
+const sdk = path.resolve(pkg, '../sdk');
+const nextBin = path.resolve(pkg, '../../node_modules/next/dist/bin/next');
+
+const traces: any[] = [];
+const errors: any[] = [];
+let collector: http.Server;
+let server: ChildProcess | null = null;
+let base = '';
+let log = '';
+
+const listen = (s: http.Server) => new Promise<number>((r) => s.listen(0, '127.0.0.1', () => r((s.address() as AddressInfo).port)));
+const freePort = async () => { const s = http.createServer(); const p = await listen(s); await new Promise((r) => s.close(r)); return p; };
+
+before(async () => {
+  // Both packages as installed packages (not workspace links): what users get, and what serverExternalPackages matches.
+  for (const [name, dir] of [['node', sdk], ['next', pkg]]) {
+    const dest = path.join(app, 'node_modules', '@obzerver', name);
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.mkdirSync(dest, { recursive: true });
+    fs.cpSync(path.join(dir, 'dist'), path.join(dest, 'dist'), { recursive: true });
+    fs.copyFileSync(path.join(dir, 'package.json'), path.join(dest, 'package.json'));
+  }
+
+  collector = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      try {
+        const body = JSON.parse(zlib.gunzipSync(Buffer.concat(chunks)).toString());
+        traces.push(...(body.traces || []));
+        errors.push(...(body.errors || []));
+      } catch { /* not a batch */ }
+      res.end('{"ok":true}');
+    });
+  });
+  const cport = await listen(collector);
+
+  fs.rmSync(path.join(app, '.next'), { recursive: true, force: true });
+  const build = spawnSync(process.execPath, [nextBin, 'build', app], { cwd: app, encoding: 'utf8', env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' }, timeout: 240000 });
+  assert.equal(build.status, 0, `next build failed:\n${build.stdout}\n${build.stderr}`);
+
+  const port = await freePort();
+  base = `http://127.0.0.1:${port}`;
+  server = spawn(process.execPath, [nextBin, 'start', app, '-p', String(port), '-H', '127.0.0.1'], {
+    cwd: app,
+    env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1', OBZERVER_ENDPOINT: `http://127.0.0.1:${cport}`, OBZERVER_KEY: 'obz_test', OBZERVER_SERVICE: 'next-fixture', OBZERVER_VERSION: '1.0.0' },
+  });
+  server.stdout!.on('data', (d) => { log += d; });
+  server.stderr!.on('data', (d) => { log += d; });
+  for (let i = 0; i < 120; i++) {
+    try { const r = await fetch(`${base}/api/hello`); if (r.ok) break; } catch { /* starting */ }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}, { timeout: 300000 });
+
+after(async () => {
+  server?.kill('SIGTERM');
+  await new Promise((r) => collector.close(r));
+});
+
+/** Wait until the SDK has sent what a check needs (it sends every 5 s). */
+async function until<T>(get: () => T | undefined, what: string): Promise<T> {
+  for (let i = 0; i < 80; i++) { const v = get(); if (v) return v; await new Promise((r) => setTimeout(r, 250)); }
+  assert.fail(`not received: ${what}\nnames: ${traces.map((t) => t.name).join(', ')}\nserver log:\n${log.slice(-3000)}`);
+}
+
+test('pages and route handlers are named by Next.js\'s routes', { timeout: 60000 }, async () => {
+  for (const p of ['/', '/orders/42', '/orders/7', '/api/hello']) assert.equal((await fetch(base + p)).status, 200, p);
+  await until(() => traces.filter((t) => t.name === 'GET /orders/[id]').length >= 2 || undefined, 'GET /orders/[id] twice');
+  await until(() => traces.find((t) => t.name === 'GET /api/hello'), 'GET /api/hello');
+  await until(() => traces.find((t) => t.name === 'GET /'), 'GET /');
+  assert.ok(!traces.some((t) => /:id|\/42|\/7/.test(t.name)), 'raw or guessed paths');
+});
+
+test('middleware (proxy.ts) is a step of the request it ran in', { timeout: 60000 }, async () => {
+  const t = await until(() => traces.find((x) => x.name === 'GET /orders/[id]'), 'a request with middleware');
+  assert.ok(t.spans.some((s: any) => s.kind === 'middleware' && s.name === 'middleware'), JSON.stringify(t.spans.map((s: any) => [s.kind, s.name])));
+});
+
+test('server actions are named by the action, not POST /the-page', { timeout: 60000 }, async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(app, '.next', 'server', 'server-reference-manifest.json'), 'utf8')).node as Record<string, { exportedName: string }>;
+  const id = (name: string) => Object.entries(manifest).find(([, v]) => v.exportedName === name)![0];
+  const call = (action: string, body: string) => fetch(`${base}/form`, { method: 'POST', headers: { 'Next-Action': action, 'Content-Type': 'text/plain;charset=UTF-8', Accept: 'text/x-component' }, body });
+  assert.equal((await call(id('deleteOrder'), '["7"]')).status, 200);
+  const t = await until(() => traces.find((x) => x.name === 'ACTION deleteOrder'), 'ACTION deleteOrder');
+  assert.equal(t.kind, 'http');
+  assert.ok(!traces.some((x) => x.name === 'POST /form'));
+});
+
+test('errors Next.js catches while rendering come with their route and the line in the app', { timeout: 60000 }, async () => {
+  assert.equal((await fetch(`${base}/orders/boom`)).status, 500);
+  const e = await until(() => errors.find((x) => x.message === 'order exploded'), 'the page error');
+  const t = await until(() => traces.find((x) => x.traceId === e.traceId), 'its request');
+  assert.equal(t.name, 'GET /orders/[id]');
+  assert.equal(t.status, 500);
+  const top = e.frames.find((f: any) => f.inApp);
+  assert.equal(top?.rel, path.join('app', 'orders', '[id]', 'page.tsx'), JSON.stringify(e.frames));
+  assert.equal(top.line, 4);
+});
+
+test('Next.js\'s own files aren\'t requests', { timeout: 60000 }, async () => {
+  const html = await (await fetch(`${base}/`)).text();
+  const asset = /\/_next\/static\/[^"']+\.js/.exec(html)?.[0];
+  assert.ok(asset, 'a static chunk in the page');
+  assert.equal((await fetch(base + asset)).status, 200);
+  await (await fetch(`${base}/api/hello`)).text();
+  await until(() => traces.filter((t) => t.name === 'GET /api/hello').length >= 2 || undefined, 'a later request');
+  assert.ok(!traces.some((t) => t.name.includes('/_next/')), traces.map((t) => t.name).join(', '));
+});

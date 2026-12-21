@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.31.6",
+  "version": "0.32.0",
   "description": "Zero-config observability SDK for Express and Fastify",
   "repository": {
     "type": "git",
@@ -21,6 +21,10 @@
     "./register": {
       "types": "./dist/register.d.ts",
       "default": "./dist/register.js"
+    },
+    "./adapter": {
+      "types": "./dist/adapter.d.ts",
+      "default": "./dist/adapter.js"
     },
     "./protocol": {
       "types": "./dist/protocol.d.ts",
@@ -56,7 +60,7 @@
   ],
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p .",
-    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts test/cli.test.mts test/loggers.test.mts test/grpc.test.mts test/mongo.test.mts test/orm.test.mts test/pools.test.mts test/mssql.test.mts test/dbservers.test.mts test/tailsampling.test.mts test/cache.test.mts test/redaction.test.mts",
+    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts test/cli.test.mts test/loggers.test.mts test/grpc.test.mts test/mongo.test.mts test/orm.test.mts test/pools.test.mts test/mssql.test.mts test/dbservers.test.mts test/tailsampling.test.mts test/cache.test.mts test/redaction.test.mts test/sourcemaps.test.mts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [

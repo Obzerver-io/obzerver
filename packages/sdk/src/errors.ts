@@ -22,6 +22,14 @@ function readLines(file: string): string[] | null {
 const FRAME_RE = /^\s*at (?:(.+?) \()?(.+?):(\d+):(\d+)\)?$/;
 const SDK_DIR = path.resolve(__dirname);
 
+const known = new Map<string, boolean>();
+/** Whether a file exists (remembered: stacks repeat). */
+const projectFile = (f: string): boolean => {
+  let ok = known.get(f);
+  if (ok === undefined) { try { ok = fs.statSync(f).isFile(); } catch { ok = false; } if (known.size < 5000) known.set(f, ok); }
+  return ok;
+};
+
 export function parseStack(stack: unknown, cwd: string): StackFrame[] {
   if (typeof stack !== 'string') return [];
   const frames: StackFrame[] = [];
@@ -31,6 +39,24 @@ export function parseStack(stack: unknown, cwd: string): StackFrame[] {
     let file = m[2];
     if (file.startsWith('file://')) file = file.slice(7);
     if (file.startsWith('async ')) file = file.slice(6);
+    // 0.32.0: frames mapped back to source by a bundler's source map (Next.js) are relative to the built chunk
+    // (`../../../../app/orders/%5Bid%5D/page.tsx`) or carry a bundler scheme (`webpack://app/./app/page.tsx`):
+    // take them as paths in the project.
+    // A mapped path that isn't a file in the project (Next.js's own sources, `src/server/…`) stays outside the app.
+    const mapped = /^(webpack|turbopack):\/\/[^/]*\//.exec(file);
+    if (mapped || /^(\.\.?\/)+/.test(file)) {
+      const inProject = (mapped ? file.slice(mapped[0].length) : file).replace(/^(\.\.?\/)+/, '');
+      let decoded = inProject;
+      try { decoded = decodeURIComponent(inProject); } catch { /* not encoded */ }
+      // Relative to the bundler's root, which can be above the app (a monorepo): drop leading folders until it is a
+      // file in the app.
+      const parts = decoded.split('/');
+      for (let i = 0; i < Math.min(parts.length - 1, 10); i++) {
+        if (parts[i] === 'node_modules') break;
+        const abs = path.join(cwd, ...parts.slice(i));
+        if (projectFile(abs)) { file = abs; break; }
+      }
+    }
     const fn = (m[1] || '<anonymous>').replace(/^async /, '');
     const inApp = !file.startsWith('node:') && !file.includes('node_modules') && !file.startsWith('internal/')
       && path.isAbsolute(file) && !file.startsWith(SDK_DIR);

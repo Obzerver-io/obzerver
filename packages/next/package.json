@@ -1,0 +1,58 @@
+{
+  "name": "@obzerver/next",
+  "version": "0.32.0",
+  "description": "Next.js for Obzerver: routes as Next.js names them, server actions by name, middleware, and errors with their source line, with two one-line changes.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kfiross/obzerver.git",
+    "directory": "packages/next"
+  },
+  "homepage": "https://github.com/kfiross/obzerver/blob/main/docs/nextjs.md",
+  "bugs": {
+    "url": "https://github.com/kfiross/obzerver/issues"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "edge-light": "./dist/edge.js",
+      "worker": "./dist/edge.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/.tsbuildinfo",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p .",
+    "test": "node --test --test-force-exit test/next.test.mts test/e2e.test.mts",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "keywords": [
+    "obzerver",
+    "observability",
+    "nextjs",
+    "next",
+    "server-actions",
+    "tracing",
+    "apm"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.19"
+  },
+  "peerDependencies": {
+    "@obzerver/node": "^0.32.0"
+  },
+  "devDependencies": {
+    "@obzerver/node": "^0.32.0",
+    "next": "16.5.3",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  }
+}

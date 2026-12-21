@@ -1,6 +1,6 @@
 /**
  * Publishes the public packages to npm, in dependency order:
- *   @obzerver/node → @obzerver/plugin-llm → @obzerver/server
+ *   @obzerver/node → @obzerver/plugin-llm → @obzerver/next → @obzerver/server
  *
  *   npm run publish:all                 # build, test, publish
  *   npm run publish:all -- --dry-run    # everything except the upload
@@ -18,6 +18,7 @@ import { createInterface } from 'node:readline/promises';
 const ORDER = [
   { name: '@obzerver/node', dir: 'packages/sdk' },
   { name: '@obzerver/plugin-llm', dir: 'packages/plugin-llm' },
+  { name: '@obzerver/next', dir: 'packages/next' },
   { name: '@obzerver/server', dir: 'packages/server' },
 ];
 
@@ -79,4 +80,4 @@ for (const p of todo) {
   console.log(onNpm(p.name, version) ? `✓ ${p.name}@${version}` : `! ${p.name}@${version} isn't showing on npm yet; carrying on`);
 }
 
-console.log(dry ? '\nDry run done: nothing was uploaded.' : `\nDone. npm i @obzerver/node@${version} @obzerver/plugin-llm@${version} / npx @obzerver/server@${version}`);
+console.log(dry ? '\nDry run done: nothing was uploaded.' : `\nDone. npm i @obzerver/node@${version} @obzerver/plugin-llm@${version} @obzerver/next@${version} / npx @obzerver/server@${version}`);
