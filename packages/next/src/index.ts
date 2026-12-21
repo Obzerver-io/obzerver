@@ -16,10 +16,14 @@
 // - Errors Next.js catches while rendering (onRequestError), with their route and where they happened.
 // - Server stack traces through source maps: withObzerver turns on Next.js's server source maps, and the SDK has Node
 //   use them.
+// - (0.32.2) Inside a request: the render as a step (`render`), with the queries and fetches it ran inside it, so a
+//   route's time splits into middleware, render and data. Next.js's data cache: each cached fetch as a lookup that hit
+//   or missed. Its page cache (ISR): whether a page was served from it, and pages regenerated in the background as jobs
+//   (`revalidate /blog/[slug]`).
 // Only the Node.js runtime is covered; on the Edge runtime these do nothing.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { adapter, type AdapterRequest } from '@obzerver/node/adapter';
 import type { ObzerverOptions } from '@obzerver/node';
@@ -63,6 +67,29 @@ export function nameAction(trace: AdapterRequest, req: Pick<IncomingMessage, 'he
   trace.operationId = a?.name ?? `unknown action ${id.slice(0, 8)}`;
 }
 
+// ---------------------------------------------------------------- Next.js's caches (0.32.2)
+
+/** Shown as the "database" these lookups went to, as Redis is for its own. */
+export const CACHE_SYSTEM = 'nextjs';
+
+/** A fetch Next.js's data cache answered or not, as the lookup's statement: `GET https://api.example.com/products`
+ *  (no query string: it can carry ids and tokens, and the same endpoint should read as one). */
+export function fetchStatement(attrs: Attrs): string | null {
+  const url = attrs['http.url'];
+  if (typeof url !== 'string' || !url) return null;
+  try { const u = new URL(url); return `${String(attrs['http.method'] || 'GET').toUpperCase()} ${u.origin}${u.pathname}`; } catch { return null; }
+}
+
+/** The page cache (ISR, static pages): `x-nextjs-cache` on the response says whether the page came from it. */
+export function markPageCache(trace: AdapterRequest, _req: unknown, res: Pick<ServerResponse, 'getHeader'> | undefined): void {
+  const h = res?.getHeader?.('x-nextjs-cache');
+  const v = typeof h === 'string' ? h.toUpperCase() : '';
+  if (!v || !trace.route) return;
+  // HIT: served from the cache. STALE: served from it too, and Next.js regenerates the page after. MISS, REVALIDATED:
+  // rendered for this request.
+  adapter.mark(trace, 'Next.js page cache', 'db', { system: CACHE_SYSTEM, statement: `page ${trace.route}`, hit: v === 'HIT' || v === 'STALE', cache: v.toLowerCase() });
+}
+
 // ---------------------------------------------------------------- Next.js's own spans
 
 const NEXT_API = Symbol.for('opentelemetry.js.api.1');
@@ -96,12 +123,19 @@ function installTracer(): boolean {
   if (api.trace) return false; // the app runs its own OpenTelemetry SDK: leave it alone
   let n = 0;
   const tracer = {
-    startSpan(name: string, opts: { attributes?: Attrs } = {}) {
+    startSpan(name: string, opts: { attributes?: Attrs } = {}, _ctx?: unknown, active = false) {
       const attrs: Attrs = { ...(opts.attributes ?? {}) };
       let spanName = name;
       const trace = adapter.current();
       const id = (++n).toString(16).padStart(16, '0');
-      const mw = attrs['next.span_type'] === 'Middleware.execute' ? adapter.step('middleware', 'middleware', { framework: 'nextjs' }) : null;
+      const type = attrs['next.span_type'];
+      const mw = type === 'Middleware.execute' ? adapter.step('middleware', 'middleware', { framework: 'nextjs' }) : null;
+      // A fetch through Next.js's data cache: a lookup, kept once Next.js says whether it hit.
+      const lookup = type === 'AppRender.fetch' && trace ? adapter.step('Next.js data cache', 'db', { system: CACHE_SYSTEM }) : null;
+      // A page rendered on demand: Next.js starts this span without making it current (it ends once the HTML has
+      // streamed), so the queries and fetches it ran are taken in when it ends. Rendered through startActiveSpan
+      // (prerendering), it is a step already: see there.
+      const render = type === 'AppRender.getBodyResult' && trace && !active ? adapter.step('render', 'function', { framework: 'nextjs' }) : null;
       onNextSpan(trace, attrs, spanName);
       const span = {
         spanContext: () => ({ traceId: trace?.traceId ?? '0'.repeat(32), spanId: id, traceFlags: 1 }),
@@ -112,14 +146,42 @@ function installTracer(): boolean {
         updateName(x: string) { spanName = x; return span; },
         isRecording: () => true,
         recordException(e: unknown) { mw?.fail(e); },
-        end() { onNextSpan(trace, attrs, spanName); mw?.finish(); },
+        end() {
+          onNextSpan(trace, attrs, spanName); mw?.finish(); render?.finishAdopting();
+          if (lookup) {
+            const status = attrs['next.fetch.cache_status'];
+            const statement = fetchStatement(attrs);
+            if ((status === 'hit' || status === 'miss') && statement) {
+              lookup.set({ statement, hit: status === 'hit' });
+              // A miss's time is the fetch that follows it, already a step of its own.
+              if (status === 'miss') lookup.instant(); else lookup.finish();
+            } else lookup.drop(); // not cached (no-store, revalidate 0): only the fetch itself
+          }
+        },
       };
       return span;
     },
     startActiveSpan(name: string, ...args: any[]) {
       const fn = args[args.length - 1] as (s: unknown) => unknown;
       const opts = args.length >= 2 && typeof args[0] === 'object' ? args[0] : {};
-      return fn(tracer.startSpan(name, opts));
+      const span = tracer.startSpan(name, opts, undefined, true);
+      const attrs = (opts.attributes ?? {}) as Attrs;
+      const type = attrs['next.span_type'];
+      const route = typeof attrs['next.route'] === 'string' ? nextRoute(attrs['next.route'] as string) : null;
+      if (type === 'AppRender.getBodyResult' || type === 'Render.renderDocument') {
+        // Rendering a page: a step of the request, with the queries and fetches it runs inside it. Outside a request
+        // it is a page regenerated in the background (ISR): a job of its own.
+        const cur = adapter.current();
+        // A prerender once the response is on its way is the page regenerated after a stale one was served: not this
+        // request's work, even while the request is still open.
+        const after = /^prerender/.test(name) && !!cur?.response?.headersSent;
+        if (cur && !cur.finished && !after) return adapter.run('render', 'function', () => fn(span), { framework: 'nextjs', ...(route ? { route } : {}) });
+        if (route && /^prerender/.test(name)) return adapter.job(`revalidate ${route}`, () => fn(span), 'nextjs');
+      }
+      if ((type === 'Render.getServerSideProps' || type === 'Render.getStaticProps') && adapter.current() && !adapter.current()!.finished) {
+        return adapter.run(type === 'Render.getServerSideProps' ? 'getServerSideProps' : 'getStaticProps', 'function', () => fn(span), { framework: 'nextjs' });
+      }
+      return fn(span);
     },
   };
   api.trace = { getTracer: () => tracer, getDelegateTracer: () => tracer };
@@ -140,6 +202,7 @@ export function register(options: ObzerverOptions = {}): void {
   try { version = createRequire(path.join(process.cwd(), 'package.json'))('next/package.json').version as string; } catch { /* not found from here */ }
   adapter.framework(version ? `nextjs@${version}` : 'nextjs');
   adapter.onRequestName(nameAction);
+  adapter.onRequestName(markPageCache);
   installTracer();
 }
 

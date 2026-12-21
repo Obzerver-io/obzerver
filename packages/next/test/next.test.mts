@@ -87,3 +87,26 @@ test('on the Edge runtime, register and onRequestError do nothing', () => {
     if (before === undefined) delete process.env.NEXT_RUNTIME; else process.env.NEXT_RUNTIME = before;
   }
 });
+
+test('0.32.2: data-cache lookups read as the endpoint, without the query string', () => {
+  assert.equal(next.fetchStatement({ 'http.url': 'https://api.example.com/products?token=abc&page=2', 'http.method': 'get' }), 'GET https://api.example.com/products');
+  assert.equal(next.fetchStatement({ 'http.url': 'not a url' }), null);
+  assert.equal(next.fetchStatement({}), null);
+});
+
+test('0.32.2: x-nextjs-cache marks whether the page came from the page cache', () => {
+  const marks: any[] = [];
+  const adapter = require('@obzerver/node/adapter').adapter;
+  const orig = adapter.mark;
+  adapter.mark = (t: unknown, name: string, kind: string, attrs: any) => marks.push({ name, kind, attrs });
+  try {
+    const res = (v?: string) => ({ getHeader: () => v });
+    next.markPageCache({ route: '/blog/[slug]' }, null, res('HIT'));
+    next.markPageCache({ route: '/blog/[slug]' }, null, res('STALE'));
+    next.markPageCache({ route: '/blog/[slug]' }, null, res('MISS'));
+    next.markPageCache({ route: '/api/x' }, null, res(undefined)); // not a cached page
+    next.markPageCache({ route: null }, null, res('HIT')); // not named: skipped
+  } finally { adapter.mark = orig; }
+  assert.deepEqual(marks.map((m) => [m.attrs.statement, m.attrs.hit, m.attrs.cache]), [['page /blog/[slug]', true, 'hit'], ['page /blog/[slug]', true, 'stale'], ['page /blog/[slug]', false, 'miss']]);
+  assert.ok(marks.every((m) => m.kind === 'db' && m.attrs.system === 'nextjs'));
+});

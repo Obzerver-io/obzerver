@@ -21,6 +21,7 @@ const nextBin = path.resolve(pkg, '../../node_modules/next/dist/bin/next');
 const traces: any[] = [];
 const errors: any[] = [];
 let collector: http.Server;
+let upstream: ChildProcess | null = null;
 let server: ChildProcess | null = null;
 let base = '';
 let log = '';
@@ -51,6 +52,12 @@ before(async () => {
     });
   });
   const cport = await listen(collector);
+  // 0.32.2: an API the pages fetch from, through Next.js's data cache.
+  // Its own process: `next build` prerenders /catalog, fetching from it while this process waits on the build.
+  const uport = await freePort();
+  upstream = spawn(process.execPath, ['-e', `require('http').createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end(q.url === '/stock' ? '{"left":3}' : '["lamp","chair"]'); }).listen(${uport}, '127.0.0.1')`]);
+  process.env.UPSTREAM = `http://127.0.0.1:${uport}`;
+  for (let i = 0; i < 40; i++) { try { await fetch(`${process.env.UPSTREAM}/products`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
 
   fs.rmSync(path.join(app, '.next'), { recursive: true, force: true });
   const build = spawnSync(process.execPath, [nextBin, 'build', app], { cwd: app, encoding: 'utf8', env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' }, timeout: 240000 });
@@ -73,6 +80,7 @@ before(async () => {
 after(async () => {
   server?.kill('SIGTERM');
   await new Promise((r) => collector.close(r));
+  upstream?.kill('SIGTERM');
 });
 
 /** Wait until the SDK has sent what a check needs (it sends every 5 s). */
@@ -123,4 +131,33 @@ test('Next.js\'s own files aren\'t requests', { timeout: 60000 }, async () => {
   await (await fetch(`${base}/api/hello`)).text();
   await until(() => traces.filter((t) => t.name === 'GET /api/hello').length >= 2 || undefined, 'a later request');
   assert.ok(!traces.some((t) => t.name.includes('/_next/')), traces.map((t) => t.name).join(', '));
+});
+
+// ---------------------------------------------------------------- 0.32.2: inside a request, and Next.js's caches
+
+test('a rendered page is a render step holding the fetches it ran, and a cached fetch is a data-cache lookup', { timeout: 60000 }, async () => {
+  for (let i = 0; i < 3; i++) assert.equal((await fetch(`${base}/deals`)).status, 200);
+  const t = await until(() => traces.find((x) => x.name === 'GET /deals' && x.spans.some((s: any) => s.attrs?.system === 'nextjs' && s.attrs?.hit === true)), 'a /deals request with a data-cache hit');
+  const render = t.spans.find((s: any) => s.name === 'render' && s.kind === 'function');
+  assert.ok(render, JSON.stringify(t.spans.map((s: any) => [s.kind, s.name])));
+  const hit = t.spans.find((s: any) => s.attrs?.system === 'nextjs');
+  assert.equal(hit.attrs.statement, `GET ${process.env.UPSTREAM}/products`);
+  assert.equal(hit.parentId, render.id, 'the lookup is inside the render');
+  const live = t.spans.find((s: any) => s.kind === 'http' && /stock/.test(String(s.attrs?.url ?? '')) || (s.kind === 'http' && s.id !== hit.id));
+  assert.equal(live?.parentId, render.id, 'the uncached fetch is inside the render');
+  assert.ok(!t.spans.some((s: any) => s.attrs?.system === 'nextjs' && /stock/.test(s.attrs.statement)), 'no-store fetches are not lookups');
+});
+
+test('ISR: a page served from the page cache says so, and a stale one is regenerated as a job', { timeout: 60000 }, async () => {
+  assert.equal((await fetch(`${base}/catalog`)).status, 200);
+  await new Promise((r) => setTimeout(r, 2600)); // revalidate: 2
+  assert.equal((await fetch(`${base}/catalog`)).status, 200);
+  const served = await until(() => traces.find((x) => x.name === 'GET /catalog' && x.spans.some((s: any) => s.name === 'Next.js page cache')), 'a /catalog request from the page cache');
+  const mark = served.spans.find((s: any) => s.name === 'Next.js page cache');
+  assert.equal(mark.attrs.statement, 'page /catalog');
+  assert.equal(mark.attrs.hit, true);
+  assert.ok(!served.spans.some((s: any) => s.name === 'render'), 'served from the cache: no render ' + JSON.stringify(traces.filter((x) => /catalog/.test(x.name)).map((x) => [x.name, x.duration, x.spans.map((s: any) => [s.name, s.attrs?.cache, Math.round(s.start), Math.round(s.duration)])])));
+  const job = await until(() => traces.find((x) => x.kind === 'job' && x.name === 'revalidate /catalog'), 'the background regeneration');
+  assert.equal(job.queue, 'nextjs');
+  assert.ok(job.spans.some((s: any) => s.kind === 'http'), 'its fetch');
 });

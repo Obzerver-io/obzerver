@@ -63,6 +63,7 @@ export default function Operation() {
           <TimeChart data={pts} height={140} series={[{ key: 'queueWaitP95', label: 'p95', color: SERIES[6], type: 'line' }, { key: 'queueWaitAvg', label: 'Average', color: SERIES[0], type: 'line' }]} fmt={(v) => ms(v)} />
         </ChartCard>
       )}
+      {data.nextjs && <NextjsCard nx={data.nextjs} service={service} />}
       <LoopCallout breakdown={data.breakdown} isJob={isJob} />
       <div className="grid grid-cols-1 @5xl:grid-cols-3 gap-3">
         <Card title="Where the time goes" sub="own time per span, averaged per execution" pad={false} className="@5xl:col-span-2">
@@ -153,6 +154,52 @@ function UsualStrip({ usual, current, windowMin }: { usual: any; current: any; w
 }
 
 /** On a route or job: database or outbound calls it makes in a loop (10+ per execution), each linking to its page. */
+/** 0.32.2. A Next.js route, inside: where its own time goes, and how often Next.js's caches answered. */
+function NextjsCard({ nx, service }: { nx: any; service: string }) {
+  const link = useLinkQS();
+  const parts = [
+    { k: 'Middleware', v: nx.middleware, c: KIND_STYLE.middleware?.color || SERIES[3] },
+    { k: 'Render', v: nx.render, c: SERIES[0] },
+    { k: 'Data', v: nx.data, c: SERIES[2] },
+  ];
+  const total = parts.reduce((t, p) => t + p.v, 0) || 1;
+  const cache = (label: string, c: any, what: string, sub: string) => (
+    <div className="flex flex-col gap-1 min-w-0">
+      <span className="text-[11px] uppercase tracking-wide text-mute">{label}</span>
+      {c ? <span className="text-[20px] font-semibold tabular-nums">{pct(c.hitRatio)}</span> : <span className="text-[20px] font-semibold text-mute">—</span>}
+      <span className="text-[11.5px] text-mute">{c ? `${what} · ${num(c.lookups)} ${c.lookups === 1 ? 'lookup' : 'lookups'}` : sub}</span>
+    </div>
+  );
+  return (
+    <Card title="Inside this Next.js route" sub={nx.rendered < 99.5 ? `own time when the page renders (${pct(nx.rendered)} of requests; the rest came from the page cache), and Next.js's caches` : "own time per request, and Next.js's caches"}>
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col gap-2">
+          <div className="flex h-3 rounded overflow-hidden bg-[#232330]">
+            {parts.map((p) => p.v > 0 && <div key={p.k} style={{ width: `${(p.v / total) * 100}%`, background: p.c }} title={`${p.k}: ${ms(p.v)}`} />)}
+          </div>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-[12.5px]">
+            {parts.map((p) => (
+              <span key={p.k} className="inline-flex items-center gap-1.5"><span className="inline-block w-2 h-2 rounded-sm" style={{ background: p.c }} />{p.k} <span className="tabular-nums">{ms(p.v)}</span></span>
+            ))}
+            <span className="text-mute">Data: queries, fetches and cache reads the page waited on</span>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-4">
+          {cache('Data cache', nx.dataCache, 'cached fetches answered from it', 'no cached fetches')}
+          {cache('Page cache (ISR)', nx.pageCache, 'served from the cache', 'rendered on every request')}
+          <div className="flex flex-col gap-1 min-w-0">
+            <span className="text-[11px] uppercase tracking-wide text-mute">Regenerated in the background</span>
+            {nx.revalidations
+              ? <><Link to={link(`/operations/job/${enc(service)}/${enc(nx.revalidations.job)}`)} className="text-[20px] font-semibold tabular-nums hover:underline">{num(nx.revalidations.count)}×</Link>
+                  <span className="text-[11.5px] text-mute">{ms(nx.revalidations.avg)} each{nx.revalidations.failed ? <span style={{ color: STATUS.crit }}> · {num(nx.revalidations.failed)} failed (stale page kept)</span> : ''}</span></>
+              : <><span className="text-[20px] font-semibold text-mute">—</span><span className="text-[11.5px] text-mute">not in this window</span></>}
+          </div>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 function LoopCallout({ breakdown, isJob }: { breakdown: any[]; isJob: boolean }) {
   const nav = useNavigate();
   const link = useLinkQS();

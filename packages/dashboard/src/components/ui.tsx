@@ -372,7 +372,7 @@ export function RpcCode({ code, name }: { code?: number | null; name?: string })
 export const SYSTEM_LABELS: Record<string, string> = {
   postgres: 'PostgreSQL', postgresql: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', redis: 'Redis', mongodb: 'MongoDB',
   mssql: 'SQL Server', 'microsoft.sql_server': 'SQL Server', sqlserver: 'SQL Server', oracle: 'Oracle', sqlite: 'SQLite', cosmosdb: 'Cosmos DB',
-  libsql: 'Turso (libSQL)', cockroachdb: 'CockroachDB',
+  libsql: 'Turso (libSQL)', cockroachdb: 'CockroachDB', nextjs: 'Next.js cache',
   hazelcast: 'Hazelcast', memcached: 'Memcached', valkey: 'Valkey', dragonfly: 'Dragonfly', aerospike: 'Aerospike', couchbase: 'Couchbase', ignite: 'Apache Ignite',
 };
 

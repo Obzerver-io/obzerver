@@ -217,6 +217,20 @@ async function main() {
   await shot('nextjs-requests', '/requests?range=24h&service=storefront');
   await shot('nextjs-actions', '/requests?range=24h&tab=action');
   await shot('nextjs-error', '/errors/1bc0ffee00000032?range=24h');
+  // 0.32.2: inside a Next.js route (middleware, render, data; the data and page caches), and one render's waterfall.
+  await shot('nextjs-route', `/operations/http/storefront/${encodeURIComponent('GET /products/[id]')}?range=24h&mode=advanced`, async () => {
+    await page.getByText('Inside this Next.js route').first().evaluate((el: DomEl) => {
+      el.scrollIntoView({ block: 'center' });
+      let p = el.parentElement;
+      while (p && p.scrollTop === 0) p = p.parentElement;
+      p?.scrollBy(0, -185);
+    });
+  });
+  {
+    const tr = await (await fetch(`${BASE}/api/operation?kind=http&service=storefront&name=${encodeURIComponent('GET /products/[id]')}&range=86400000&sort=slowest&filter=all&limit=50`)).json() as { executions: Array<{ trace_id: string; failed: number; sampled: number; duration: number }> };
+    const one = tr.executions.find((e) => !e.failed && e.sampled && e.duration > 12 && e.duration < 30);
+    if (one) await shot('nextjs-render', `/traces/${one.trace_id}?range=24h&mode=advanced`);
+  }
   if (gqlRow) await shot('execution-graphql', `/executions/${gqlRow.id}`, async () => { await page.locator('text=Waterfall').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' })).catch(() => {}); });
   if (distributed) await shot('execution-distributed', `/executions/${distributed.id}`);
   if (failed) await shot('execution-error', `/executions/${failed.id}`, async () => { await page.locator('text=/source|Stack/i').first().scrollIntoViewIfNeeded().catch(() => {}); });

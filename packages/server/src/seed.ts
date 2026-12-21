@@ -69,7 +69,7 @@ class TraceBuilder {
 
   add(parent: WireSpan, name: string, kind: SpanKind, dur: number, attrs?: Record<string, unknown>, opts: AddOptions = {}): WireSpan {
     // Queries report rows, as pg and mysql2 do: a handful for reads (a list can be longer), one for writes.
-    if (kind === 'db' && attrs && attrs.system !== 'redis' && attrs.rows === undefined && !opts.error && !opts.count) {
+    if (kind === 'db' && attrs && attrs.system !== 'redis' && attrs.system !== 'nextjs' && attrs.rows === undefined && !opts.error && !opts.count) {
       const sql = String(attrs.statement || name);
       attrs = { ...attrs, rows: /^\s*SELECT/i.test(sql) ? (/LIMIT|ORDER BY|search|tsquery/i.test(sql) ? 1 + Math.floor(rnd() * 24) : /WHERE\s+\w*\.?id\s*=/i.test(sql) ? 1 : 1 + Math.floor(rnd() * 6)) : 1 };
     }
@@ -594,17 +594,36 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const action = route.startsWith('ACTION');
     // Middleware (proxy.ts) runs for pages and actions; route handlers under /api skip it.
     if (!route.startsWith('GET /api')) t.add(t.root, 'middleware', 'middleware', logn(0.5, 0.3), { framework: 'nextjs' });
+    const [method0, ...rest0] = route.split(' ');
+    const path0 = rest0.join(' ');
+    // 0.32.2: the home page and product pages are ISR (revalidate: 60). Most requests are served from Next.js's page
+    // cache; a stale one is served too, and the page is regenerated after, in the background (a job).
+    const isr = route === 'GET /' || route === 'GET /products/[id]';
+    const pageCache = isr ? (rnd() < 0.84 ? 'hit' : chance(0.6) ? 'stale' : 'miss') : null;
+    if (pageCache) t.add(t.root, 'Next.js page cache', 'db', 0, { system: 'nextjs', statement: `page ${path0}`, hit: pageCache !== 'miss', cache: pageCache }, { advance: false, at: 0 });
     const h = t.add(t.root, route, 'handler', 0, undefined, { advance: false });
     t.cursor = h.start + 0.3;
     let status = 200;
     let err: SeedError | null = null;
-    const fetchShop = (path: string, ms: number) => t.add(h, 'GET shop-api:3000', 'http', logn(ms, 0.35), { host: 'shop-api:3000', url: `http://shop-api:3000${path}`, method: 'GET', status: 200 });
-    if (route === 'GET /') fetchShop('/products?category=featured', 18);
+    // Pages render (React Server Components); the data they fetch is inside the render.
+    const renders = route.startsWith('GET /') && !route.startsWith('GET /api') && pageCache !== 'hit' && pageCache !== 'stale';
+    const r0 = renders ? t.add(h, 'render', 'function', 0, { framework: 'nextjs', route: path0 }, { advance: false }) : null;
+    const into = r0 ?? h;
+    if (r0) t.cursor = r0.start + logn(1.2, 0.3);
+    const fetchShop = (parent: WireSpan, path: string, ms: number, cacheable: boolean) => {
+      // A fetch with `next: { revalidate }`: Next.js's data cache answers most of them.
+      if (cacheable && chance(0.72)) { t.add(parent, 'Next.js data cache', 'db', logn(0.9, 0.3), { system: 'nextjs', statement: `GET http://shop-api:3000${path.split('?')[0].replace(/\/\d+$/, '/[id]')}`, hit: true }); return; }
+      if (cacheable) t.add(parent, 'Next.js data cache', 'db', 0, { system: 'nextjs', statement: `GET http://shop-api:3000${path.split('?')[0].replace(/\/\d+$/, '/[id]')}`, hit: false });
+      t.add(parent, 'GET shop-api:3000', 'http', logn(ms, 0.35), { host: 'shop-api:3000', url: `http://shop-api:3000${path}`, method: 'GET', status: 200 });
+    };
+    const productId = 100 + Math.floor(rnd() * 400);
+    if (pageCache === 'hit' || pageCache === 'stale') t.cursor += logn(1.4, 0.3); // served from the cache: no render
+    else if (route === 'GET /') fetchShop(into, '/products?category=featured', 18, true);
     else if (route === 'GET /products/[id]') {
-      fetchShop(`/products/${100 + Math.floor(rnd() * 400)}`, 9);
-      prismaCall(t, h, 'Review.findMany', 2.2);
-      if (chance(0.025)) { err = STORE_ERR.price; status = 500; }
-    } else if (route === 'GET /cart') prismaCall(t, h, 'CartItem.findMany', 1.8);
+      fetchShop(into, `/products/${productId}`, 9, true);
+      prismaCall(t, into, 'Review.findMany', 2.2);
+      if (chance(0.06)) { err = STORE_ERR.price; status = 500; }
+    } else if (route === 'GET /cart') prismaCall(t, into, 'CartItem.findMany', 1.8);
     else if (route === 'GET /api/search') prismaCall(t, h, 'Product.findMany', 6);
     else if (route === 'ACTION addToCart') prismaCall(t, h, 'CartItem.upsert', 2.4);
     else if (route === 'ACTION app/account/page.tsx (inline 1)') prismaCall(t, h, 'Profile.update', 2.4);
@@ -618,19 +637,40 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         t.cursor = call.start + call.duration;
       }
     }
+    if (r0) { t.cursor += logn(renders && route === 'GET /' ? 14 : 7, 0.4); t.close(r0, 0.3); }
     t.close(h, 0.4);
-    const total = t.finish(t.cursor + (route.startsWith('GET /') && !route.startsWith('GET /api') ? logn(6, 0.4) : 0.4));
-    const [method, ...rest] = route.split(' ');
-    const name = rest.join(' ');
+    const total = t.finish(t.cursor + 0.4);
+    const method = method0, name = path0;
     const batch = batchFor('storefront', '3.2.0', 'storefront-1:1');
+    if (pageCache === 'stale') storefrontRevalidate(ts + total + 2, name, productId);
     const tr = baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method, route: action ? '/checkout' : name,
-      path: action ? '/checkout' : name.replace('[id]', String(100 + Math.floor(rnd() * 400))), status, userId, failed: status >= 500 });
+      path: action ? '/checkout' : name.replace('[id]', String(productId)), status, userId, failed: status >= 500 });
     if (action) (tr as { operationId?: string }).operationId = name;
     if (err) {
       Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });
       batch.errors.push(errorEvent(err, tr, route, userId, '3.2.0', false));
     }
     batch.traces.push(tr);
+  }
+
+  /** 0.32.2. A page regenerated in the background after a stale one was served: a job of the storefront. */
+  function storefrontRevalidate(ts: number, route: string, productId: number): void {
+    const name = `revalidate ${route}`;
+    const t = new TraceBuilder(name, 'job');
+    const r0 = t.add(t.root, 'render', 'function', 0, { framework: 'nextjs', route }, { advance: false });
+    t.cursor = r0.start + logn(1.2, 0.3);
+    const path = route === '/' ? '/products?category=featured' : `/products/${productId}`;
+    // Regenerating refetches past the data cache entries that went stale with it.
+    const failed = chance(0.03);
+    t.add(r0, 'GET shop-api:3000', 'http', logn(route === '/' ? 20 : 11, 0.35), { host: 'shop-api:3000', url: `http://shop-api:3000${path}`, method: 'GET', status: failed ? 503 : 200 }, failed ? { error: 'shop-api answered 503' } : {});
+    if (!failed && route !== '/') prismaCall(t, r0, 'Review.findMany', 2.2);
+    t.cursor += logn(route === '/' ? 16 : 8, 0.4);
+    t.close(r0, 0.3);
+    const total = t.finish(t.cursor + 0.5);
+    batchFor('storefront', '3.2.0', 'storefront-1:1').traces.push(baseTrace(t, {
+      traceId: hex(16), kind: 'job', name, route: name, status: failed ? 500 : 200, ts: Math.round(ts), duration: total, failed, queue: 'nextjs',
+      ...(failed ? { errorClass: 'Error', errorMessage: 'Failed to revalidate: shop-api answered 503' } : {}),
+    }));
   }
 
   /** 0.23.0. The support assistant: an agent on Claude (a tool call, then the answer, streamed) with an OpenAI embedding

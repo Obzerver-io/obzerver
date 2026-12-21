@@ -764,6 +764,42 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
     usual: w.env || isScoped(w) ? { thisHour: null, last4Weeks: null } : { thisHour: baseline(db, hf, w.to), last4Weeks: typical(db, hf, w.to) },
     breakdown: breakdown.map((b) => ({ ...b, self: round(b.self), total: round(b.total), perExec: round(b.execs / sampled), avgSelf: round(b.self / sampled), link: links.get(`${b.name}\u0000${b.kind}`) ?? null })),
     errors,
+    nextjs: kind === 'http' ? nextjsSummary(db, w, name, service, breakdown, sampled) : null,
+  };
+}
+
+/**
+ * 0.32.2. A Next.js page or route, inside: middleware, the render and the data it fetched (own time per execution),
+ * how often Next.js's data cache and page cache (ISR) answered, and the page's background regenerations. Null for
+ * anything @obzerver/next didn't record.
+ */
+function nextjsSummary(db: Db, w: Window, name: string, service: string | undefined, breakdown: Array<{ name: string; kind: string; self: number; traces: number }>, sampled: number) {
+  const s = scope(w, '', 'spans');
+  const svc = service ? ' AND service = ?' : '';
+  const svcArgs = service ? [service] : [];
+  const caches = db.all<{ page: number; n: number; h: number }>(
+    `SELECT statement LIKE 'page %' page, COUNT(*) n, SUM(cache_hit) h FROM spans WHERE system = 'nextjs' AND operation = ? AND cache_hit IS NOT NULL AND ${s.sql}${svc} GROUP BY 1`,
+    name, ...s.args, ...svcArgs);
+  const render = breakdown.find((b) => b.name === 'render' && b.kind === 'function');
+  if (!render && !caches.length) return null;
+  const sum = (f: (b: { name: string; kind: string }) => boolean) => breakdown.filter(f).reduce((t, b) => t + b.self, 0);
+  // Render and data per request that rendered: a page served from the page cache does neither, and averaging those in
+  // would hide what a render costs. Middleware runs on every request.
+  const renders = render ? Math.min(sampled, render.traces) : sampled;
+  const of = (page: number) => { const c = caches.find((x) => x.page === page); return c ? { lookups: c.n, hits: c.h, hitRatio: round((c.h / c.n) * 100, 1) } : null; };
+  const route = name.slice(name.indexOf(' ') + 1);
+  const ts = scope(w);
+  const regen = db.get<{ n: number; avg: number | null; failed: number | null }>(
+    `SELECT COUNT(*) n, AVG(duration) avg, SUM(failed) failed FROM traces WHERE kind = 'job' AND name = ? AND ${ts.sql}${svc}`, `revalidate ${route}`, ...ts.args, ...svcArgs)!;
+  return {
+    // Own time per execution: middleware, rendering (without the data it waited on), and data (queries, fetches, cache reads).
+    middleware: round(sum((b) => b.kind === 'middleware') / sampled),
+    render: round(sum((b) => (b.name === 'render' || b.name === 'getServerSideProps' || b.name === 'getStaticProps') && b.kind === 'function') / renders),
+    data: round(sum((b) => b.kind === 'db' || b.kind === 'orm' || b.kind === 'http') / renders),
+    rendered: round((renders / sampled) * 100, 1),
+    dataCache: of(0),
+    pageCache: of(1),
+    revalidations: regen.n ? { count: regen.n, avg: round(regen.avg ?? 0), failed: regen.failed ?? 0, job: `revalidate ${route}` } : null,
   };
 }
 

@@ -2,6 +2,18 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.32.2
+
+Inside a Next.js request.
+
+### Added
+- **Render, data and middleware, apart.** `@obzerver/next` records the render of a page as a `render` step holding the queries and fetches it ran, so a page's time splits into middleware, render and data. Nothing to set up.
+- **Next.js's data cache:** each fetch through it (`next: { revalidate }`, `force-cache`) is a lookup that hit or missed, shown on Queries as **Next.js cache** with its hit ratio. A hit makes no network call; `no-store` fetches stay plain fetches.
+- **Next.js's page cache (ISR):** whether each page came from it (`x-nextjs-cache`), and stale pages regenerated in the background as jobs of their own (`revalidate /products/[id]`, queue `nextjs`), with their render, fetches, queries and failures.
+- **Inside this Next.js route:** a card on a route's page with middleware, render and data (per request that rendered), the data-cache and page-cache hit ratios, and the background regenerations, linked to their job.
+- The demo storefront's pages are ISR, with data-cache fetches and regenerations. [docs/nextjs.md](docs/nextjs.md#inside-a-request-0322).
+- `@obzerver/node/adapter`: `run` (a step that what it runs lands inside), `job`, `mark`, and steps that can be dropped, made instant or take in the work beside them; `onRequestName` also gets the response.
+
 ## v0.32.1
 
 Server actions get their own tab.

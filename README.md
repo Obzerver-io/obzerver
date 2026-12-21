@@ -161,7 +161,7 @@ const app = Fastify({ logger: true }); // its logs are forwarded too, with the r
 
 ### Connect a Next.js app (0.32.0)
 
-Self-hosted Next.js (`next start`, standalone, Docker) with [`@obzerver/next`](docs/nextjs.md): pages and route handlers by their route (`GET /orders/[id]`), server actions by name (`ACTION createOrder`), middleware as a step, and errors with the line in your source.
+Self-hosted Next.js (`next start`, standalone, Docker) with [`@obzerver/next`](docs/nextjs.md): pages and route handlers by their route (`GET /orders/[id]`), server actions by name (`ACTION createOrder`) in their own tab, middleware as a step, and errors with the line in your source. Inside each page (0.32.2): middleware, render and data as separate times, Next.js's data cache and page cache (ISR) hit or miss, and pages regenerated in the background as jobs.
 
 ```bash
 npm i @obzerver/node @obzerver/next
@@ -663,7 +663,7 @@ All source is TypeScript (`strict`).
 ```
 packages/sdk         @obzerver/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
 packages/plugin-llm  @obzerver/plugin-llm: LLM calls, a plugin for @obzerver/node (the only LLM capture since 0.25.0)
-packages/next        @obzerver/next: Next.js (routes, server actions, middleware, errors), on @obzerver/node's adapter API (0.32.0)
+packages/next        @obzerver/next: Next.js (routes, server actions, middleware, render, caches, errors), on @obzerver/node's adapter API (0.32.0)
 packages/server      @obzerver/server: Fastify collector, query API, projects, alerts, issues, trackers, MCP, demo seeder (ESM, dist/)
 packages/dashboard   React + Vite + Tailwind + Recharts UI, built into packages/server/public
 packages/demo        the live demo: dashboard + server in the browser behind a Mock Service Worker (static site)

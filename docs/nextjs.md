@@ -116,6 +116,26 @@ Requests appear in Requests within a few seconds, under their routes and action 
 
 ![An error in a page, with its route and the line in the app's source](screenshots/nextjs-error.png)
 
+## Inside a request (0.32.2)
+
+Nothing to set up: the same two lines record what happens inside each page.
+
+| What | Recorded as |
+| --- | --- |
+| Rendering a page | a `render` step, with the queries and fetches it ran inside it, so its own time is only rendering |
+| Fetches through Next.js's data cache (`next: { revalidate }`, `cache: 'force-cache'`) | a **Next.js cache** lookup that hit or missed, as `GET https://api.example.com/products` (no query string); a hit makes no network call. `no-store` fetches are only the fetch |
+| Pages from the page cache (ISR, static pages) | from `x-nextjs-cache`: `HIT` and `STALE` were served from the cache (no render), `MISS` rendered for the request |
+| A stale page regenerated in the background | a job of its own, `revalidate /products/[id]` (queue `nextjs`), with its render, fetches and queries; a failed one leaves the stale page in place |
+
+A route's page in **Requests** gets an **Inside this Next.js route** card: middleware, render and data, each as its own
+time when the page renders; how often the data cache and the page cache answered; and how many times the page was
+regenerated in the background, with a link to that job. The two caches are also on **Queries**, as **Next.js cache**,
+with their hit ratio.
+
+![Inside a Next.js route: middleware, render and data, the data cache and page cache, background regenerations](screenshots/nextjs-route.png)
+
+![One render: the data-cache lookup, the fetch and the query inside it](screenshots/nextjs-render.png)
+
 ## How it works
 
 - **Routes.** Next.js reports its own steps through the OpenTelemetry API. `@obzerver/next` registers a small tracer of
@@ -124,6 +144,10 @@ Requests appear in Requests within a few seconds, under their routes and action 
 - **Server actions.** A server action is a `POST` with a `Next-Action` header holding the action's id. The build's
   `.next/server/server-reference-manifest.json` maps each id to its file and export name. It is read again when it
   changes. Set `OBZERVER_NEXT_DIST_DIR` if your `distDir` isn't `.next`.
+- **Inside a request.** The render, the data cache and background regenerations come from the same spans: the render
+  span (`AppRender.getBodyResult`), each `fetch` span with its `next.fetch.cache_status`, and a prerender that starts
+  once the response is on its way (a regeneration, not the request's own work). The page cache comes from the
+  `x-nextjs-cache` response header.
 - **Errors.** `onRequestError` is Next.js's hook for errors it catches. The SDK records each one on the request it
   happened in. Node.js maps stack lines through the source maps Next.js emits.
 
@@ -131,5 +155,5 @@ Requests appear in Requests within a few seconds, under their routes and action 
 
 - The Edge runtime (Edge route handlers, middleware on the Edge runtime) isn't covered.
 - Apps hosted on Vercel: use `@vercel/otel` and the OpenTelemetry route.
-- Inside a request, rendering, data fetching and the fetch cache aren't separate steps yet (0.32.1).
+- `unstable_cache` and `'use cache'` aren't shown as lookups yet; fetches through the data cache are.
 - Tested with Next.js 16 (App Router).

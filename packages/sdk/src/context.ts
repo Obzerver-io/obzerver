@@ -85,6 +85,8 @@ export class Trace {
   route: string | null = null;
   /** The framework's own request object (Fastify), used for user id and body capture. */
   frameworkRequest: { user?: Record<string, unknown>; body?: unknown; params?: Record<string, unknown> } | null = null;
+  /** 0.32.2: the response of an HTTP trace, so a framework can tell work after it was sent from the request's own. */
+  response: { headersSent: boolean } | null = null;
   /** Set when the request ran a GraphQL operation. */
   graphql: import('./protocol').GraphqlInfo | null = null;
 

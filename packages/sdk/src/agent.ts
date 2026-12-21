@@ -483,7 +483,7 @@ export class Agent implements AgentHooks {
 
   // ---------------------------------------------------------------- http
   /** 0.32.0: framework adapters that name a request from what only they know (Next.js server actions). */
-  readonly httpNamers: Array<(trace: Trace, req: IncomingMessage) => void> = [];
+  readonly httpNamers: Array<(trace: Trace, req: IncomingMessage, res: ServerResponse) => void> = [];
 
   startHttp(req: IncomingMessage, res: ServerResponse): Trace | null {
     const method = (req.method || 'GET').toUpperCase();
@@ -496,6 +496,7 @@ export class Agent implements AgentHooks {
     const trace = new Trace({ kind: 'http', name: method, traceId: remote?.traceId, parentSpanId: remote?.parentSpanId, sampled });
     trace.method = method;
     trace.path = rawPath;
+    trace.response = res;
     this.inflight++;
     const done = () => this.finishHttp(trace, req, res);
     res.once('finish', done);
@@ -517,7 +518,7 @@ export class Agent implements AgentHooks {
       trace.root.finish();
       const aborted = !res.writableFinished;
       const status = aborted ? 499 : res.statusCode;
-      for (const name of this.httpNamers) { try { name(trace, req); } catch { /* an adapter failed: the usual name */ } }
+      for (const name of this.httpNamers) { try { name(trace, req, res); } catch { /* an adapter failed: the usual name */ } }
       const httpRoute = trace.route || (status === 404 ? null : normalizePath(trace.path));
       const fwReq = (trace.frameworkRequest || req) as { user?: Record<string, unknown>; body?: unknown; params?: Record<string, unknown> };
       // GraphQL: named after the operation (QUERY GetOrders), not the endpoint (POST /graphql).
