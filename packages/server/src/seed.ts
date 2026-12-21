@@ -308,7 +308,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const k = `${service}|${version}|${instance}`;
     let b = batches.get(k);
     if (!b) {
-      const frameworks = service === 'accounts-api' ? ['express@5', 'prisma', 'pg'] : service === 'blog-api' ? ['fastify@5', 'drizzle', 'libsql'] : service === 'billing' ? ['fastify@5', 'pg'] : service === 'assistant-api' ? ['fastify@5', 'pg', 'anthropic', 'openai'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
+      const frameworks = service === 'storefront' ? ['nextjs@16.5.3', 'prisma', 'pg'] : service === 'accounts-api' ? ['express@5', 'prisma', 'pg'] : service === 'blog-api' ? ['fastify@5', 'drizzle', 'libsql'] : service === 'billing' ? ['fastify@5', 'pg'] : service === 'assistant-api' ? ['fastify@5', 'pg', 'anthropic', 'openai'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
       b = service === 'reports-api'
         ? { sdk: { name: 'opentelemetry-dotnet', version: '1.10.0' }, service: { id: service, version, instance, environment: 'production', node: '.NET 9.0.4', frameworks: ['aspnetcore'] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] }
         : { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks, databases: DATABASES[service] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
@@ -486,6 +486,12 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     'Invoice.findMany': ['SELECT "public"."Invoice"."id", "public"."Invoice"."total", "public"."Invoice"."status" FROM "public"."Invoice" WHERE "public"."Invoice"."userId" = $1 ORDER BY "public"."Invoice"."createdAt" DESC LIMIT $2 OFFSET $3'],
     'Payment.findFirst': ['SELECT "public"."Payment"."id", "public"."Payment"."amount", "public"."Payment"."status" FROM "public"."Payment" WHERE "public"."Payment"."invoiceId" = $1 LIMIT $2 OFFSET $3'],
     'User.create': ['BEGIN', 'INSERT INTO "public"."User" ("email","name","plan") VALUES ($1,$2,$3) RETURNING "public"."User"."id", "public"."User"."email"', 'COMMIT'],
+    // 0.32.0: the storefront (Next.js)
+    'Review.findMany': ['SELECT "public"."Review"."id", "public"."Review"."stars", "public"."Review"."body" FROM "public"."Review" WHERE "public"."Review"."productId" = $1 ORDER BY "public"."Review"."createdAt" DESC LIMIT $2 OFFSET $3'],
+    'CartItem.findMany': ['SELECT "public"."CartItem"."id", "public"."CartItem"."productId", "public"."CartItem"."qty" FROM "public"."CartItem" WHERE "public"."CartItem"."userId" = $1 OFFSET $2'],
+    'CartItem.upsert': ['BEGIN', 'INSERT INTO "public"."CartItem" ("userId","productId","qty") VALUES ($1,$2,$3) ON CONFLICT ("userId","productId") DO UPDATE SET "qty" = "public"."CartItem"."qty" + $4 RETURNING "public"."CartItem"."id"', 'COMMIT'],
+    'Product.findMany': ['SELECT "public"."Product"."id", "public"."Product"."name", "public"."Product"."price" FROM "public"."Product" WHERE "public"."Product"."name" ILIKE $1 LIMIT $2 OFFSET $3'],
+    'Profile.update': ['BEGIN', 'UPDATE "public"."Profile" SET "name" = $1, "updatedAt" = $2 WHERE "public"."Profile"."userId" = $3 RETURNING "public"."Profile"."id"', 'COMMIT'],
   };
   const sqlNameOf = (q: string) => (/^\w+$/.test(q) ? q : `${q.split(' ')[0]} ${/(?:FROM|INTO)\s+"public"\."(\w+)"/.exec(q)?.[1] ?? ''}`.trim());
   function prismaCall(t: TraceBuilder, parent: WireSpan, op: string, perQuery: number, error?: string): void {
@@ -548,6 +554,83 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const [method, path] = route.split(' ');
     batchFor('blog-api', '1.4.0', 'blog-api-1:1').traces.push(baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method, route: path,
       path: path.replace(':slug', pick(['hello-world', 'shipping-0-20', 'n-plus-one'])), status: route.startsWith('POST') ? 201 : 200, userId, failed: false }));
+  }
+
+  /**
+   * 0.32.0. The storefront: a self-hosted Next.js app on @obzerver/next. Pages and route handlers by their route, server
+   * actions by name, middleware (proxy.ts) as a step, Prisma for reviews and the cart, fetch to shop-api for the
+   * catalogue, and checkout calling billing in the same trace. One page bug: a product with no price.
+   */
+  const STOREFRONT: Array<[number, string]> = [
+    [0.24, 'GET /'], [0.32, 'GET /products/[id]'], [0.1, 'GET /cart'], [0.08, 'GET /api/search'],
+    [0.16, 'ACTION addToCart'], [0.07, 'ACTION checkout'], [0.03, 'ACTION app/account/page.tsx (inline 1)'],
+  ];
+  const STORE_ERR: Record<'price' | 'stock', SeedError> = {
+    price: {
+      class: 'TypeError', message: "Cannot read properties of null (reading 'amount')", fingerprint: '1bc0ffee00000032', status: 500,
+      frames: [
+        { fn: 'ProductPage', file: '/app/app/products/[id]/page.tsx', rel: 'app/products/[id]/page.tsx', line: 18, col: 41, inApp: true, context: { start: 15, lines: [
+          '  const product = await getProduct(id);', '  const reviews = await prisma.review.findMany({ where: { productId: id }, take: 10 });', '  // archived products come back with price: null',
+          '  const total = formatPrice(product.price.amount, product.price.currency);', '  return <ProductView product={product} total={total} reviews={reviews} />;', '}', ''] } },
+        { fn: 'renderWithHooks', file: '/app/node_modules/next/dist/compiled/next-server/app-page-turbo.runtime.prod.js', rel: 'node_modules/next/dist/compiled/next-server/app-page-turbo.runtime.prod.js', line: 2, col: 18311, inApp: false },
+      ],
+    },
+    stock: {
+      class: 'OutOfStockError', message: 'Not enough stock for 1 item in the cart', fingerprint: '2cc0ffee00000032', status: null,
+      frames: [
+        { fn: 'checkout', file: '/app/app/actions/checkout.ts', rel: 'app/actions/checkout.ts', line: 24, col: 11, inApp: true, context: { start: 21, lines: [
+          '  const cart = await prisma.cartItem.findMany({ where: { userId } });', '  const short = cart.filter((i) => i.qty > stock[i.productId]);', '  if (short.length) {',
+          "    throw new OutOfStockError(`Not enough stock for ${short.length} item in the cart`);", '  }', ''] } },
+        { fn: 'handleAction', file: '/app/node_modules/next/dist/server/app-render/action-handler.js', rel: 'node_modules/next/dist/server/app-render/action-handler.js', line: 912, col: 37, inApp: false },
+      ],
+    },
+  };
+  let storefrontCarry = 0.5;
+  function storefrontCall(ts: number, userId: string | null): void {
+    const traceId = hex(16);
+    let r = rnd(), route = STOREFRONT[STOREFRONT.length - 1][1];
+    for (const [w, x] of STOREFRONT) { if (r < w) { route = x; break; } r -= w; }
+    const t = new TraceBuilder(route);
+    const action = route.startsWith('ACTION');
+    // Middleware (proxy.ts) runs for pages and actions; route handlers under /api skip it.
+    if (!route.startsWith('GET /api')) t.add(t.root, 'middleware', 'middleware', logn(0.5, 0.3), { framework: 'nextjs' });
+    const h = t.add(t.root, route, 'handler', 0, undefined, { advance: false });
+    t.cursor = h.start + 0.3;
+    let status = 200;
+    let err: SeedError | null = null;
+    const fetchShop = (path: string, ms: number) => t.add(h, 'GET shop-api:3000', 'http', logn(ms, 0.35), { host: 'shop-api:3000', url: `http://shop-api:3000${path}`, method: 'GET', status: 200 });
+    if (route === 'GET /') fetchShop('/products?category=featured', 18);
+    else if (route === 'GET /products/[id]') {
+      fetchShop(`/products/${100 + Math.floor(rnd() * 400)}`, 9);
+      prismaCall(t, h, 'Review.findMany', 2.2);
+      if (chance(0.025)) { err = STORE_ERR.price; status = 500; }
+    } else if (route === 'GET /cart') prismaCall(t, h, 'CartItem.findMany', 1.8);
+    else if (route === 'GET /api/search') prismaCall(t, h, 'Product.findMany', 6);
+    else if (route === 'ACTION addToCart') prismaCall(t, h, 'CartItem.upsert', 2.4);
+    else if (route === 'ACTION app/account/page.tsx (inline 1)') prismaCall(t, h, 'Profile.update', 2.4);
+    else if (route === 'ACTION checkout') {
+      prismaCall(t, h, 'CartItem.findMany', 1.8);
+      if (chance(0.04)) { err = STORE_ERR.stock; status = 500; }
+      else {
+        // Checkout bills the order: billing (Fastify) joins the same trace.
+        const call = t.add(h, 'POST billing:3001', 'http', 0, { host: 'billing:3001', url: 'http://billing:3001/invoices', method: 'POST', status: 200 }, { advance: false });
+        call.duration = billingCall(call.id, ts + call.start + 0.5, traceId, 'POST /invoices', userId, false) + 1.2;
+        t.cursor = call.start + call.duration;
+      }
+    }
+    t.close(h, 0.4);
+    const total = t.finish(t.cursor + (route.startsWith('GET /') && !route.startsWith('GET /api') ? logn(6, 0.4) : 0.4));
+    const [method, ...rest] = route.split(' ');
+    const name = rest.join(' ');
+    const batch = batchFor('storefront', '3.2.0', 'storefront-1:1');
+    const tr = baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method, route: action ? '/checkout' : name,
+      path: action ? '/checkout' : name.replace('[id]', String(100 + Math.floor(rnd() * 400))), status, userId, failed: status >= 500 });
+    if (action) (tr as { operationId?: string }).operationId = name;
+    if (err) {
+      Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });
+      batch.errors.push(errorEvent(err, tr, route, userId, '3.2.0', false));
+    }
+    batch.traces.push(tr);
   }
 
   /** 0.23.0. The support assistant: an agent on Claude (a tool call, then the answer, streamed) with an OpenAI embedding
@@ -984,6 +1067,9 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     // still has them: rounding 0.24 calls a minute gave none at all.
     blogCarry += n * 0.05;
     for (; blogCarry >= 1; blogCarry--) blogCall(m + rnd() * 60000, chance(0.3) ? pick(USERS) : null);
+    // 0.32.0: the Next.js storefront, shoppers mostly signed in.
+    storefrontCarry += n * 0.18;
+    for (; storefrontCarry >= 1; storefrontCarry--) storefrontCall(m + rnd() * 60000, chance(0.6) ? pick(USERS) : null);
     // A few heavy users (one tenant above all) make the Spend tab worth reading.
     assistantCarry += n * 0.03;
     for (; assistantCarry >= 1; assistantCarry--) assistantCall(m + rnd() * 60000, chance(0.08) ? null : chance(0.35) ? USERS[Math.floor(rnd() * 3) * DOMAINS.length] : pick(USERS));
@@ -1026,6 +1112,11 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
         threadPoolQueue: busy * (6 + rnd() * 10) + starving * (0.9 + rnd() * 0.2), threadPoolThreads: Math.round(8 + load * 10 + busy * 12 + starving / 4), platform: 'dotnet',
         ...limits(6 + load * 25, 2, 1024 * mb),
       } as never);
+      batchFor('storefront', '3.2.0', 'storefront-1:1').runtime.push({
+        ts, cpu: 6 + load * 22 + rnd() * 4, rss: (230 + load * 45 + rnd() * 8) * mb, heapUsed: (110 + load * 35 + rnd() * 8) * mb, heapTotal: 180 * mb, external: 14e6,
+        elDelayP50: 10.4, elDelayP99: 12 + load * 9 + rnd() * 3, elDelayMax: 18 + load * 24, elu: 5 + load * 24, gcCount: Math.round(3 + load * 8), gcMs: 5 + load * 12 + rnd() * 3, handles: 34, inflight: Math.round(load * 4),
+        ...limits(6 + load * 22, 2, 1024 * mb),
+      });
       batchFor('shop-worker', '1.2.3', 'worker-1').runtime.push({
         ts, cpu: 5 + load * 20 + rnd() * 5, rss: (120 + load * 20 + (hoursIn % 4) * 6) * mb, heapUsed: (55 + load * 15) * mb, heapTotal: 90 * mb, external: 9e6,
         elDelayP50: 10.3, elDelayP99: 12 + load * 25 + rnd() * 5, elDelayMax: 20 + load * 60, elu: 5 + load * 28, gcCount: 4, gcMs: 6 + load * 10, handles: 30, inflight: 0,
