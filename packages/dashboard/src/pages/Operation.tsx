@@ -185,7 +185,7 @@ function NextjsCard({ nx, service }: { nx: any; service: string }) {
           </div>
         </div>
         <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-4">
-          {cache('Data cache', nx.dataCache, 'cached fetches answered from it', 'no cached fetches')}
+          {cache('Data cache', nx.dataCache, 'cached fetches and functions answered from it', 'nothing cached')}
           {cache('Page cache (ISR)', nx.pageCache, 'served from the cache', 'rendered on every request')}
           <div className="flex flex-col gap-1 min-w-0">
             <span className="text-[11px] uppercase tracking-wide text-mute">Regenerated in the background</span>

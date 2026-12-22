@@ -110,7 +110,7 @@ async function withAttackLogs() {
   const srv = await createServer({ dbFile: ':memory:', defaultKey: 'k', alertIntervalMs: 1e9, ticketSyncMs: 1e9, anomalyIntervalMs: 1e9, port: 0 });
   const ts = Date.now() - 5 * 60000;
   srv.ingest({
-    sdk: { name: '@obzerver/node', version: '0.32.3' }, service: { id: 'shop', version: '1.0.0', instance: 'h:1' },
+    sdk: { name: '@obzerver/node', version: '0.32.4' }, service: { id: 'shop', version: '1.0.0', instance: 'h:1' },
     logs: [
       { ts, level: 'info', message: 'Order 1042 placed', logger: null, traceId: null, spanId: null },
       ...ATTACKS.map((a, i) => ({ ts: ts + i + 1, level: 'warn', message: `checkout: ${a.text}`, logger: 'checkout', traceId: null, spanId: null })),

@@ -2,6 +2,14 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.32.4
+
+The rest of Next.js's caches.
+
+### Added
+- **`unstable_cache` and `'use cache'`:** each call is a **Next.js cache** lookup that hit or missed, next to the data cache's, inside the render that ran it. Named after the function: `'use cache' getFeatured` (from the build's manifest and the source), `unstable_cache getCategories`, or by its tags or route when the build minified the name. They count in the route's data-cache hit ratio and on Queries. A stale entry served while it refreshes is a hit; one past its expire time is a miss. Nothing to set up. [docs/nextjs.md](docs/nextjs.md#inside-a-request-0322)
+- The demo storefront's home page uses both, and product pages cache their related products with `'use cache'`.
+
 ## v0.32.3
 
 ### Added

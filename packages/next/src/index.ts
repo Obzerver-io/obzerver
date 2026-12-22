@@ -20,6 +20,8 @@
 //   route's time splits into middleware, render and data. Next.js's data cache: each cached fetch as a lookup that hit
 //   or missed. Its page cache (ISR): whether a page was served from it, and pages regenerated in the background as jobs
 //   (`revalidate /blog/[slug]`).
+// - (0.32.4) The two other caches: `unstable_cache` and `'use cache'` functions, each call a lookup that hit or missed,
+//   named after its function (`unstable_cache getCategories`, `'use cache' getFeatured`).
 // Only the Node.js runtime is covered; on the Edge runtime these do nothing.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -32,7 +34,7 @@ const isNode = () => !process.env.NEXT_RUNTIME || process.env.NEXT_RUNTIME === '
 
 // ---------------------------------------------------------------- server actions
 
-interface ActionInfo { name: string; file: string }
+interface ActionInfo { name: string; file: string; /** a 'use cache' function: its place in its file (0.32.4) */ cacheIndex?: number }
 let manifest: { file: string; mtime: number; actions: Map<string, ActionInfo> } | null = null;
 
 /** The build's server actions by id, from <distDir>/server/server-reference-manifest.json (read again when it changes). */
@@ -48,6 +50,8 @@ function actions(): Map<string, ActionInfo> {
       const fileName = a.filename ?? '';
       // Actions written inline in a component are compiled as $$RSC_SERVER_ACTION_<n>: named after their file instead.
       // Inline ones are numbered by the compiler in the order they appear in the file ($$RSC_SERVER_ACTION_0, _1…).
+      const cache = /^\$\$RSC_SERVER_CACHE_(\d+)$/.exec(a.exportedName ?? '');
+      if (cache) { out.set(id, { name: fileName, file: fileName, cacheIndex: Number(cache[1]) }); continue; } // 'use cache' (0.32.4)
       const isInline = !a.exportedName || a.exportedName.startsWith('$$');
       const k = isInline ? Number(/(\d+)$/.exec(a.exportedName ?? '')?.[1] ?? (inline.get(fileName) ?? 0)) + 1 : 0;
       if (isInline) inline.set(fileName, k);
@@ -129,6 +133,7 @@ function installTracer(): boolean {
       const trace = adapter.current();
       const id = (++n).toString(16).padStart(16, '0');
       const type = attrs['next.span_type'];
+      if (type === 'BaseServer.handleRequest') patchCacheHandlers(); // registered after instrumentation: wrap on first use
       const mw = type === 'Middleware.execute' ? adapter.step('middleware', 'middleware', { framework: 'nextjs' }) : null;
       // A fetch through Next.js's data cache: a lookup, kept once Next.js says whether it hit.
       const lookup = type === 'AppRender.fetch' && trace ? adapter.step('Next.js data cache', 'db', { system: CACHE_SYSTEM }) : null;
@@ -190,6 +195,121 @@ function installTracer(): boolean {
 
 // ---------------------------------------------------------------- the two exports of instrumentation.ts
 
+// ---------------------------------------------------------------- unstable_cache and 'use cache' (0.32.4)
+// Next.js starts no span for either, so their lookups are read where Next.js reads the cache: unstable_cache through
+// the server's IncrementalCache, 'use cache' through the cache handlers it registers on a global symbol.
+
+const kPatched = Symbol.for('obzerver.next.patched');
+
+/** An unstable_cache lookup by its function: Next.js labels it `unstable_cache <route> <function name>`, but a
+ *  production build often minifies the name away, leaving the cache key (a hash of the function and its arguments,
+ *  so one per argument). Then its tags (`unstable_cache [products]`), else the route it ran in. Null for anything else
+ *  (fetches read the same cache). */
+export function unstableCacheName(ctx: { fetchUrl?: unknown; tags?: unknown } | undefined): string | null {
+  const label = ctx?.fetchUrl;
+  if (typeof label !== 'string' || !label.startsWith('unstable_cache')) return null;
+  const parts = label.trim().split(/\s+/).slice(1);
+  const last = parts.at(-1) ?? '';
+  if (last && !last.startsWith('/') && !/^[0-9a-f]{16,}$/i.test(last)) return `unstable_cache ${last}`;
+  const tags = Array.isArray(ctx?.tags) ? (ctx!.tags as unknown[]).filter((t): t is string => typeof t === 'string' && !t.startsWith('_N_T_')) : [];
+  if (tags.length) return `unstable_cache [${tags.join(', ')}]`;
+  const route = parts.find((x) => x.startsWith('/'));
+  return route ? `unstable_cache in ${route}` : 'unstable_cache';
+}
+
+/** The names of a file's 'use cache' functions, in the order they appear: the compiler numbers them that way
+ *  ($$RSC_SERVER_CACHE_0, _1…). From the source, when it is on disk; a build deployed without it gets none. */
+export function useCacheFunctionNames(source: string): string[] {
+  const directive = /(['"])use cache(?::\s*[\w-]+)?\1/g;
+  const names: string[] = [];
+  let m: RegExpExecArray | null;
+  const firstStatement = source.replace(/^(\s*(\/\/[^\n]*\n|\/\*[\s\S]*?\*\/))*\s*/, '');
+  if (/^(['"])use cache(?::\s*[\w-]+)?\1/.test(firstStatement)) {
+    // The whole file: each exported async function.
+    for (const e of source.matchAll(/export\s+(?:default\s+)?async\s+function\s+(\w+)|export\s+const\s+(\w+)\s*=\s*async\b/g)) names.push(e[1] ?? e[2]);
+    return names;
+  }
+  while ((m = directive.exec(source))) {
+    const before = source.slice(Math.max(0, m.index - 400), m.index);
+    const fn = [...before.matchAll(/function\s+(\w+)\s*\(|(?:const|let|var)\s+(\w+)\s*=\s*async\b|(\w+)\s*\([^()]*\)\s*(?::[^{]*)?\{\s*$/g)].at(-1);
+    names.push(fn ? (fn[1] ?? fn[2] ?? fn[3]) : `#${names.length + 1}`);
+  }
+  return names;
+}
+
+const sourceNames = new Map<string, string[] | null>();
+function namesInFile(file: string): string[] | null {
+  if (sourceNames.has(file)) return sourceNames.get(file)!;
+  let found: string[] | null = null;
+  // The manifest's paths are from Turbopack's root, which can sit above the app (a monorepo).
+  for (let dir = process.cwd(), i = 0; i < 5 && !found; i++, dir = path.dirname(dir)) {
+    try { found = useCacheFunctionNames(fs.readFileSync(path.join(dir, file), 'utf8')); } catch { /* not here */ }
+  }
+  sourceNames.set(file, found);
+  return found;
+}
+
+/** A 'use cache' key starts with the function's id (React's encoding of [id, args, …]). The build's server-reference
+ *  manifest lists it as `$$RSC_SERVER_CACHE_<n>` of its file: `'use cache' getFeatured`, or `'use cache' lib/data.ts #1`
+ *  when the source isn't there to name it. */
+export function useCacheName(key: unknown, refs: Map<string, ActionInfo & { cacheIndex?: number }> = actions()): string {
+  const id = typeof key === 'string' ? /^\["([0-9a-f]{8,})"/i.exec(key)?.[1] : undefined;
+  const ref = id ? refs.get(id) : undefined;
+  if (!ref) return id ? `'use cache' (${id.slice(0, 8)})` : "'use cache'";
+  if (ref.cacheIndex == null) return `'use cache' ${ref.name}`;
+  const name = namesInFile(ref.file)?.[ref.cacheIndex];
+  return `'use cache' ${name && !name.startsWith('#') ? name : `${ref.file} #${ref.cacheIndex + 1}`}`;
+}
+
+/** A lookup that hit or missed, as the data cache's are, inside whatever step is current (the render). */
+async function lookup<T>(name: string | null, read: () => Promise<T>, hit: (entry: T) => boolean): Promise<T> {
+  const trace = name ? adapter.current() : null;
+  const step = trace && !trace.finished ? adapter.step('Next.js data cache', 'db', { system: CACHE_SYSTEM }) : null;
+  let entry: T;
+  try { entry = await read(); } catch (e) { step?.drop(); throw e; }
+  if (step) { step.set({ statement: name, hit: hit(entry) }); step.finish(); }
+  return entry;
+}
+
+function patchIncrementalCache(): void {
+  let proto: { get?: (key: string, ctx?: { fetchUrl?: string }) => Promise<unknown> } & Record<symbol, unknown> | undefined;
+  try {
+    const req = createRequire(path.join(process.cwd(), 'package.json'));
+    proto = (req('next/dist/server/lib/incremental-cache/index.js') as { IncrementalCache?: { prototype: typeof proto } }).IncrementalCache?.prototype;
+  } catch { return; }
+  if (!proto || typeof proto.get !== 'function' || proto[kPatched]) return;
+  const get = proto.get;
+  proto.get = function (this: unknown, key: string, ctx?: { fetchUrl?: string; tags?: string[] }) {
+    const name = unstableCacheName(ctx);
+    if (!name) return get.call(this, key, ctx);
+    // A stale entry is served (and refreshed after), as a STALE page is: a hit.
+    return lookup(name, () => get.call(this, key, ctx), (e) => (e as { value?: unknown } | null)?.value != null);
+  };
+  proto[kPatched] = true;
+}
+
+interface CacheHandler { get?: (key: unknown, tags?: unknown) => Promise<unknown> }
+interface UseCacheEntry { timestamp?: number; expire?: number }
+
+/** The 'use cache' handlers Next.js registered (default, remote, custom ones): their lookups. Called again on each
+ *  request, since Next.js registers them after instrumentation runs; a handler is wrapped once. */
+export function patchCacheHandlers(map: unknown = (globalThis as Record<symbol, unknown>)[Symbol.for('@next/cache-handlers-map')]): void {
+  if (!(map instanceof Map)) return;
+  for (const h of map.values() as Iterable<CacheHandler & Record<symbol, unknown>>) {
+    if (!h || typeof h.get !== 'function' || h[kPatched]) continue;
+    const get = h.get;
+    h.get = function (this: unknown, key: unknown, tags?: unknown) {
+      return lookup(useCacheName(key), () => get.call(this, key, tags), (e) => {
+        const entry = e as UseCacheEntry | undefined;
+        if (!entry) return false;
+        // Past its expire time Next.js runs the function again: a miss. Stale but not expired is served: a hit.
+        return !(entry.timestamp && entry.expire && Date.now() > entry.timestamp + entry.expire * 1000);
+      });
+    };
+    h[kPatched] = true;
+  }
+}
+
 /** `export { register } from '@obzerver/next'` in instrumentation.ts: starts the SDK in the Node.js runtime. */
 export function register(options: ObzerverOptions = {}): void {
   if (!isNode()) return;
@@ -204,6 +324,8 @@ export function register(options: ObzerverOptions = {}): void {
   adapter.onRequestName(nameAction);
   adapter.onRequestName(markPageCache);
   installTracer();
+  patchIncrementalCache();
+  patchCacheHandlers();
 }
 
 interface NextRequestInfo { path?: string; method?: string; headers?: Record<string, string | string[] | undefined> }

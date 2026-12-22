@@ -126,6 +126,7 @@ Nothing to set up: the same two lines record what happens inside each page.
 | Fetches through Next.js's data cache (`next: { revalidate }`, `cache: 'force-cache'`) | a **Next.js cache** lookup that hit or missed, as `GET https://api.example.com/products` (no query string); a hit makes no network call. `no-store` fetches are only the fetch |
 | Pages from the page cache (ISR, static pages) | from `x-nextjs-cache`: `HIT` and `STALE` were served from the cache (no render), `MISS` rendered for the request |
 | A stale page regenerated in the background | a job of its own, `revalidate /products/[id]` (queue `nextjs`), with its render, fetches and queries; a failed one leaves the stale page in place |
+| `unstable_cache` and `'use cache'` functions (0.32.4) | a **Next.js cache** lookup per call, hit or miss, named after the function: `'use cache' getFeatured`; `unstable_cache getCategories`, or by its tags (`unstable_cache [categories]`) when the build has minified the name, else the route it ran in. A stale entry served while it refreshes counts as a hit; one past its expire time, as a miss |
 
 A route's page in **Requests** gets an **Inside this Next.js route** card: middleware, render and data, each as its own
 time when the page renders; how often the data cache and the page cache answered; and how many times the page was
@@ -148,6 +149,9 @@ with their hit ratio.
   span (`AppRender.getBodyResult`), each `fetch` span with its `next.fetch.cache_status`, and a prerender that starts
   once the response is on its way (a regeneration, not the request's own work). The page cache comes from the
   `x-nextjs-cache` response header.
+- **unstable_cache and 'use cache'.** Next.js starts no span for either, so their lookups are read where Next.js reads
+  the cache: unstable_cache through the server's `IncrementalCache`, 'use cache' through the cache handlers it
+  registers. A 'use cache' function's id comes from the build's server-reference manifest, its name from the source.
 - **Errors.** `onRequestError` is Next.js's hook for errors it catches. The SDK records each one on the request it
   happened in. Node.js maps stack lines through the source maps Next.js emits.
 
@@ -155,5 +159,6 @@ with their hit ratio.
 
 - The Edge runtime (Edge route handlers, middleware on the Edge runtime) isn't covered.
 - Apps hosted on Vercel: use `@vercel/otel` and the OpenTelemetry route.
-- `unstable_cache` and `'use cache'` aren't shown as lookups yet; fetches through the data cache are.
+- A `'use cache'` function is named from its source file. A build deployed without its sources (a standalone image) names it by file and place instead: `'use cache' lib/data.ts #1`.
+- `unstable_cache` keeps its function's name only when the build does; give it `tags` to name it in production.
 - Tested with Next.js 16 (App Router).

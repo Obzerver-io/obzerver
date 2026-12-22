@@ -110,3 +110,35 @@ test('0.32.2: x-nextjs-cache marks whether the page came from the page cache', (
   assert.deepEqual(marks.map((m) => [m.attrs.statement, m.attrs.hit, m.attrs.cache]), [['page /blog/[slug]', true, 'hit'], ['page /blog/[slug]', true, 'stale'], ['page /blog/[slug]', false, 'miss']]);
   assert.ok(marks.every((m) => m.kind === 'db' && m.attrs.system === 'nextjs'));
 });
+
+test("0.32.4: unstable_cache lookups by function name, else their tags, else the route", () => {
+  assert.equal(next.unstableCacheName({ fetchUrl: 'unstable_cache /products  getCategories' }), 'unstable_cache getCategories');
+  assert.equal(next.unstableCacheName({ fetchUrl: 'unstable_cache /products 0a704f3378a7ffc2fe1d4f0db018c7318f79b28f687dd03aeeb568da3199af08', tags: ['products', '_N_T_/layout'] }), 'unstable_cache [products]');
+  assert.equal(next.unstableCacheName({ fetchUrl: 'unstable_cache /products 0a704f3378a7ffc2fe1d4f0db018c7318f79b28f687dd03aeeb568da3199af08' }), 'unstable_cache in /products');
+  assert.equal(next.unstableCacheName({ fetchUrl: 'https://api.example.com/products' }), null, 'a fetch is not unstable_cache');
+  assert.equal(next.unstableCacheName(undefined), null);
+});
+
+test("0.32.4: 'use cache' functions named from their source, in the compiler's order", () => {
+  const src = `import { db } from './db';
+export async function getFeatured(limit: number) {
+  'use cache';
+  return db.featured(limit);
+}
+export const getMenu = async () => {
+  "use cache: remote";
+  return [];
+};
+export async function notCached() { return 1; }
+class Shop { async prices(id: string) { 'use cache'; return id; } }`;
+  assert.deepEqual(next.useCacheFunctionNames(src), ['getFeatured', 'getMenu', 'prices']);
+  // 'use cache' for the whole file: each exported async function.
+  assert.deepEqual(next.useCacheFunctionNames(`// data\n'use cache';\nexport async function a() {}\nexport const b = async () => 1;\nfunction c() {}`), ['a', 'b']);
+});
+
+test("0.32.4: a 'use cache' key's id through the manifest: the function's name, else its file and place", () => {
+  const refs = new Map([['c0b42e9ff58bbde7ebb0fa1f872bead15d6e7da934', { name: 'lib/nowhere.ts', file: 'lib/nowhere.ts', cacheIndex: 0 }]]);
+  assert.equal(next.useCacheName('["c0b42e9ff58bbde7ebb0fa1f872bead15d6e7da934",[1],["x"]]', refs), "'use cache' lib/nowhere.ts #1", 'source not on disk');
+  assert.equal(next.useCacheName('["deadbeefdeadbeef",[]]', refs), "'use cache' (deadbeef)", 'not in the manifest');
+  assert.equal(next.useCacheName(new ArrayBuffer(4), refs), "'use cache'");
+});

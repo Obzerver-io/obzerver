@@ -33,6 +33,7 @@ const pick = <T>(arr: readonly T[]): T => arr[Math.floor(rnd() * arr.length)];
 const logn = (median: number, spread = 0.5): number => median * Math.exp(spread * Math.sqrt(-2 * Math.log(rnd() + 1e-9)) * Math.cos(2 * Math.PI * rnd()));
 const chance = (p: number): boolean => rnd() < p;
 // 0.22.0's SQL Server demo draws from its own sequence, so the rest of the demo stays as it was.
+let seedCaches = 324; // 0.32.4: see useCacheCall
 let seed2 = 22;
 const rnd2 = (): number => { seed2 = (seed2 * 1664525 + 1013904223) % 4294967296; return seed2 / 4294967296; };
 const logn2 = (median: number, spread = 0.5): number => median * Math.exp(spread * Math.sqrt(-2 * Math.log(rnd2() + 1e-9)) * Math.cos(2 * Math.PI * rnd2()));
@@ -617,11 +618,28 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
       t.add(parent, 'GET shop-api:3000', 'http', logn(ms, 0.35), { host: 'shop-api:3000', url: `http://shop-api:3000${path}`, method: 'GET', status: 200 });
     };
     const productId = 100 + Math.floor(rnd() * 400);
+    // 0.32.4's caches draw from their own random stream, so the rest of the demo (its releases, its incidents) stays
+    // exactly as it was.
+    const useCacheCall = (parent: WireSpan, statement: string, hitRate: number, onMiss: () => void) => {
+      const shared = seed;
+      seed = seedCaches;
+      try {
+        const hit = chance(hitRate);
+        t.add(parent, 'Next.js data cache', 'db', hit ? logn(0.7, 0.3) : logn(0.3, 0.3), { system: 'nextjs', statement, hit });
+        if (!hit) onMiss();
+      } finally { seedCaches = seed; seed = shared; }
+    };
     if (pageCache === 'hit' || pageCache === 'stale') t.cursor += logn(1.4, 0.3); // served from the cache: no render
-    else if (route === 'GET /') fetchShop(into, '/products?category=featured', 18, true);
-    else if (route === 'GET /products/[id]') {
+    else if (route === 'GET /') {
+      fetchShop(into, '/products?category=featured', 18, true);
+      // 0.32.4: a 'use cache' function (the menu) and an unstable_cache one (categories).
+      useCacheCall(into, "'use cache' getMenu", 0.93, () => prismaCall(t, into, 'Product.findMany', 4));
+      useCacheCall(into, 'unstable_cache [categories]', 0.88, () => fetchShop(into, '/categories', 6, false));
+    } else if (route === 'GET /products/[id]') {
       fetchShop(into, `/products/${productId}`, 9, true);
       prismaCall(t, into, 'Review.findMany', 2.2);
+      // Related products through 'use cache', one entry per product: misses more.
+      useCacheCall(into, "'use cache' getRelated", 0.55, () => fetchShop(into, `/products/${productId}/related`, 7, false));
       if (chance(0.06)) { err = STORE_ERR.price; status = 500; }
     } else if (route === 'GET /cart') prismaCall(t, into, 'CartItem.findMany', 1.8);
     else if (route === 'GET /api/search') prismaCall(t, h, 'Product.findMany', 6);

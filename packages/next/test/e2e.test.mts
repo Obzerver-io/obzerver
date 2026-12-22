@@ -161,3 +161,18 @@ test('ISR: a page served from the page cache says so, and a stale one is regener
   assert.equal(job.queue, 'nextjs');
   assert.ok(job.spans.some((s: any) => s.kind === 'http'), 'its fetch');
 });
+
+// ---------------------------------------------------------------- 0.32.4: unstable_cache and 'use cache'
+
+test("unstable_cache and 'use cache' calls are lookups that hit or miss, by their function's name", { timeout: 60000 }, async () => {
+  for (let i = 0; i < 3; i++) assert.equal((await fetch(`${base}/cached`)).status, 200);
+  const all = () => traces.filter((x) => x.name === 'GET /cached').flatMap((x) => x.spans.filter((s: any) => s.attrs?.system === 'nextjs').map((s: any) => [s.attrs.statement, s.attrs.hit]));
+  await until(() => all().some(([n, h]) => n === "'use cache' getFeatured" && h === true) && all().some(([n, h]) => n === 'unstable_cache [categories]' && h === true) ? true : undefined, `both caches hit: ${JSON.stringify(all())}`);
+  const seen = all();
+  assert.ok(seen.some(([n, h]) => n === 'unstable_cache [categories]' && h === false) || seen.filter(([n]) => n === 'unstable_cache [categories]').length >= 2, JSON.stringify(seen));
+  // The lookups sit inside the render.
+  const t = traces.find((x) => x.name === 'GET /cached' && x.spans.some((s: any) => s.attrs?.statement === "'use cache' getFeatured"));
+  const render = t.spans.find((s: any) => s.name === 'render');
+  assert.ok(render, 'a render step');
+  assert.ok(t.spans.filter((s: any) => s.attrs?.system === 'nextjs').every((s: any) => s.parentId === render.id), 'inside the render');
+});
