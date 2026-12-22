@@ -2,6 +2,11 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.32.5
+
+### Security
+- **cron-parser 5.10.7** (Dependabot #87, medium: a crafted cron expression could exhaust memory). It came in through BullMQ 5, used only by the SDK's own tests and the example app, so it was never in the published `@obzerver/node` or the Docker image. Both now use **BullMQ 6.9**. The SDK's BullMQ instrumentation is unchanged and tested against 6.9 with a real Redis; apps on BullMQ 3 to 5 are covered as before.
+
 ## v0.32.4
 
 The rest of Next.js's caches.

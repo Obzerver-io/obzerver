@@ -15,7 +15,7 @@ interface BullWorker { name?: string }
 
 /**
  * BullMQ: every processor run becomes a job, inline or sandboxed processors alike.
- * Hooks Worker.prototype.callProcessJob (BullMQ 3–5), which wraps the user's processor.
+ * Hooks Worker.prototype.callProcessJob (BullMQ 3–6), which wraps the user's processor.
  */
 export function patchBullmq(bullmq: unknown, runner: JobRunner): boolean {
   const Worker = (bullmq as { Worker?: { prototype: Record<string, AnyFn> } }).Worker;

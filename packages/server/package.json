@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/server",
-  "version": "0.32.4",
+  "version": "0.32.5",
   "description": "Obzerver collector, API, alerting, MCP server and dashboard",
   "repository": {
     "type": "git",
@@ -38,7 +38,7 @@
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",
-    "@obzerver/node": "^0.32.4",
+    "@obzerver/node": "^0.32.5",
     "fastify": "^5.12.9",
     "nodemailer": "^10.1.4"
   },
