@@ -87,6 +87,8 @@ export class Trace {
   frameworkRequest: { user?: Record<string, unknown>; body?: unknown; params?: Record<string, unknown> } | null = null;
   /** 0.32.2: the response of an HTTP trace, so a framework can tell work after it was sent from the request's own. */
   response: { headersSent: boolean } | null = null;
+  /** 0.32.3: Express layers that ran and haven't passed the request on (next()): one left when the response ends answered it. */
+  readonly answering = new Set<Span>();
   /** Set when the request ran a GraphQL operation. */
   graphql: import('./protocol').GraphqlInfo | null = null;
 

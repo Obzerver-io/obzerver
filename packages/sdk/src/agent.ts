@@ -101,6 +101,25 @@ function matchIgnore(rule: IgnoreRule | string | RegExp, method: string, p: stri
   return false;
 }
 
+/**
+ * 0.32.3. A query string's shape: each key with the kind of its value, never the value. `page=2&q=lamp` →
+ * `page=number&q=string`; a JSON value (tRPC's `input`) → its keys and types, as a body's shape is.
+ */
+export function queryShape(q: string): string {
+  let params: URLSearchParams;
+  try { params = new URLSearchParams(q); } catch { return 'string'; }
+  const kind = (v: string): string => {
+    if (v === '') return '';
+    if (/^-?\d+(\.\d+)?$/.test(v)) return 'number';
+    if (v === 'true' || v === 'false') return 'boolean';
+    if (/^[[{]/.test(v)) { try { return shapeOf(JSON.parse(v)).replace(/\n\s*/g, ' '); } catch { /* not JSON */ } }
+    return 'string';
+  };
+  const out: string[] = [];
+  for (const [k, v] of params) { if (out.length >= 30) break; out.push(`${encodeURIComponent(k)}=${encodeURIComponent(kind(v))}`); }
+  return out.join('&');
+}
+
 /** /orders/123/items/9f1c… -> /orders/:id/items/:id (only when no framework route is known) */
 export function normalizePath(p: string): string {
   return p.split('/').map((seg) => {
@@ -153,6 +172,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       getUserId: options.http?.getUserId ?? null,
       getTenantId: options.http?.getTenantId ?? null,
       requestDetails: options.http?.requestDetails ?? true,
+      queryValues: options.http?.queryValues ?? true,
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
@@ -519,7 +539,9 @@ export class Agent implements AgentHooks {
       const aborted = !res.writableFinished;
       const status = aborted ? 499 : res.statusCode;
       for (const name of this.httpNamers) { try { name(trace, req, res); } catch { /* an adapter failed: the usual name */ } }
-      const httpRoute = trace.route || (status === 404 ? null : normalizePath(trace.path));
+      // A 404 with no route is "(unmatched)" only when nothing answered it (the framework's own not-found). A 404 the app
+      // sent from a middleware mounted on a path (tRPC's NOT_FOUND, a CMS's missing page) is named by its path (0.32.3).
+      const httpRoute = trace.route || (status === 404 && trace.answering.size === 0 ? null : normalizePath(trace.path));
       const fwReq = (trace.frameworkRequest || req) as { user?: Record<string, unknown>; body?: unknown; params?: Record<string, unknown> };
       // GraphQL: named after the operation (QUERY GetOrders), not the endpoint (POST /graphql).
       let gql = trace.graphql;
@@ -582,7 +604,8 @@ export class Agent implements AgentHooks {
           if (Object.keys(out).length) request.params = out;
         }
         const q = String(req.url || '').split('?')[1];
-        if (q) request.query = this.trs(q).slice(0, 2000);
+        // As it came (redacted), or (0.32.3, queryValues: false) only its shape, for query strings that carry personal data.
+        if (q) request.query = (this.options.http.queryValues ? this.trs(q) : queryShape(q)).slice(0, 2000);
         const body = fwReq.body ?? (req as { body?: unknown }).body;
         if (!gql && body !== undefined && body !== null && !(typeof body === 'object' && !Buffer.isBuffer(body) && !Array.isArray(body) && !Object.keys(body).length)) {
           request.bodyShape = shapeOf(body);

@@ -27,6 +27,10 @@ export interface HttpOptions {
   capture?: false | CaptureOptions;
   /** On every request, record its route params, query string and the body's shape (keys and types, no values). Default true. */
   requestDetails?: boolean;
+  /** 0.32.3: false keeps only the query string's shape on every request (`page=number&q=string` instead of
+   *  `page=2&q=lamp`; a JSON value such as tRPC's input as its keys and types), for apps whose query strings carry
+   *  emails, tokens or user input. Captured requests (`capture`) keep the values either way, redacted. Default true. */
+  queryValues?: boolean;
 }
 
 export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron' | 'graphql' | 'pino' | 'winston' | 'grpc' | 'mongodb' | 'prisma' | 'postgres' | 'betterSqlite3' | 'libsql' | 'neon' | 'planetscale' | 'mssql' | 'pools' | 'llm';
@@ -162,7 +166,7 @@ export interface ResolvedOptions {
   skipSpans: number[] | ((info: SkipSpansInfo) => boolean) | null;
   tailSampling: false | { slowMs: number; slowJobMs: number; expensiveTokens: number; keep: TailSamplingOptions['keep'] | null };
   sourceContext: false | SourceContextOptions;
-  http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; requestDetails: boolean; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
+  http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; requestDetails: boolean; queryValues: boolean; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
   graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
   llm: { captureContent: boolean; maxContentChars: number; detectSecrets: boolean; scrub: import('./scrub').ScrubOptions | false };

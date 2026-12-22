@@ -52,7 +52,10 @@ function wrapHandler(agent: AgentHooks, fn: AnyFn, info: WrapInfo, handlesPromis
       span.finish();
     };
     trace.openSpans.push(end);
+    // Until it calls next(), this layer may be the one answering (0.32.3: a 404 it sends is the app's, not "no route").
+    trace.answering.add(span);
     const wrappedNext: Next = function (this: unknown, err?: unknown) {
+      trace.answering.delete(span);
       const isErr = !!err && err !== 'route' && err !== 'router';
       if (isErr) agent.recordRequestError(trace, err);
       end(isErr ? err : null);
@@ -65,6 +68,7 @@ function wrapHandler(agent: AgentHooks, fn: AnyFn, info: WrapInfo, handlesPromis
       try {
         out = fn.apply(self, [...args, wrappedNext]);
       } catch (e) {
+        trace.answering.delete(span);
         agent.recordRequestError(trace, e);
         end(e);
         throw e;

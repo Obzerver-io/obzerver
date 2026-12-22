@@ -87,6 +87,8 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   app.post('/rpc', function rpc(req, res) { const m = String(req.body?.method || ''); obzerver.setOperationId(['orders.list'].includes(m) ? `/rpc/${m}` : '/rpc/unknown'); res.json({ ok: true }); });
   app.post('/carts/:cartId/items', function addItem(req, res) { res.status(201).json({ ok: true, n: (req.body.items || []).length }); });
   app.get('/missing', (_req, _res, next) => { next(Object.assign(new Error('nope'), { status: 404 })); });
+  // 0.32.3: a middleware mounted on a path that answers itself (tRPC's Express adapter, a CMS) and sends its own 404.
+  app.use('/lookup', function lookup(req, res) { if (req.path === '/user.list') res.json([]); else res.status(404).json({ error: { code: 'NOT_FOUND' } }); });
   app.use(function onError(err: Error & { status?: number }, _req: import('express').Request, res: import('express').Response, _next: import('express').NextFunction) {
     res.status(err.status || 500).json({ error: err.message });
   });
@@ -99,6 +101,8 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
   assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/42`, { headers: { 'x-user': 'u1@acme.io', 'x-org': 'org_acme' } })).status, 200);
   assert.equal((await fetch(`http://127.0.0.1:${eport}/orders/0`, { headers: { 'x-user': 'u2@acme.io', 'x-org': 'org_acme', authorization: 'Bearer secret-token-123' } })).status, 500);
   assert.equal((await fetch(`http://127.0.0.1:${eport}/missing`)).status, 404);
+  assert.equal((await fetch(`http://127.0.0.1:${eport}/lookup/user.byId`)).status, 404);
+  assert.equal((await fetch(`http://127.0.0.1:${eport}/nowhere/at/all`)).status, 404);
   for (const path of ['/bulk', '/gone', '/many']) assert.ok((await fetch(`http://127.0.0.1:${eport}${path}`)).status < 500, path);
   for (const method of ['orders.list', 'drop table']) await fetch(`http://127.0.0.1:${eport}/rpc`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method }) });
   obzerver.metrics.gauge('pool.in_use', {}, { kind: 'additive' }).set(3);
@@ -135,6 +139,16 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(preflightsWhenOff, 0, 'no OPTIONS traces by default (express, fastify, plain http)');
     const on = received.traces.filter((x) => x.method === 'OPTIONS').map((x) => x.name).sort();
     assert.deepEqual(on, ['OPTIONS /invoices/:id', 'OPTIONS /orders/:id'], 'recorded with route templates when enabled');
+  });
+
+  await t.test("0.32.3: a 404 the app sent is named by its path; only the framework's own not-found is (unmatched)", () => {
+    const own = received.traces.find((x) => x.path === '/lookup/user.byId')!;
+    assert.equal(own.name, 'GET /lookup/user.byId');
+    assert.equal(own.status, 404);
+    const none = received.traces.find((x) => x.path === '/nowhere/at/all')!;
+    assert.equal(none.name, 'GET (unmatched)');
+    // A route's handler passing a 404 to the error handler keeps its route, as before.
+    assert.equal(received.traces.find((x) => x.path === '/missing')!.name, 'GET /missing');
   });
 
   await t.test('express route template, spans and user', () => {
@@ -213,6 +227,13 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.ok(many.spans!.length <= 300);
   });
 
+  await t.test("0.32.3: queryValues: false keeps a query string's shape: numbers, booleans, strings, and a JSON value (tRPC's input) as its keys", () => {
+    const { queryShape } = require('../dist/agent.js') as { queryShape: (q: string) => string };
+    assert.equal(queryShape('page=2&q=lamp&exact=false&empty='), 'page=number&q=string&exact=boolean&empty=');
+    assert.equal(decodeURIComponent(queryShape(`batch=1&input=${encodeURIComponent('{"0":{"id":"2","email":"dana@x.com"},"1":null}')}`)), 'batch=number&input={ "0": { id: string, email: string }, "1": null }');
+    assert.ok(!queryShape('email=dana%40x.com').includes('dana'), 'no values');
+  });
+
   await t.test('skipSpans: the request is reported without its spans', () => {
     const g = byName('GET /gone')[0];
     assert.equal(g.status, 410);
@@ -260,7 +281,7 @@ test('instruments Express, Fastify, plain http, jobs, logs and metrics', async (
     assert.equal(b.key, 'test-key');
     assert.equal(b.body.service.id, 'test-svc');
     assert.equal(b.body.service.version, '9.9.9');
-    assert.equal(b.body.sdk!.version, '0.32.2');
+    assert.equal(b.body.sdk!.version, '0.32.3');
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('express@5')));
     assert.ok(b.body.service.frameworks!.some((f) => f.startsWith('fastify@5')));
   });

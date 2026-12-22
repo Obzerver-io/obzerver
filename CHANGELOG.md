@@ -2,6 +2,14 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.32.3
+
+### Added
+- **`http.queryValues: false`** keeps only the query string's shape in Request details: `page=number&q=string` instead of `page=2&q=lamp`, and a JSON value (tRPC's `input`) as its keys and types, as the body already is. For apps whose query strings carry emails, tokens or user input. By default the values are kept, as before; requests captured as failed or slow (`http.capture`) keep them either way, redacted.
+
+### Fixed
+- **A 404 the app sends itself is no longer `(unmatched)`.** On Express, a middleware mounted on a path that answers requests itself (tRPC's Express adapter, a CMS, a home-made router) and returns 404 was counted as "no route matched". It now keeps its path (`GET /trpc/user.byId`), with the rest of that procedure's calls. Only Express's own not-found, when nothing answered, stays `(unmatched)`. Found while testing a tRPC app.
+
 ## v0.32.2
 
 Inside a Next.js request.

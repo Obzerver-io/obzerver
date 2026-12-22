@@ -68,6 +68,8 @@ export default {
 
 `OBZERVER_REDACT_PII=off` turns personal data off without code (secrets are always masked). `redaction: false` turns the SDK's redaction off entirely; the collector still applies its rules.
 
+**Query strings (0.32.3).** Request details keep each request's query string, redacted by the rules above. When your query strings carry user input (a search box, an email, tRPC's whole `input`), `http: { queryValues: false }` keeps only their shape: `page=number&q=string`, and a JSON value as its keys and types. Requests captured as failed or slow (`http.capture`) keep the values, redacted.
+
 ## At the collector
 
 **Settings → Data and privacy → Redaction** has one tab per area (Logs and errors, Traces, Database, LLM); a dot marks a tab with its own rules, and its badge counts what was taken out in the last 30 days. Per tab:
