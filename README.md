@@ -658,23 +658,6 @@ claude mcp add --transport http obzerver http://localhost:4319/mcp --header "Aut
 
 The token can only read, and only its own project: each project has its own token. It is stored as a hash, so it's shown once: making a new one (dashboard or `obzerver mcp-token`) revokes the old one.
 
-## Project layout
-
-All source is TypeScript (`strict`).
-
-```
-packages/sdk         @obzerver/node: instrumentation SDK, src/*.ts compiled to CommonJS in dist/ (zero dependencies)
-packages/plugin-llm  @obzerver/plugin-llm: LLM calls, a plugin for @obzerver/node (the only LLM capture since 0.25.0)
-packages/next        @obzerver/next: Next.js (routes, server actions, middleware, render, caches, errors), on @obzerver/node's adapter API (0.32.0)
-packages/server      @obzerver/server: Fastify collector, query API, projects, alerts, issues, trackers, MCP, demo seeder (ESM, dist/)
-packages/dashboard   React + Vite + Tailwind + Recharts UI, built into packages/server/public
-packages/demo        the live demo: dashboard + server in the browser behind a Mock Service Worker (static site)
-examples/            express-shop (Express 5) and fastify-billing (Fastify 5), run directly as .ts
-scripts/             demo.ts launcher, traffic.ts generator, screenshots.ts, mssql-check.ts (the SQL Server collector against a real server in Docker)
-tsconfig.base.json   shared compiler options; each package has its own tsconfig
-tsconfig.json        type-checks the .ts that Node runs directly (examples, scripts, tests)
-```
-
 ## Live demo
 
 [kfiross.github.io/obzerver](https://kfiross.github.io/obzerver/) is a static site that runs the whole product in the visitor's browser, the same way the NestJS Observe demo does, with a [Mock Service Worker](https://mswjs.io):
@@ -744,19 +727,6 @@ npm run readbench -- --compare old.json new.json       # side by side
 ```
 
 Each page is asked for the fixture's last hour (or day) once cold and then `--runs` times. The report shows p50/p95 per page and the server's peak memory, then ingests `--load` batches a second for 30 s while two people browse (ingest p95, page p95, `/healthz` p99). The first start on the fixture is timed separately: it includes any upgrade the build makes to the database.
-
-## Publishing to npm
-
-Both `@obzerver/node` (the SDK) and `@obzerver/server` (collector + dashboard) are publishable. The `@obzerver` scope needs an npm organization named `obzerver` (free for public packages); otherwise rename the packages first.
-
-```bash
-npm login
-npm publish -w @obzerver/node     # builds and tests first (prepublishOnly)
-npm publish -w @obzerver/plugin-llm --access public   # --access public only the first time
-npm publish -w @obzerver/server   # rebuilds the dashboard, builds and tests first
-```
-
-Publish the SDK first, then the plugins (they need it), then the server. The server depends on `@obzerver/node@^0.27.0`. A pre-release is published with `npm publish --tag alpha`, so `npm i @obzerver/node` keeps installing the last stable version. Then anyone can run `npm i @obzerver/node` and `npx @obzerver/server`.
 
 ## Versioning
 
