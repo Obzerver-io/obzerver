@@ -1,6 +1,6 @@
 # Accounts and roles (0.27.0, 0.27.1)
 
-![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) **Since 0.28.1:** up to 10 accounts with the 4 roles are free; unlimited accounts, roles per project, the per-person Ask Obzeri share and the searchable audit log are Obzerver Plus (roles per project set while licensed stay in force, and can be put back to the default). [Free vs Plus](plus.md).
+![Plus](brand/plus.svg) **Since 0.28.1:** up to 10 accounts with the 4 roles are free; unlimited accounts, roles per project, the per-person Ask Obzeri share and the searchable audit log are Obzerver Plus (roles per project set while licensed stay in force, and can be put back to the default). [Free vs Plus](plus.md).
 
 Everyone signs in to Obzerver with their own email and password. There is no shared dashboard password once the first account exists.
 
@@ -131,7 +131,7 @@ Kept for 90 days.
 
 ![Settings → Activity](screenshots/settings-activity.png)
 
-### The audit log ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square)
+### The audit log ![Plus](brand/plus.svg)
 
 With Obzerver Plus (0.28.2), Settings → Activity becomes the **audit log**:
 - **Everything kept**, not only the last 7 days: 90 days to 3 years (a year by default), set at the bottom of the log.

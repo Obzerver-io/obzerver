@@ -1,4 +1,4 @@
-# IIS ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square)
+# IIS ![Plus](brand/plus.svg)
 
 *Obzerver Plus, 0.29.1.* What IIS itself sees on your Windows servers, around the .NET apps you already trace over OpenTelemetry:
 
