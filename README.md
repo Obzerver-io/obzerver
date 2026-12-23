@@ -685,49 +685,6 @@ npm run build:demo    # static site in packages/demo/dist (BASE=/obzerver/ for a
 
 With Auto-Deploy on, Render deploys every push. To deploy only when the Demo workflow runs (on tags, or by hand), turn Auto-Deploy off, then add the site's Deploy Hook URL as the `RENDER_DEPLOY_HOOK_URL` secret and `RENDER_ENABLED=true` as a repository variable. The hook deploys the latest commit of the branch set on Render. No Render API key is needed.
 
-## Tests and type checks
-
-```bash
-npm run typecheck   # SDK, server, dashboard, demo, and examples/scripts/tests
-npm run loadtest    # the collector under a flood of events (see Load testing)
-npm test            # builds SDK + server, then runs the TypeScript test suites against dist/
-```
-
-The tests run the compiled SDK against real Express 5 and Fastify 5 servers and a stub collector. They cover route templates, span kinds and nesting, self time, distributed parent/child links, errors with source context, redaction, jobs, logs and metrics. On the server side they cover ingest auth and gzip, every read endpoint on seeded data, release verdicts, alert transitions, issue verification, MCP, password protection, webhook and email delivery (fake SMTP server), SLO budgets and burn alerts, status pages, incidents and auto incidents. Job tests run real `node-cron` and `cron`, and BullMQ against Redis when `REDIS_URL` (default `redis://127.0.0.1:6380`) is reachable. The SQL Server collector's tests run on recorded DMV responses (`packages/server/test/fixtures/mssql`); `node scripts/mssql-check.ts` runs it against a real SQL Server in Docker (see [docs/sqlserver.md](docs/sqlserver.md#checking-it-against-a-real-sql-server)). Database tests run real drivers: Prisma 7 (committed generated clients in `packages/sdk/test/fixtures/prisma`), better-sqlite3, libsql and Drizzle on local files, Neon and PlanetScale against small fake servers, and postgres.js 3 and 4, Drizzle on postgres.js and Prisma's pg adapter when `POSTGRES_URL` points at a Postgres.
-
-## Load testing
-
-`npm run loadtest` checks that the collector stays fast, stays up and loses nothing under a flood of events:
-
-```bash
-npm run loadtest                                       # starts its own server on a temp database
-npm run loadtest -- --stages 20,50,100 --step 30s      # your own ramp (batches per second)
-npm run loadtest -- --soak 2h --rate 30                # one long steady stage: memory and disk over time
-npm run loadtest -- --url https://obz.example.com --key obz_live_… --read-key obz_read_…   # a running server
-```
-
-It sends the demo shop's traffic (requests with spans, errors, logs, jobs, GraphQL) as SDK-sized gzip batches from many simulated apps, at each stage's rate, while two people read the dashboard. It probes `/healthz` and samples the server's memory. Batches the server answers *busy* for are sent again after `Retry-After`, the way the SDK does. The report gives, per stage: throughput, ingest p50/p95/p99, pushbacks, errors, timeouts, dashboard read latency (by page), `/healthz` p99 and memory. Then:
-
-- **Sustained**: the highest rate with no errors, ingest p95 within `--p95` (default 250 ms) and at least 95% of the target delivered, in events per second and per day.
-- **Limit**: the first stage that missed, and why.
-- **Correctness**: the events the server counts against the events it accepted. Anything missing fails the run (exit code 1), as do server errors.
-- Memory at start, peak and end, and database bytes per event.
-
-Run it from another machine (`--url`) for numbers past a few hundred batches a second, so the generator doesn't share the CPU with the server. Testing a running server: raise `OBZERVER_INGEST_RATE` there, or the per-key limit is what you measure. `--server path/to/cli.js` starts another build instead of this one, to compare two versions on the same machine.
-
-### Dashboard read benchmark
-
-`npm run readbench` times every dashboard page on a large database: the same data for every build, so two versions can be compared.
-
-```bash
-npm run readbench -- --build-fixture                   # once: ~600k requests over 24 h, ~280k of them in the last hour (~3 GB)
-npm run readbench -- --out new.json                    # this build
-npm run readbench -- --server ../obzerver-0.15.0/packages/server/dist/cli.js --out old.json
-npm run readbench -- --compare old.json new.json       # side by side
-```
-
-Each page is asked for the fixture's last hour (or day) once cold and then `--runs` times. The report shows p50/p95 per page and the server's peak memory, then ingests `--load` batches a second for 30 s while two people browse (ingest p95, page p95, `/healthz` p99). The first start on the fixture is timed separately: it includes any upgrade the build makes to the database.
-
 ## Versioning
 
 Every release is tagged in git, and all packages share one version number. Versions follow 0.x semver from `v0.3.1` on (the earlier `v1`–`v3` tags are kept for history). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
