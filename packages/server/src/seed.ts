@@ -618,17 +618,20 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
       t.add(parent, 'GET shop-api:3000', 'http', logn(ms, 0.35), { host: 'shop-api:3000', url: `http://shop-api:3000${path}`, method: 'GET', status: 200 });
     };
     const productId = 100 + Math.floor(rnd() * 400);
-    // 0.32.4's caches draw from their own random stream, so the rest of the demo (its releases, its incidents) stays
-    // exactly as it was.
-    const useCacheCall = (parent: WireSpan, statement: string, hitRate: number, onMiss: () => void) => {
-      const shared = seed;
-      seed = seedCaches;
-      try {
-        const hit = chance(hitRate);
-        t.add(parent, 'Next.js data cache', 'db', hit ? logn(0.7, 0.3) : logn(0.3, 0.3), { system: 'nextjs', statement, hit });
-        if (!hit) onMiss();
-      } finally { seedCaches = seed; seed = shared; }
-    };
+    // 0.32.4 and 0.32.6 draw from their own random stream, so the rest of the demo (its releases, its incidents)
+    // stays exactly as it was.
+    const aside = <T,>(fn: () => T): T => { const shared = seed; seed = seedCaches; try { return fn(); } finally { seedCaches = seed; seed = shared; } };
+    const useCacheCall = (parent: WireSpan, statement: string, hitRate: number, onMiss: () => void) => aside(() => {
+      const hit = chance(hitRate);
+      t.add(parent, 'Next.js data cache', 'db', hit ? logn(0.7, 0.3) : logn(0.3, 0.3), { system: 'nextjs', statement, hit });
+      if (!hit) onMiss();
+    });
+    // 0.32.6: one product (329, archived, with thousands of reviews) is slow and the one whose page fails: it stands
+    // out on the route's Paths tab while the route as a whole looks normal.
+    const hotProduct = route === 'GET /products/[id]' && aside(() => chance(0.035));
+    let pathId = hotProduct ? 329 : productId;
+    // The archived product: a notice for it is worked out on every request, cached page or not, and that is slow.
+    if (hotProduct) aside(() => t.add(h, 'archivedNotice', 'function', logn(70, 0.3), { framework: 'nextjs' }));
     if (pageCache === 'hit' || pageCache === 'stale') t.cursor += logn(1.4, 0.3); // served from the cache: no render
     else if (route === 'GET /') {
       fetchShop(into, '/products?category=featured', 18, true);
@@ -640,7 +643,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
       prismaCall(t, into, 'Review.findMany', 2.2);
       // Related products through 'use cache', one entry per product: misses more.
       useCacheCall(into, "'use cache' getRelated", 0.55, () => fetchShop(into, `/products/${productId}/related`, 7, false));
-      if (chance(0.06)) { err = STORE_ERR.price; status = 500; }
+      if (chance(0.06)) { err = STORE_ERR.price; status = 500; pathId = 329; }
     } else if (route === 'GET /cart') prismaCall(t, into, 'CartItem.findMany', 1.8);
     else if (route === 'GET /api/search') prismaCall(t, h, 'Product.findMany', 6);
     else if (route === 'ACTION addToCart') prismaCall(t, h, 'CartItem.upsert', 2.4);
@@ -662,7 +665,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const batch = batchFor('storefront', '3.2.0', 'storefront-1:1');
     if (pageCache === 'stale') storefrontRevalidate(ts + total + 2, name, productId);
     const tr = baseTrace(t, { traceId, kind: 'http', name: route, ts: Math.round(ts), duration: total, parentSpanId: null, method, route: action ? '/checkout' : name,
-      path: action ? '/checkout' : name.replace('[id]', String(productId)), status, userId, failed: status >= 500 });
+      path: action ? '/checkout' : name.replace('[id]', String(pathId)), status, userId, failed: status >= 500 });
     if (action) (tr as { operationId?: string }).operationId = name;
     if (err) {
       Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });

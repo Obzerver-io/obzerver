@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.32.6
+
+Which record behind a route.
+
+### Added
+- **Paths**, a tab on every HTTP route with more than one real path: the requests behind it, **by the value of each param** (`/products/[id]` by `id`; `/orgs/:org/projects/:id` by `org` and by `id`, so a slow org spread over all its projects still shows), or by path on a catch-all. Each value with its calls, p95, failures, time in the database and, on Next.js, the page cache; values seen fewer than 20 times are one row, with *show all*. One value that takes far more of the time or the failures than its share of the calls is called out: *"One id stands out: `329` is 4% of the calls but 44% of the time, and all 9 failures"*. From the raw requests (7 days by default); nothing to set up. [docs/paths.md](docs/paths.md)
+- The demo storefront has an archived product whose page works out a notice on every request, cached page or not, and fails now and then.
+
+### Changed
+- **A route's page has tabs:** Overview (charts, Next.js, where the time goes, errors), Executions, Who called and Paths, with the count on each and the tab kept in the URL. The header, its numbers, an anomaly, the usual numbers, 429s and loops stay above the tabs. Overview's last lines point to Paths or Who called when one of them found something (a tenant or user with 30% of the calls, half the failures, or twice the route's p95), and say nothing otherwise.
+
 ## v0.32.5
 
 ### Security

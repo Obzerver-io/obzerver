@@ -37,7 +37,7 @@ export interface OperationRow extends Stats {
   queue?: string | null; queueWaitAvg?: number | null; queueWaitP95?: number | null;
 }
 
-export interface OperationQuery { kind?: string; name: string; service?: string; sort?: string; filter?: string; limit?: number | string; offset?: number | string }
+export interface OperationQuery { kind?: string; name: string; service?: string; sort?: string; filter?: string; limit?: number | string; offset?: number | string; /** 0.32.6: how many paths to list (20 by default, "show all" asks for up to 500) */ pathsLimit?: number | string }
 /** `tokens` (0.25.4): an email, phone or IP typed into search, as the pseudonyms it is stored as; searched instead of q. */
 export interface TracesQuery { q?: string; tokens?: string[] | null; failed?: string | boolean; minDuration?: string | number; kind?: string; limit?: number | string }
 export interface LogsQuery { level?: string; q?: string; tokens?: string[] | null; traceId?: string; before?: string | number; limit?: number | string }
@@ -717,7 +717,7 @@ function operationsOf(db: Db, c: Columns, w: Window, kind: string): OperationRow
   }).sort((x, y) => y.calls - x.calls || cmp(x.service, y.service) || cmp(x.name, y.name));
 }
 
-export function operation(db: Db, w: Window, { kind = 'http', name, service, sort = 'recent', filter = 'all', limit = 50, offset = 0 }: OperationQuery) {
+export function operation(db: Db, w: Window, { kind = 'http', name, service, sort = 'recent', filter = 'all', limit = 50, offset = 0, pathsLimit = 20 }: OperationQuery) {
   const s = scope(w);
   const svcCond = service ? ' AND service = ?' : '';
   const svcArgs = service ? [service] : [];
@@ -765,7 +765,118 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
     breakdown: breakdown.map((b) => ({ ...b, self: round(b.self), total: round(b.total), perExec: round(b.execs / sampled), avgSelf: round(b.self / sampled), link: links.get(`${b.name}\u0000${b.kind}`) ?? null })),
     errors,
     nextjs: kind === 'http' ? nextjsSummary(db, w, name, service, breakdown, sampled) : null,
+    paths: kind === 'http' && !name.startsWith('GRPC ') ? pathsOf(db, w, kind, name, service, Math.min(500, Math.max(1, Number(pathsLimit) || 20))) : null,
   };
+}
+
+/**
+ * 0.32.6. How a route's template splits into segments: literal text, a param that takes one segment, or a catch-all.
+ * Understands Next.js ([id], [...slug], [[...slug]]), Express and Fastify (:id, *) and OpenAPI-style ({id}).
+ */
+export function routeParams(route: string): { params: Array<{ name: string; index: number }>; catchAll: boolean; segments: number } {
+  const segs = route.split('?')[0].split('/').filter(Boolean);
+  const params: Array<{ name: string; index: number }> = [];
+  let catchAll = false;
+  segs.forEach((seg, index) => {
+    if (/^\[\[?\.\.\./.test(seg) || seg === '*' || /^:[^/]*[*+]$/.test(seg) || /^\{[^}]*\*\}$/.test(seg)) catchAll = true;
+    else if (/^\[[^\]]+\]$/.test(seg)) params.push({ name: seg.slice(1, -1), index });
+    else if (/^:\w+\??$/.test(seg)) params.push({ name: seg.slice(1).replace(/\?$/, ''), index });
+    else if (/^\{\w+\}$/.test(seg)) params.push({ name: seg.slice(1, -1), index });
+  });
+  return { params, catchAll, segments: segs.length };
+}
+
+/**
+ * 0.32.6. The real requests behind an HTTP route, so one record or one page that hurts the route can be found. On a
+ * route with params (/products/[id], /orgs/:org/projects/:id) they are grouped by the value of each param: a whole path
+ * is the wrong unit there, since a slow org is spread over all its projects' paths. On a catch-all, or a route with no
+ * params, the path is the operation, so they are grouped by path. Null when there's nothing to split.
+ */
+function pathsOf(db: Db, w: Window, kind: string, name: string, service: string | undefined, limit: number) {
+  const s = scope(w), st = scope(w, 't');
+  const svc = service ? ' AND service = ?' : '', tsvc = service ? ' AND t.service = ?' : '';
+  const op: Array<string | number> = [kind, name, ...(service ? [service] : [])];
+  const rows = db.all<{ path: string | null; duration: number; failed: number }>(
+    `SELECT path, duration, failed FROM traces INDEXED BY traces_window WHERE kind = ? AND name = ?${svc} AND ${s.sql}`, ...op, ...s.args);
+  type Agg = { d: number[]; failed: number; time: number; db: number; dur: number; cn: number; ch: number; example: string };
+  const byPath = new Map<string, Agg>();
+  let calls = 0, time = 0, failed = 0;
+  for (const r of rows) {
+    if (!r.path) continue;
+    let g = byPath.get(r.path);
+    if (!g) { g = { d: [], failed: 0, time: 0, db: 0, dur: 0, cn: 0, ch: 0, example: r.path }; byPath.set(r.path, g); }
+    g.d.push(r.duration); g.failed += r.failed ? 1 : 0; g.time += r.duration;
+    calls++; time += r.duration; failed += r.failed ? 1 : 0;
+  }
+  if (byPath.size < 2) return null;
+  // Time in the database, from the requests whose spans were kept.
+  for (const r of db.all<{ path: string; db: number; dur: number }>(
+    `SELECT t.path, COALESCE(SUM(CASE WHEN sp.kind IN ('db', 'orm') THEN sp.self END), 0) db, t.duration dur
+     FROM traces t JOIN spans sp ON sp.trace_row = t.id WHERE t.kind = ? AND t.name = ?${tsvc} AND ${st.sql} AND t.sampled = 1 GROUP BY t.id`, ...op, ...st.args)) {
+    const g = byPath.get(r.path); if (g) { g.db += r.db; g.dur += r.dur; }
+  }
+  // Next.js's page cache, where it was recorded (0.32.2).
+  const cache = db.all<{ path: string; n: number; h: number }>(
+    `SELECT t.path, COUNT(*) n, SUM(sp.cache_hit) h FROM traces t JOIN spans sp ON sp.trace_row = t.id
+     WHERE t.kind = ? AND t.name = ?${tsvc} AND ${st.sql} AND sp.system = 'nextjs' AND sp.statement LIKE 'page %' AND sp.cache_hit IS NOT NULL GROUP BY t.path`, ...op, ...st.args);
+  for (const c of cache) { const g = byPath.get(c.path); if (g) { g.cn += c.n; g.ch += c.h; } }
+
+  // A value whose p95 rests on a handful of calls says little, so a route with params lists the values seen often
+  // enough to judge, and the rest go in one row. A list of paths keeps the busiest ones.
+  const judge = 20;
+  const summarize = (groups: Map<string, Agg>, byValue: boolean) => {
+    const list = [...groups.entries()].map(([value, g]) => {
+      const d = Float64Array.from(g.d).sort() as unknown as number[];
+      return {
+        value, path: g.example, calls: g.d.length, failed: g.failed, failureRate: round((g.failed / g.d.length) * 100, 1), p95: round(percentile(d, 95)),
+        timeShare: round((g.time / Math.max(time, 1e-9)) * 100, 1), callShare: round((g.d.length / Math.max(calls, 1)) * 100, 1),
+        dbShare: g.dur > 0 ? Math.round((g.db / g.dur) * 100) : null,
+        pageCache: g.cn ? Math.round((g.ch / g.cn) * 100) : null,
+      };
+    }).sort((a, b) => b.calls - a.calls || b.timeShare! - a.timeShare! || cmp(a.value, b.value));
+    // A value that takes far more of the time or the failures than its share of the calls.
+    const hot = list.filter((p) => p.calls >= 5).map((p) => ({ p, failShare: failed ? (p.failed / failed) * 100 : 0 }))
+      .filter(({ p, failShare }) => (p.timeShare! >= 20 && p.timeShare! >= 3 * p.callShare!) || (failed >= 3 && failShare >= 50 && failShare >= 3 * p.callShare!))
+      .sort((a, b) => b.p.timeShare! - a.p.timeShare!)[0];
+    const often = byValue && limit < 500 ? list.filter((p) => p.calls >= judge) : list;
+    // Too few values seen often enough: still show the busiest few, and the standout.
+    const judged = often.length >= 3 && often.length < list.length;
+    let top = (often.length >= 3 ? often : list.slice(0, 5)).slice(0, limit);
+    if (hot && !top.includes(hot.p)) top = [hot.p, ...top];
+    const rest = list.filter((p) => !top.includes(p));
+    const restD = Float64Array.from(rest.flatMap((r) => groups.get(r.value)!.d)).sort() as unknown as number[];
+    return {
+      count: list.length, top, judged,
+      other: rest.length ? { count: rest.length, calls: rest.reduce((t, r) => t + r.calls, 0), minCalls: Math.min(...rest.map((r) => r.calls)), maxCalls: Math.max(...rest.map((r) => r.calls)), p95: round(percentile(restD, 95)) } : null,
+      standout: hot ? { value: hot.p.value, path: hot.p.path, callShare: hot.p.callShare, timeShare: hot.p.timeShare, failed: hot.p.failed, ofFailed: failed, p95: hot.p.p95 } : null,
+    };
+  };
+
+  const shape = routeParams(name.slice(name.indexOf(' ') + 1));
+  if (shape.params.length && !shape.catchAll) {
+    const params = shape.params.map((p) => {
+      const groups = new Map<string, Agg>();
+      for (const [path, g] of byPath) {
+        const segs = path.split('/').filter(Boolean);
+        if (segs.length !== shape.segments) continue;
+        let value = segs[p.index];
+        try { value = decodeURIComponent(value); } catch { /* keep it as sent */ }
+        let v = groups.get(value);
+        if (!v) { v = { d: [], failed: 0, time: 0, db: 0, dur: 0, cn: 0, ch: 0, example: path }; groups.set(value, v); }
+        for (const x of g.d) v.d.push(x);
+        v.failed += g.failed; v.time += g.time; v.db += g.db; v.dur += g.dur; v.cn += g.cn; v.ch += g.ch;
+        // A value's example is a path a search will find it by: with one param, its own path.
+        if (shape.params.length > 1) v.example = value;
+      }
+      return { name: p.name, ...summarize(groups, true) };
+    }).filter((p) => p.count >= 2);
+    if (!params.length) return null;
+    // The param that explains the most, if any stands out.
+    const lead = [...params].sort((a, b) => (b.standout?.timeShare ?? -1) - (a.standout?.timeShare ?? -1))[0];
+    return { by: 'param' as const, calls, pageCache: cache.length > 0, params, standout: lead.standout ? { param: lead.name, ...lead.standout } : null, count: params[0].count };
+  }
+  const paths = summarize(byPath, false);
+  return { by: 'path' as const, calls, pageCache: cache.length > 0, params: [{ name: 'path', ...paths }], standout: paths.standout ? { param: null, ...paths.standout } : null, count: paths.count };
 }
 
 /**

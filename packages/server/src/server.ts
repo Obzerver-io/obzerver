@@ -1128,9 +1128,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/operations', async (req) => await read('queries', 'operationsBy', w(req.query), req.query.kind || 'http', req.query.protocol));
   app.get<WQ>('/api/operations/series', async (req) => await read('queries', 'protocolSeries', w(req.query), req.query.protocol || 'http'));
   app.get<WQ>('/api/operation', async (req, reply) => {
-    const { name, kind, service, sort, filter, limit, offset } = req.query;
+    const { name, kind, service, sort, filter, limit, offset, pathsLimit } = req.query;
     if (!name) return reply.code(400).send({ error: 'name required' });
-    return read('queries', 'operation', w(req.query), { name, kind: kind || 'http', service, sort, filter, limit, offset });
+    return read('queries', 'operation', w(req.query), { name, kind: kind || 'http', service, sort, filter, limit, offset, pathsLimit });
   });
   app.get<WQ>('/api/history', async (req) => {
     const { kind, service, name, days } = req.query;

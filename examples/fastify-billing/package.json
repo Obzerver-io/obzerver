@@ -8,7 +8,7 @@
     "start": "node --import @obzerver/node/register server.ts"
   },
   "dependencies": {
-    "@obzerver/node": "^0.32.5",
+    "@obzerver/node": "^0.32.6",
     "fastify": "^5.12.9",
     "pg": "^8.13.0"
   }

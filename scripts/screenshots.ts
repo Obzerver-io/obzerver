@@ -235,12 +235,19 @@ async function main() {
   if (distributed) await shot('execution-distributed', `/executions/${distributed.id}`);
   if (failed) await shot('execution-error', `/executions/${failed.id}`, async () => { await page.locator('text=/source|Stack/i').first().scrollIntoViewIfNeeded().catch(() => {}); });
   await shot('operation', `/operations/http/shop-api/${encodeURIComponent('POST /checkout')}?range=24h`);
-  // Who called a route: its tenants and users, each a click away from the dashboard narrowed to them.
-  await shot('who-called', `/operations/http/shop-api/${encodeURIComponent('POST /checkout')}?range=24h`, async () => {
-    await page.locator('text=Who called').first().evaluate((el: { scrollIntoView(o: object): void }) => el.scrollIntoView({ block: 'start' }));
-    await page.mouse.wheel(0, -70);
-    await wait(500);
+  // Who called a route: its tenants and users, each a click away from the dashboard narrowed to them (its own tab, 0.32.6).
+  await shot('who-called', `/operations/http/shop-api/${encodeURIComponent('POST /checkout')}?range=24h&tab=who`, async () => {
+    // The tabs at the top, the card under them.
+    await page.getByText('the tenants and users behind').first().evaluate((el: DomEl) => {
+      el.scrollIntoView({ block: 'start' });
+      let p = el.parentElement;
+      while (p && p.scrollTop === 0) p = p.parentElement;
+      p?.scrollBy(0, -80);
+    });
+    await wait(400);
   });
+  // 0.32.6: the route's Paths tab: the demo storefront's product pages by id, one archived product standing out.
+  await shot('route-paths', `/operations/http/storefront/${encodeURIComponent('GET /products/[id]')}?range=24h&mode=advanced&tab=paths`);
   // Queries: Prisma calls beside plain SQL (with the ORM that sent it), and a Prisma call in a loop with the SQL it runs.
   await shot('queries', '/queries?range=24h');
   // 0.25.3: a cache on Queries: the .NET reports API's Hazelcast reads, with their hit ratio, next to its SQL.
