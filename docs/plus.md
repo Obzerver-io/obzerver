@@ -6,7 +6,7 @@
 
 The rule: **Free is *now*, for one team. Plus is *over time*, *at scale*, for a company.**
 
-| Area | Free | ![Plus](brand/plus.svg) |
+| Area | Free | <img src="brand/plus.svg" alt="Plus" align="absmiddle"> |
 |---|---|---|
 | **Requests, traces, errors, logs, jobs, services, service map, queries, releases, users** | ✓ all of it | — |
 | **Ask Obzeri, the incident Investigator, Fix with AI, MCP** | ✓ all of it, on your own model key, with **Let AI keep looking** on a click (0.31.5) | **AI governance**: a daily share per person, use by person, budgets; **Let AI keep looking on its own** when an investigation finds no cause (0.31.5) |
@@ -56,6 +56,6 @@ Plus is the **`@obzerver/plus`** package installed next to the server, and a **s
 
 **When a license ends**, nothing is deleted. Plus's own pages and routes say they need Plus (`402`), and its background work (the SQL Server collector, billing sync, ticket sync) stops. What protects data keeps working: redaction rules and roles per project set while licensed stay in force (they can still be removed), because turning them off would store what they mask or widen who sees what.
 
-**Two live demos:** the Free demo shows Free only (nothing of Plus appears); the Plus demo shows everything, with a ![Plus](brand/plus.svg) tag on what is Plus only.
+**Two live demos:** the Free demo shows Free only (nothing of Plus appears); the Plus demo shows everything, with a <img src="brand/plus.svg" alt="Plus" align="absmiddle"> tag on what is Plus only.
 
-Features marked ![Plus](brand/plus.svg) in the README and docs are, or are becoming, Plus.
+Features marked <img src="brand/plus.svg" alt="Plus" align="absmiddle"> in the README and docs are, or are becoming, Plus.

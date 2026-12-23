@@ -1,6 +1,6 @@
 # Sign in with Google, Microsoft or GitHub (0.27.3)
 
-![Plus](brand/plus.svg) **Since 0.28.1:** Google, Microsoft and GitHub are free; any OpenID Connect provider and joining by email domain are Obzerver Plus (without a license they aren't offered, and an OpenID Connect provider set up before stops signing people in). [Free vs Plus](plus.md).
+<img src="brand/plus.svg" alt="Plus" align="absmiddle"> **Since 0.28.1:** Google, Microsoft and GitHub are free; any OpenID Connect provider and joining by email domain are Obzerver Plus (without a license they aren't offered, and an OpenID Connect provider set up before stops signing people in). [Free vs Plus](plus.md).
 
 People sign in to Obzerver with an account they already have, instead of (or as well as) a password. Any OpenID Connect provider works too: Okta, Auth0, Keycloak, Authentik, Google Workspace and others.
 

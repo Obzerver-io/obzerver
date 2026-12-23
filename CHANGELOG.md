@@ -173,7 +173,7 @@ AI in Simple mode: what your app's LLM calls cost, whether they work, and what t
   - **This month so far:** spent, against the budget set in Obzerver Plus, and where the month ends at this pace.
   - **What should I do?** Steps for each problem, for example how to stay under a rate limit.
   - It shares the address of LLM calls (`/llm`), so switching to Advanced opens the full page.
-- **Set a budget from Simple mode** ![Plus](docs/brand/plus.svg): the month card has *Set a budget* (one amount a month, in dollars), then *Change* and *Remove*. It is the same budget as Advanced → Usage → LLM budget. Without Plus, the card says budgets come with Plus.
+- **Set a budget from Simple mode** <img src="docs/brand/plus.svg" alt="Plus" align="absmiddle">: the month card has *Set a budget* (one amount a month, in dollars), then *Change* and *Remove*. It is the same budget as Advanced → Usage → LLM budget. Without Plus, the card says budgets come with Plus.
 - **LLM calls → Spend, redone:** *Spend this month* (spent so far day by day, where the month ends at this pace, and the budget line) next to *December so far* (the same card as Simple mode, with who is over their tenant or user budget). Budgets are set right on the card: monthly, per tenant and per user, with Change and Remove, instead of a jump to Usage. The old "This month" bar is gone.
 - When all is well, the page says so warmly: *"Your AI is running smoothly"*, *"Every call answered, quickly, and December is on track to stay within its $100 budget."* When it isn't, the title is the plain verdict (*"Your AI is spending too fast"*) and the line under it says when (*"December's $49.00 budget runs out in 3–8 days"*).
 - **Home:** one line for the AI calls under the health cards (calls, failed and cost), opening the AI page.
@@ -202,7 +202,7 @@ Business forecasts: job queues falling behind, and LLM budgets running out.
 
 ### Added
 - **Job backlog:** a job queue whose jobs wait longer and longer before they start, heading past 15 minutes (when emails, invoices and exports arrive late). The forecast uses each queue's wait from the jobs themselves (BullMQ and others that report it); scheduled jobs aren't queued, so they're left out. For example: *"shop-worker's invoices queue will make jobs wait over 15 minutes in 1–2 h"*. It links to Jobs.
-- ![Plus](docs/brand/plus.svg) **LLM budget:** this month's LLM spend heading past the budget set in Obzerver Plus (the project's, and any one tenant's or user's) before the month ends. It uses the pace of the last day, with the last 6 hours and the month so far setting the range, and the billed cost where the providers have reported. For example: *"This month's LLM budget ($46.00) will be used up in 3–8 days"*. It links to LLM calls → Spend.
+- <img src="docs/brand/plus.svg" alt="Plus" align="absmiddle"> **LLM budget:** this month's LLM spend heading past the budget set in Obzerver Plus (the project's, and any one tenant's or user's) before the month ends. It uses the pace of the last day, with the last 6 hours and the month so far setting the range, and the billed cost where the providers have reported. For example: *"This month's LLM budget ($46.00) will be used up in 3–8 days"*. It links to LLM calls → Spend.
 - Both work like the other forecasts: forming, came true or went away, the range, where it started, Simple mode, alerts (the *Forecasts* rule can be narrowed to them), Ask Obzeri and `list_forecasts`.
 - **The demo:** the invoices queue falls behind (about 2 minutes more wait each hour), and Plus's demo sets a monthly LLM budget that the demo's pace passes in a few days.
 
@@ -213,7 +213,7 @@ Forecasts say when as a range, and which release it started with.
 ### Added
 - **When, as a range:** each forecast gives the earliest and latest time it could happen ("in 3–4 h"), from how much its trend's slope varies, rounded outward so the range holds both. When the slowest plausible rate isn't rising at all, it says "or later". The card's chart marks the range on the limit line, and the tooltip gives the exact times.
 - **Where it started:** each forecast names the release it started with, for example *"Started with 2.1.0. It began to grow right after 2.1.0 was deployed; 2.0.9 didn't."* Or it says it didn't start with one, for example *"Not with a release: it began to spend faster at 06:42 UTC, and 0.9.0 has run since…"*. For memory, the version before is checked too, and a leak that comes back after each restart is called that. The card links to Releases, and Ask Obzeri and `list_forecasts` say it too.
-- ![Plus](docs/brand/plus.svg) **Within its range:** the accuracy record counts how many forecasts came true inside the range they first gave.
+- <img src="docs/brand/plus.svg" alt="Plus" align="absmiddle"> **Within its range:** the accuracy record counts how many forecasts came true inside the range they first gave.
 
 ### Changed
 - **SLO forecasts** also need the last hour to be burning too fast: a burst that is already over no longer forecasts (fewer false alarms).
@@ -247,7 +247,7 @@ Forecasts: what will break before it does.
 - **A *Forecasts* alert rule** for every project, in the app by default. It notifies once, when a forecast is likely (70% or more) and due within 24 hours, and again when it ends. Both thresholds can be changed per rule, as can which kinds it covers.
 - **MCP and Ask Obzeri**: `list_forecasts`. Ask *"Is anything about to run out?"*
 - **The live demo and `obzerver seed`**: billing leaks memory toward its 512 MB container and is restarted near the limit every 7 hours. So there is always a forecast forming, and a record of ones that came true.
-- ![Plus](docs/brand/plus.svg) **Forecast accuracy and history**: Obzerver Plus shows 90 days of ended forecasts and how accurate they were: how many came true vs went away, the median warning time, and how far the first estimate was off, per kind (`/api/forecasts/accuracy`, MCP `forecast_accuracy`). Free lists the last 7 days.
+- <img src="docs/brand/plus.svg" alt="Plus" align="absmiddle"> **Forecast accuracy and history**: Obzerver Plus shows 90 days of ended forecasts and how accurate they were: how many came true vs went away, the median warning time, and how far the first estimate was off, per kind (`/api/forecasts/accuracy`, MCP `forecast_accuracy`). Free lists the last 7 days.
 
 ## v0.29.2
 

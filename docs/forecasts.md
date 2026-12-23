@@ -12,7 +12,7 @@
 | **Connection pool saturation** | Waits for a database connection (pg, mysql2, MongoDB, mssql) | Waits passing 1 second, when requests stall and start to time out | 30 waits in 3 hours, spread over at least an hour |
 | **SLO budget runs out** | Each SLO's error budget | 0% left | 100 events in the last day, both the last 6 hours and the last day spending faster than the SLO allows, and the last hour still too fast |
 | **Job backlog** (0.30.3) | Each job queue's wait before jobs start (BullMQ and others that report it; scheduled jobs aren't queued) | Jobs waiting over 15 minutes, when emails, invoices and exports arrive late | 30 jobs in 3 hours, over at least 1.5 hours |
-| **LLM budget** (0.30.3) ![Plus](brand/plus.svg) | This month's LLM spend against the budgets set in Obzerver Plus (the project's, and any one tenant's or user's) | The budget used up before the month ends (after that it starts over) | An LLM budget, and calls this month |
+| **LLM budget** (0.30.3) <img src="brand/plus.svg" alt="Plus" align="absmiddle"> | This month's LLM spend against the budgets set in Obzerver Plus (the project's, and any one tenant's or user's) | The budget used up before the month ends (after that it starts over) | An LLM budget, and calls this month |
 | **.NET thread pool** (0.30.4) | Each .NET instance's thread pool queue (work waiting for a thread) | 100 waiting, when requests hang for seconds (starvation) | 1 hour, with the queue building up (not bursts that empty again) |
 | **Growing error** (0.30.4) | Each open error, per hour over the last 12: one that happens twice as often every so many hours (up to a day) | 100 an hour | Seen in 6 of the 12 hours, 20 times; errors less than 3 hours old are "new errors" instead |
 | **Obzerver's disk** (0.30.4) | Free space on the disk under Obzerver's database, sampled every 15 minutes | 2% of the disk or 500 MB left, whichever is more, when Obzerver can't write new data | 6 hours of samples |
@@ -38,14 +38,14 @@ A forecast **forms** after two checks in a row. It ends as one of:
 - **Went away**: the trend stopped for three checks in a row, for example after a deploy, a restart well before the limit, or traffic going back down.
 - **Dismissed**: someone dismissed it. It isn't shown again for 24 hours.
 
-Ended forecasts are kept 90 days. Obzerver Free lists the last 7 days. ![Plus](brand/plus.svg) Obzerver Plus shows all 90 days and **how accurate forecasts are**: how many came true and how many went away (false alarms), the median warning time, how many came true within the range they first gave, and how far the first estimate of *when* was off, overall and per kind. That record is how you know when to trust one.
+Ended forecasts are kept 90 days. Obzerver Free lists the last 7 days. <img src="brand/plus.svg" alt="Plus" align="absmiddle"> Obzerver Plus shows all 90 days and **how accurate forecasts are**: how many came true and how many went away (false alarms), the median warning time, how many came true within the range they first gave, and how far the first estimate of *when* was off, overall and per kind. That record is how you know when to trust one.
 
 ## Where it shows up
 
 - **Anomalies → Forming**: one card per forecast. Each card has the trend and the line to the limit, when, how sure, why, and what to do. Below the cards are the ones that ended and what is watched, including what can't be forecast yet and why (for example *"20 min of steady memory data so far; needs 1 hour"* or *"no memory limit known"*).
 - **Simple mode**: *What's about to run out?* lists them in plain words, and a likely one due within a day goes on the to-do list. A forecast doesn't make the app "broken": it is a heads-up.
 - **Alerts**: a built-in *Forecasts* rule (in the app only, until you add email, Slack or a webhook). It notifies once, when a forecast is likely and due within 24 hours (both can be changed per rule), and again when it ends.
-- **MCP and Ask Obzeri**: `list_forecasts` (what is forming, when, how sure, why, and what can't be forecast yet) and `get_forecast_investigation` (why, 0.31.4). ![Plus](brand/plus.svg) `forecast_accuracy` returns the accuracy record. Ask *"Is anything about to run out?"*
+- **MCP and Ask Obzeri**: `list_forecasts` (what is forming, when, how sure, why, and what can't be forecast yet) and `get_forecast_investigation` (why, 0.31.4). <img src="brand/plus.svg" alt="Plus" align="absmiddle"> `forecast_accuracy` returns the accuracy record. Ask *"Is anything about to run out?"*
 
 ## Investigating a forecast (0.31.4)
 
@@ -71,8 +71,8 @@ SLO, capacity and disk forecasts have no questions yet. When the answer points a
 | `GET /api/forecasts` | Forming forecasts (soonest first), ended ones from the last 7 days, and what is watched |
 | `POST /api/forecasts/:id/dismiss` | Dismiss for 24 hours (needs `data.triage`) |
 | `POST /api/forecasts/run` | Run the checks now (needs `data.triage`) |
-| `GET /api/forecasts/history?days=90` | ![Plus](brand/plus.svg) Up to 90 days of ended forecasts |
-| `GET /api/forecasts/accuracy?days=30` | ![Plus](brand/plus.svg) The accuracy record |
+| `GET /api/forecasts/history?days=90` | <img src="brand/plus.svg" alt="Plus" align="absmiddle"> Up to 90 days of ended forecasts |
+| `GET /api/forecasts/accuracy?days=30` | <img src="brand/plus.svg" alt="Plus" align="absmiddle"> The accuracy record |
 
 ## Limits
 

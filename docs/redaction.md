@@ -1,6 +1,6 @@
 # Redaction (0.25.4)
 
-![Plus](brand/plus.svg) **Since 0.28.1:** the built-in rules, and switching personal data on or off, are free; adding your own field names and patterns is Obzerver Plus. Rules added while licensed keep applying (and can be removed). [Free vs Plus](plus.md).
+<img src="brand/plus.svg" alt="Plus" align="absmiddle"> **Since 0.28.1:** the built-in rules, and switching personal data on or off, are free; adding your own field names and patterns is Obzerver Plus. Rules added while licensed keep applying (and can be removed). [Free vs Plus](plus.md).
 
 Obzerver takes sensitive data out **before it is stored**, not when it is shown. Whatever never reaches the database can't come back out through the API, the MCP server, an export or a backup. Nothing has to be remembered by the developer: it is on by default.
 
