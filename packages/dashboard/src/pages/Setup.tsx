@@ -3,6 +3,7 @@
 // language (and Next.js) reports through the official OpenTelemetry SDKs over OTLP/HTTP.
 import { FEATURES, available } from '../features';
 import { useEffect, useState, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Plug, KeyRound, CircleCheck, Loader2, BookOpen, Sparkles } from 'lucide-react';
 import { NewKeyBanner, type KeyInfo } from '../components/Keys';
 import { api, useApi, serverOrigin } from '../lib/api';
@@ -212,19 +213,44 @@ export function aiPrompt(o: { lang: string; framework: string; steps: Step[]; en
   return lines.join('\n');
 }
 
-/** Pick a language and framework, and copy what it takes. Used by the Setup page and the empty Overview. */
-export function SetupSnippets({ initial = 'node', initialFramework, title = 'Connect an app' }: { initial?: Lang; initialFramework?: string; title?: string } = {}) {
+/**
+ * Pick a language and framework, and copy what it takes. Used by the Setup page and the empty Overview. With `inUrl`
+ * (0.32.7, the Setup page) the choice lives in the address, ?lang=python&framework=django, so a link opens the same
+ * steps and Back goes to the previous choice; the first language and its first framework leave the address alone.
+ */
+export function SetupSnippets({ initial = 'node', initialFramework, title = 'Connect an app', inUrl = false }: { initial?: Lang; initialFramework?: string; title?: string; inUrl?: boolean } = {}) {
   const { data, reload } = useApi<any>('/api/settings');
-  const [lang, setLang] = useState<Lang>(initial);
+  const [sp, setSp] = useSearchParams();
+  const [ownLang, setOwnLang] = useState<Lang>(initial);
   const [fws, setFws] = useState<Partial<Record<Lang, string>>>(initialFramework ? { [initial]: initialFramework } : {});
+  const asked = LANGS.find((x) => x.id === sp.get('lang'));
+  const lang: Lang = inUrl ? asked?.id ?? initial : ownLang;
+  const askedFw = inUrl && sp.get('framework');
+  const setLang = (id: Lang) => {
+    if (!inUrl) return setOwnLang(id);
+    setSp((prev) => { const n = new URLSearchParams(prev); if (id === initial) n.delete('lang'); else n.set('lang', id); n.delete('framework'); const f = fws[id]; if (f && f !== LANGS.find((x) => x.id === id)!.frameworks[0].id) n.set('framework', f); return n; }, { replace: false });
+  };
+  const setFw = (v: string) => {
+    setFws((o) => ({ ...o, [lang]: v }));
+    if (inUrl) setSp((prev) => { const n = new URLSearchParams(prev); if (v === L.frameworks[0].id) n.delete('framework'); else n.set('framework', v); return n; }, { replace: false });
+  };
   // Keys are stored as hashes, so the snippet can only show one that was created here, just now.
   const [fresh, setFresh] = useState<{ key: string; info: KeyInfo } | null>(null);
   const existing = (data?.keys as KeyInfo[] | undefined)?.find((k) => k.kind === 'ingest' && !k.revoked && !k.expired);
   const key = fresh?.key || '<your-ingest-key>';
   const endpoint = serverOrigin(data?.endpoint);
   const L = LANGS.find((x) => x.id === lang)!;
-  const fw = fws[lang] ?? L.frameworks[0].id;
+  // In the address, what it says (an unknown framework = the first); otherwise the one last picked for this language.
+  const fw = (inUrl ? L.frameworks.find((f) => f.id === askedFw)?.id : fws[lang]) ?? L.frameworks[0].id;
   const r = recipe(lang, fw, key, endpoint);
+  // A link with a language or framework that isn't there (?lang=nope) falls back to the default, and so does the
+  // address: the unknown values are dropped in place (no new history entry), so what it says is what the page shows.
+  const badLang = inUrl && sp.has('lang') && (!asked || asked.id === initial);
+  const badFw = inUrl && sp.has('framework') && (badLang || !L.frameworks.some((f) => f.id === askedFw) || askedFw === L.frameworks[0].id);
+  useEffect(() => {
+    if (!badLang && !badFw) return;
+    setSp((prev) => { const n = new URLSearchParams(prev); if (badLang) n.delete('lang'); if (badFw) n.delete('framework'); return n; }, { replace: true });
+  }, [badLang, badFw, setSp]);
   return (
     <Card title={title} right={(
       <span title="Paste it into Claude Code, Cursor, Copilot or any coding agent, in your app's repository">
@@ -238,7 +264,7 @@ export function SetupSnippets({ initial = 'node', initialFramework, title = 'Con
           <div className="seg">
             {LANGS.map((x) => <button key={x.id} className={lang === x.id ? 'on' : ''} onClick={() => setLang(x.id)}>{x.label}</button>)}
           </div>
-          {L.frameworks.length > 1 && <Seg value={fw} onChange={(v) => setFws((o) => ({ ...o, [lang]: v }))} options={L.frameworks} />}
+          {L.frameworks.length > 1 && <Seg value={fw} onChange={setFw} options={L.frameworks} />}
         </div>
         {!fresh && (
           <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink2">
@@ -248,6 +274,7 @@ export function SetupSnippets({ initial = 'node', initialFramework, title = 'Con
           </div>
         )}
         {fresh && <NewKeyBanner k={fresh} endpoint={endpoint} />}
+        {lang === 'node' && <InitCommand endpoint={endpoint} freshKey={fresh?.key} />}
         {r.steps.map((s, i) => (
           <div key={s.title}>
             <div className="flex items-center justify-between mb-1"><span className="text-ink2 text-[12px]">{i + 1}. {s.title}</span><CopyButton text={s.code} className="btn h-6 text-[11px]" /></div>
@@ -261,6 +288,29 @@ export function SetupSnippets({ initial = 'node', initialFramework, title = 'Con
         </div>
       </div>
     </Card>
+  );
+}
+
+/**
+ * 0.32.7. Node.js in one command: `npx @obzerver/node init` (the SDK's own CLI, since 0.19) installs the package, adds the
+ * register import as the entry file's first line and writes .env. `--key` only when a key was just created here: keys
+ * are stored as hashes, so an older one can't be put in a command.
+ */
+function InitCommand({ endpoint, freshKey }: { endpoint: string; freshKey?: string }) {
+  const cmd = `npx @obzerver/node init${freshKey ? ` --key ${freshKey}` : ''} --url ${endpoint}`;
+  return (
+    <div className="rounded-md border border-line px-3 py-2.5 flex flex-col gap-2">
+      <div className="flex items-center justify-between">
+        <span className="text-ink text-[12.5px] font-medium">Quickest: one command, in your app's folder</span>
+        <CopyButton text={cmd} className="btn h-6 text-[11px]" />
+      </div>
+      <div className="code">{cmd}</div>
+      <div className="text-mute text-[12px] leading-relaxed">
+        Installs @obzerver/node, adds one import line as the first line of your entry file (so it isn't zero-code), and writes the settings to <span className="mono">.env</span>, which it keeps out of git. Safe to run again.
+        {!freshKey && <> Without a new key, add <span className="mono">OBZERVER_KEY</span> to <span className="mono">.env</span> yourself.</>}
+        {' '}Or step by step:
+      </div>
+    </div>
   );
 }
 
@@ -307,7 +357,7 @@ export default function SetupPage() {
       <PageHeader icon={<Plug size={18} className="text-brand" />} title="Connect an app"
         sub={<>Apps send to <span className="mono">{serverOrigin(data.endpoint)}</span>{!data.endpoint ? <> (the address this page is open at; set <span className="mono">OBZERVER_PUBLIC_URL</span> if apps reach it at another one)</> : null}</>} />
       <FirstData />
-      <SetupSnippets title="Your language and framework" />
+      <SetupSnippets title="Your language and framework" inUrl />
       {/* Features (0.24.0): how to start with each, used or not. */}
       {FEATURES.filter((f) => available(win.meta, f)).map((f) => f.setupCard).filter(Boolean).map((C, i) => { const Card = C!; return <Card key={i} />; })}
     </div>

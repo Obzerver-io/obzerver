@@ -2,6 +2,14 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## Unreleased (0.32.7)
+
+### Changed
+- **Connect an app keeps its tabs in the address:** `?lang=python&framework=django`, so a link opens the same steps and Back goes to the previous choice. The default (Node.js, Express) needs nothing in the address; an unknown value falls back to the default and is dropped from the address.
+
+### Added
+- **Node.js in one command** on Connect an app, above the steps: `npx @obzerver/node init --url <server>`, with `--key` when a key was just created there. It installs @obzerver/node, adds one import line as the first line of the entry file (so it isn't zero-code) and writes `.env`.
+
 ## v0.32.6
 
 Which record behind a route.
