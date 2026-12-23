@@ -2,24 +2,20 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
-## Unreleased (0.32.7)
-
-### Changed
-- **Connect an app keeps its tabs in the address:** `?lang=python&framework=django`, so a link opens the same steps and Back goes to the previous choice. The default (Node.js, Express) needs nothing in the address; an unknown value falls back to the default and is dropped from the address.
-
-### Added
-- **Node.js in one command** on Connect an app, above the steps: `npx @obzerver/node init --url <server>`, with `--key` when a key was just created there. It installs @obzerver/node, adds one import line as the first line of the entry file (so it isn't zero-code) and writes `.env`.
-
 ## v0.32.6
 
 Which record behind a route.
 
 ### Added
 - **Paths**, a tab on every HTTP route with more than one real path: the requests behind it, **by the value of each param** (`/products/[id]` by `id`; `/orgs/:org/projects/:id` by `org` and by `id`, so a slow org spread over all its projects still shows), or by path on a catch-all. Each value with its calls, p95, failures, time in the database and, on Next.js, the page cache; values seen fewer than 20 times are one row, with *show all*. One value that takes far more of the time or the failures than its share of the calls is called out: *"One id stands out: `329` is 4% of the calls but 44% of the time, and all 9 failures"*. From the raw requests (7 days by default); nothing to set up. [docs/paths.md](docs/paths.md)
+- **Node.js in one command** on Connect an app, above the steps: `npx @obzerver/node init --url <server>`, with `--key` when a key was just created there. It installs @obzerver/node, adds one import line as the first line of the entry file (so it isn't zero-code) and writes `.env`.
 - The demo storefront has an archived product whose page works out a notice on every request, cached page or not, and fails now and then.
 
 ### Changed
 - **A route's page has tabs:** Overview (charts, Next.js, where the time goes, errors), Executions, Who called and Paths, with the count on each and the tab kept in the URL. The header, its numbers, an anomaly, the usual numbers, 429s and loops stay above the tabs. Overview's last lines point to Paths or Who called when one of them found something (a tenant or user with 30% of the calls, half the failures, or twice the route's p95), and say nothing otherwise.
+- **Connect an app keeps its tabs in the address:** `?lang=python&framework=django`, so a link opens the same steps and Back goes to the previous choice. The default (Node.js, Express) needs nothing in the address; an unknown value falls back to the default and is dropped from the address.
+- **Docker image** at `ghcr.io/obzerver-io/obzerver`; `docker-compose.yml` runs `latest` unless `OBZERVER_VERSION` pins one.
+- **README** written for people using Obzerver: no release numbers on features, no contributor sections, the live demo at [obzerver-demo.onrender.com](https://obzerver-demo.onrender.com/).
 
 ## v0.32.5
 

@@ -215,7 +215,7 @@ export function aiPrompt(o: { lang: string; framework: string; steps: Step[]; en
 
 /**
  * Pick a language and framework, and copy what it takes. Used by the Setup page and the empty Overview. With `inUrl`
- * (0.32.7, the Setup page) the choice lives in the address, ?lang=python&framework=django, so a link opens the same
+ * (0.32.6, the Setup page) the choice lives in the address, ?lang=python&framework=django, so a link opens the same
  * steps and Back goes to the previous choice; the first language and its first framework leave the address alone.
  */
 export function SetupSnippets({ initial = 'node', initialFramework, title = 'Connect an app', inUrl = false }: { initial?: Lang; initialFramework?: string; title?: string; inUrl?: boolean } = {}) {
@@ -292,7 +292,7 @@ export function SetupSnippets({ initial = 'node', initialFramework, title = 'Con
 }
 
 /**
- * 0.32.7. Node.js in one command: `npx @obzerver/node init` (the SDK's own CLI, since 0.19) installs the package, adds the
+ * 0.32.6. Node.js in one command: `npx @obzerver/node init` (the SDK's own CLI, since 0.19) installs the package, adds the
  * register import as the entry file's first line and writes .env. `--key` only when a key was just created here: keys
  * are stored as hashes, so an older one can't be put in a command.
  */
