@@ -660,30 +660,23 @@ The token can only read, and only its own project: each project has its own toke
 
 ## Live demo
 
-[kfiross.github.io/obzerver](https://kfiross.github.io/obzerver/) is a static site that runs the whole product in the visitor's browser, the same way the NestJS Observe demo does, with a [Mock Service Worker](https://mswjs.io):
+**[kfiross.github.io/obzerver](https://kfiross.github.io/obzerver/)**: try Obzerver with nothing to install and no sign-up. The real dashboard and server run in your browser, on a day of traffic from a demo shop: an Express API, billing on Fastify, a Next.js storefront, a queue worker, an AI assistant and a blog.
 
-- **The real server, not mock data.** `packages/demo` bundles `@obzerver/server`'s own routes, queries, alerts, SLOs, status pages and assistant for the browser. SQLite runs as WebAssembly (sql.js, in memory), and small stand-ins replace the Node modules it uses (`fastify`, `node:sqlite`, `node:crypto`, `node:fs`, …). The Mock Service Worker hands every `/api` request the dashboard makes to that server, so nothing leaves the browser.
-- **Data.** On load it generates 24 hours of the demo shop (shop-api, billing, shop-worker, a staging copy) with the same generator as `obzerver seed`, at a lighter rate so it starts in a few seconds, then 4 weeks of roll-ups for baselines. New traffic arrives every minute while the page is open, so Live mode and alerts move.
-- **Ask Obzeri** answers with a small scripted model that calls the real tools and writes the answer from what they return; it says so under each answer.
-- Visitors can change anything (plans, alert rules, SLOs, issues). A reload, or **Reset** in the demo bar, starts over.
+Things to try:
 
-```bash
-npm run demo          # dev server with hot reload
-npm run build:demo    # static site in packages/demo/dist (BASE=/obzerver/ for a sub-path)
-```
+- **Simple mode** for whether everything is healthy, in plain words.
+- **Anomalies**: open one and investigate it, down to the likely cause.
+- **Errors**, each with its source line, and **Fix with AI**.
+- A route's **Paths** tab: `GET /products/[id]` on the storefront, where one product takes far more time than the rest.
+- **Ask Obzeri** a question about the system.
 
-`.github/workflows/demo.yml` publishes it to GitHub Pages on every push to `main` (turn on Pages with *Source: GitHub Actions*).
+Good to know:
 
-**On Render as well (optional).** Render builds the site from the repo itself, so no workflow files are uploaded. Create a Static Site with:
+- Nothing leaves your browser. The data is generated there, and new traffic arrives every minute while the page is open, so Live mode and alerts move.
+- Change anything you like (alert rules, SLOs, issues). A reload, or **Reset** in the demo bar, starts over.
+- In the demo, Ask Obzeri uses a small scripted model over the real tools, and says so under each answer. On your own server it uses the AI you connect.
 
-| Setting | Value |
-|---|---|
-| Build command | `npm ci && npm run build:demo` |
-| Publish directory | `packages/demo/dist` |
-| Environment variable | `NODE_VERSION=22` |
-| Rewrite | `/*` → `/index.html` |
-
-With Auto-Deploy on, Render deploys every push. To deploy only when the Demo workflow runs (on tags, or by hand), turn Auto-Deploy off, then add the site's Deploy Hook URL as the `RENDER_DEPLOY_HOOK_URL` secret and `RENDER_ENABLED=true` as a repository variable. The hook deploys the latest commit of the branch set on Render. No Render API key is needed.
+Ready for your own app? [Quick start →](#quick-start)
 
 ## Versioning
 
