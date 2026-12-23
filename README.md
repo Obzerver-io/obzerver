@@ -269,12 +269,12 @@ Checkout calls billing, so you get distributed traces.
 
 ### Docker
 
-The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/kfiross/obzerver`** on every release, tagged with the exact version (`0.27.0`), the minor line (`0.27`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
+The server ships as one image (collector, API, dashboard, alerts, MCP) for `linux/amd64` and `linux/arm64`. It is published to **`ghcr.io/obzerver-io/obzerver`** on every release, tagged with the exact version (`0.27.0`), the minor line (`0.27`, which follows fixes) and `latest`. Pre-releases (such as `0.16.0-alpha02`) get only their exact tag, so the minor line and `latest` stay on the last stable release.
 
 ```bash
 docker run -d --name obzerver -p 4319:4319 -v obzerver-data:/data \
   -e OBZERVER_PASSWORD=change-me \
-  ghcr.io/kfiross/obzerver:0.20
+  ghcr.io/obzerver-io/obzerver:latest
 ```
 
 Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a dashboard password and prints it, with your first ingest key, in `docker logs obzerver`. Both are shown once. The first person to open the dashboard uses it to create the **owner account** (0.27.0); from then on everyone signs in with their own account. Locked out: `docker exec obzerver node dist/cli.js users reset <email>` prints a link to set a new password.
@@ -282,7 +282,7 @@ Without `OBZERVER_PASSWORD` the container doesn't start open: it generates a das
 Or with compose, without cloning anything (settings via env or a `.env` file next to it):
 
 ```bash
-curl -O https://raw.githubusercontent.com/kfiross/obzerver/main/docker-compose.yml
+curl -O https://raw.githubusercontent.com/Obzerver-io/obzerver/main/docker-compose.yml
 OBZERVER_PASSWORD=change-me docker compose up -d
 ```
 
