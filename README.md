@@ -4,7 +4,7 @@
 
 **Zero-config observability for Express and Fastify.** Install the SDK, point it at a collector, and every request, job, error, log line, query and runtime sample streams into a dashboard. You don't wire spans by hand, run a separate collector, design a schema or build dashboards.
 
-**[Try the live demo →](https://kfiross.github.io/obzerver/)** No install, no sign-up: the dashboard and the server run in your browser on a day of generated telemetry.
+**[Try the live demo →](https://obzerver-demo.onrender.com/)** No install, no sign-up: the dashboard and the server run in your browser on a day of generated telemetry.
 
 **Free and Plus.** Obzerver is free for your team: the whole loop of seeing, understanding and fixing, AI included, with no limit on data. **Obzerver Plus** (a license and the `@obzerver/plus` package; Settings → Plus) adds what a company needs: months of history and trends, unlimited people and projects, enterprise sign-in and an audit log, tenant isolation, and Windows/IIS. Free has up to 10 accounts, 3 projects, 1 SLO and 1 status page per project and 30 days of history. Features marked ![Plus](https://img.shields.io/badge/Plus-ff3d7f?style=flat-square) are Plus (their code is in the `@obzerver/plus` package). **[Free vs Plus →](docs/plus.md)**
 
@@ -660,7 +660,7 @@ The token can only read, and only its own project: each project has its own toke
 
 ## Live demo
 
-**[kfiross.github.io/obzerver](https://kfiross.github.io/obzerver/)**: try Obzerver with nothing to install and no sign-up. The real dashboard and server run in your browser, on a day of traffic from a demo shop: an Express API, billing on Fastify, a Next.js storefront, a queue worker, an AI assistant and a blog.
+**[obzerver-demo.onrender.com](https://obzerver-demo.onrender.com/)**: try Obzerver with nothing to install and no sign-up. The real dashboard and server run in your browser, on a day of traffic from a demo shop: an Express API, billing on Fastify, a Next.js storefront, a queue worker, an AI assistant and a blog.
 
 Things to try:
 
