@@ -319,7 +319,7 @@ function SimpleLayout() {
         <UsageBanner />
         <ViewerBanner />
         <main className="flex-1 overflow-y-auto @container">
-          <div className="max-w-[1240px] mx-auto px-6 py-6 page-pad"><Outlet /></div>
+          <div className="max-w-[1240px] mx-auto px-6 pt-5 pb-6 page-pad"><Outlet /></div>
         </main>
         <AskPanel open={askOpen} onClose={() => setAskOpen(false)} pending={pending} onPending={clearPending} simple />
       </div>
@@ -456,7 +456,7 @@ function AdvancedLayout() {
         <UsageBanner />
         <ViewerBanner />
         <main className="flex-1 overflow-y-auto @container">
-          <div className="max-w-[1500px] mx-auto px-5 py-5 page-pad"><Outlet /></div>
+          <div className="max-w-[1500px] mx-auto px-5 pt-4 pb-5 page-pad"><Outlet /></div>
         </main>
         <AskPanel open={askOpen} onClose={() => setAskOpen(false)} pending={pending} onPending={clearPending} />
       </div>

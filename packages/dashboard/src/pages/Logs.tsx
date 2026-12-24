@@ -97,7 +97,7 @@ export default function Logs() {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<ScrollText size={18} className="text-brand" />} title="Logs" sub="Every line is tied to the request or job that wrote it." />
-      {data && <div className="-mt-4"><ChartCard title="Volume by level" series={series}><TimeChart data={data.series} series={series} height={180} fmt={(v) => num(v)} /></ChartCard></div>}
+      {data && <ChartCard title="Volume by level" series={series}><TimeChart data={data.series} series={series} height={180} fmt={(v) => num(v)} /></ChartCard>}
       <Card pad={false} title={
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); const n = new URLSearchParams(sp); if (q) n.set('q', q); else n.delete('q'); setSp(n, { replace: true }); }}>
           <div className="relative"><Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-mute" /><Input className="input pl-8 w-[320px] h-7" placeholder="Search messages… (Enter)" value={q} onChange={(e) => setQ(e.target.value)} onClear={() => { const n = new URLSearchParams(sp); n.delete('q'); setSp(n, { replace: true }); }} /></div>
