@@ -82,9 +82,9 @@ export default withObzerver(nextConfig);
 
 `withObzerver`:
 
-- adds `@obzerver/node`, `@obzerver/next` and `@obzerver/plugin-llm` to `serverExternalPackages`. The SDK traces Prisma,
-  `pg`, `fetch` and the rest by patching them as Node.js loads them, so it has to load as a package, not bundled into the
-  server build;
+- adds `@obzerver/node`, `@obzerver/next`, `@obzerver/plugin-llm` and `@trpc/server` to `serverExternalPackages`. The SDK
+  traces Prisma, `pg`, `fetch`, tRPC and the rest by patching them as Node.js loads them, so they have to load as
+  packages, not bundled into the server build;
 - turns on server source maps (`experimental.serverSourceMaps`, unless you set it), so error stacks point at your files.
 
 A config written as a function (`(phase) => config`) works the same way.
@@ -152,6 +152,8 @@ with their hit ratio.
 - **unstable_cache and 'use cache'.** Next.js starts no span for either, so their lookups are read where Next.js reads
   the cache: unstable_cache through the server's `IncrementalCache`, 'use cache' through the cache handlers it
   registers. A 'use cache' function's id comes from the build's server-reference manifest, its name from the source.
+- **tRPC.** A route handler serving tRPC (`/api/trpc/[trpc]`) is named after each procedure it ran, and a batch is split
+  into its procedures. See [tRPC](trpc.md).
 - **Errors.** `onRequestError` is Next.js's hook for errors it catches. The SDK records each one on the request it
   happened in. Node.js maps stack lines through the source maps Next.js emits.
 

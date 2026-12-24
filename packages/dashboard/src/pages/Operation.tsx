@@ -57,7 +57,7 @@ export default function Operation() {
   return (
     <div className="flex flex-col gap-4">
       <Trail label={name} fallback={[{ path: link(isJob ? '/jobs' : '/requests'), label: isJob ? 'Jobs' : 'Requests' }]} />
-      <PageHeader title={<OpName name={name} />} sub={<span>{service} · {isJob ? 'background job' : data.rpcCodes ? 'gRPC method' : 'HTTP route'}</span>} />
+      <PageHeader title={<OpName name={name} />} sub={<span>{service} · {isJob ? 'background job' : data.rpcCodes || data.method === 'GRPC' ? 'gRPC method' : data.method === 'TRPC' ? 'tRPC procedure' : data.method === 'ACTION' ? 'server action' : ['QUERY', 'MUTATION', 'SUBSCRIPTION'].includes(data.method) ? 'GraphQL operation' : 'HTTP route'}</span>} />
       <div className="grid grid-cols-2 @3xl:grid-cols-6 gap-3">
         <Stat label={isJob ? 'Runs' : 'Calls'} value={num(s.calls)} sub={`${num(s.rpm)} per min`} spark={pts.map((p: any) => p.count)} />
         <Stat label="Failure rate" value={pct(s.failureRate)} sub={`${num(s.failed)} failed`} color={s.failureRate > 1 ? '#ff8a8a' : undefined} />

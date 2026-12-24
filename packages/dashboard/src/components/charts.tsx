@@ -2,6 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { ResponsiveContainer, ComposedChart, Area, Line, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceArea, ReferenceLine, BarChart, Cell } from 'recharts';
 import { axisTime, time } from '../lib/format';
 import { useWin } from '../lib/ctx';
+import { Info } from 'lucide-react';
+import { HoverTip } from './ui';
 
 export const SERIES = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767'];
 export const STATUS = { good: '#0ca30c', warn: '#fab219', serious: '#ec835a', crit: '#d03b3b' };
@@ -14,6 +16,8 @@ export interface SeriesDef {
   type?: 'area' | 'line' | 'bar' | 'band';
   stack?: string;
   dashed?: boolean;
+  /** 0.32.7: what the label covers, behind an (i) next to it ("Rejected": BAD_REQUEST, NOT_FOUND…). */
+  hint?: ReactNode;
 }
 
 function TipBox({ active, payload, label, fmt, series }: any) {
@@ -39,6 +43,7 @@ export function Legend({ series }: { series: SeriesDef[] }) {
       {series.map((s) => (
         <span key={s.key} className="inline-flex items-center gap-1.5">
           <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: s.color, opacity: s.type === 'band' ? 0.3 : s.dashed ? 0.6 : 1 }} />{s.label}
+          {s.hint && <HoverTip tip={s.hint} underline="hover" className="inline-flex"><Info size={12} className="text-mute hover:text-ink2" aria-label={`What ${s.label} covers`} /></HoverTip>}
         </span>
       ))}
     </div>

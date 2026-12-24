@@ -345,7 +345,8 @@ type NextConfig = Record<string, any>;
 type NextConfigFn = (phase: string, ctx: { defaultConfig: NextConfig }) => NextConfig | Promise<NextConfig>;
 
 const tune = (c: NextConfig = {}): NextConfig => {
-  const external = new Set<string>([...(c.serverExternalPackages ?? []), '@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm']);
+  // 0.32.7: @trpc/server too, so its procedures are named: bundled, its copy would be out of the SDK's reach.
+  const external = new Set<string>([...(c.serverExternalPackages ?? []), '@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm', '@trpc/server']);
   return {
     ...c,
     // The SDK patches modules as Node loads them: it must be loaded by Node, not bundled into the server build.

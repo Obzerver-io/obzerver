@@ -91,6 +91,8 @@ export class Trace {
   readonly answering = new Set<Span>();
   /** Set when the request ran a GraphQL operation. */
   graphql: import('./protocol').GraphqlInfo | null = null;
+  /** 0.32.7: set when tRPC answered the request: the procedures it called. */
+  trpc: import('./instrument/trpc').TrpcRequest | null = null;
 
   constructor(init: TraceInit) {
     this.traceId = init.traceId || newTraceId();

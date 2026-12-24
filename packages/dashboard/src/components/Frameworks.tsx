@@ -2,7 +2,7 @@ import { useWin } from '../lib/ctx';
 import { Select } from './form';
 
 /** What the SDK detected an app runs on: "express@5" → Express 5, "pg" → PostgreSQL. */
-const LIB: Record<string, string> = { pg: 'PostgreSQL', mysql2: 'MySQL', ioredis: 'Redis', bullmq: 'BullMQ', 'node-cron': 'cron', cron: 'cron', pino: 'pino', winston: 'Winston', grpc: 'gRPC', mongodb: 'MongoDB', prisma: 'Prisma', drizzle: 'Drizzle', postgres: 'postgres.js', 'better-sqlite3': 'SQLite', libsql: 'Turso', neon: 'Neon', planetscale: 'PlanetScale', tedious: 'SQL Server' };
+const LIB: Record<string, string> = { pg: 'PostgreSQL', mysql2: 'MySQL', ioredis: 'Redis', bullmq: 'BullMQ', 'node-cron': 'cron', cron: 'cron', pino: 'pino', winston: 'Winston', grpc: 'gRPC', mongodb: 'MongoDB', prisma: 'Prisma', drizzle: 'Drizzle', postgres: 'postgres.js', 'better-sqlite3': 'SQLite', libsql: 'Turso', neon: 'Neon', planetscale: 'PlanetScale', tedious: 'SQL Server', trpc: 'tRPC', graphql: 'GraphQL' };
 const WEB: Record<string, { label: string; color: string; bg: string }> = {
   express: { label: 'Express', color: '#f4f4f8', bg: 'rgba(244, 244, 248, .1)' },
   fastify: { label: 'Fastify', color: '#8fd3ff', bg: 'rgba(143, 211, 255, .12)' },

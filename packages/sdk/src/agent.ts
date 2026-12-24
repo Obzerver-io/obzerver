@@ -10,7 +10,7 @@ import * as dc from 'node:diagnostics_channel';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 // transport must load before http is patched so the SDK keeps raw references.
 import { Transport } from './transport';
-import { als, Trace, nowMs, parseTraceparent, currentTrace, currentSpan, isThenable } from './context';
+import { als, Trace, Span, nowMs, parseTraceparent, currentTrace, currentSpan, isThenable } from './context';
 import { createRedactor, type Redactor } from './redact';
 import { buildError, statusOf, callSite, firstAppFrame } from './errors';
 import { patchServers, patchClients, patchFetch } from './instrument/http';
@@ -27,6 +27,7 @@ import { databases } from './instrument/dbservers';
 import { patchConsole } from './instrument/console';
 import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
 import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from './instrument/graphql';
+import { patchTrpc, trpcStatus, type TrpcCall } from './instrument/trpc';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { RuntimeSampler, Metrics } from './runtime';
 import type { AgentHooks } from './agent-types';
@@ -70,18 +71,20 @@ export function shapeOf(v: unknown, depth = 0, indent = ''): string {
 }
 
 const DEFAULT_CAPTURE_HEADERS = ['user-agent', 'content-type', 'accept', 'referer', 'x-request-id', 'content-length', 'origin'];
-const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database', 'tedious', 'mssql'] as const;
+const MODULE_NAMES = ['express', 'pg', 'mysql2', 'ioredis', 'bullmq', 'node-cron', 'cron', 'graphql', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database', 'tedious', 'mssql', '@trpc/server'] as const;
 /** Packages that ship separate ESM builds: ESM imports are routed to the patched CommonJS copy. */
 // Packages whose ESM imports are routed through the resolve hook so they get patched
 // (dual packages would otherwise load an unpatched ESM copy, and CJS-only ones can
 // bypass Module._load when imported from ESM).
 const DUAL_PACKAGES = new Set<string>(['bullmq', 'node-cron', 'cron', 'pino', 'winston', '@grpc/grpc-js', 'mongodb', 'postgres', 'better-sqlite3', '@libsql/client', '@neondatabase/serverless', '@planetscale/database', 'tedious', 'mssql']);
 type ModuleName = typeof MODULE_NAMES[number];
+/** @trpc/server and its subpaths, also under the hashed alias Turbopack gives packages it leaves out of the bundle. */
+const TRPC_SPECIFIER = /^(@trpc\/server(?:-[0-9a-f]{8,})?)(?:\/|$)/;
 /** Packages whose patch needs the path of the file that was loaded (to reach files next to it, or to tell builds apart). */
-const NEEDS_FILE = new Set<string>(['graphql', 'pino', 'postgres', '@libsql/client', 'tedious']);
+const NEEDS_FILE = new Set<string>(['graphql', 'pino', 'postgres', '@libsql/client', 'tedious', '@trpc/server']);
 /** The `instrument` option that turns each package on or off, where it isn't the package's own name. */
 const OPTION_OF: Partial<Record<ModuleName, string>> = {
-  'node-cron': 'nodeCron', '@grpc/grpc-js': 'grpc', 'better-sqlite3': 'betterSqlite3', '@libsql/client': 'libsql', '@neondatabase/serverless': 'neon', '@planetscale/database': 'planetscale', tedious: 'mssql',
+  'node-cron': 'nodeCron', '@grpc/grpc-js': 'grpc', 'better-sqlite3': 'betterSqlite3', '@libsql/client': 'libsql', '@neondatabase/serverless': 'neon', '@planetscale/database': 'planetscale', tedious: 'mssql', '@trpc/server': 'trpc',
 };
 
 interface PackageJson { name?: string; version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
@@ -176,7 +179,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, trpc: true, ...(options.instrument || {}) },
     llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000), detectSecrets: options.llm?.detectSecrets ?? true,
       scrub: options.llm?.scrub ?? (process.env.OBZERVER_LLM_SCRUB && /^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_SCRUB) ? false : {}) },
     plugins: options.plugins,
@@ -359,6 +362,7 @@ export class Agent implements AgentHooks {
       else if (name === '@neondatabase/serverless' && ins.neon && patchPg(exportsObj)) this.frameworks.add('neon');
       else if (name === '@planetscale/database' && ins.planetscale && patchPlanetscale(exportsObj)) this.frameworks.add('planetscale');
       else if (name === 'tedious' && ins.mssql && patchTedious(exportsObj, file)) this.frameworks.add('tedious');
+      else if (name === '@trpc/server' && ins.trpc && file && patchTrpc(file)) this.frameworks.add('trpc');
       this.patched.add(exportsObj);
     } catch (e) { this.debug(`failed to instrument ${name}`, e); }
     return exportsObj;
@@ -388,6 +392,9 @@ export class Agent implements AgentHooks {
     // later ESM `import` (which reuses the CommonJS cache) gets it too.
     const pkg = readPackage(this.cwd);
     const declared = new Set([...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.devDependencies || {})]);
+    // 0.32.7: an app that declares @trpc/server has it patched before its entry is required (below), so its parts load
+    // the patched chunks. Otherwise it's patched when first required or imported.
+    if (this.options.instrument.trpc && declared.has('@trpc/server')) this.patchTrpcFrom(undefined);
     for (const n of MODULE_NAMES) {
       try {
         const resolved = require.resolve(n, { paths: [this.cwd] });
@@ -417,6 +424,8 @@ export class Agent implements AgentHooks {
         if (NEEDS_FILE.has(request) || (agent.autoMatch && (request.startsWith('.') || path.isAbsolute(request)))) {
           try { file = Module._resolveFilename(request, rest[0], rest[1] as boolean | undefined); } catch { /* let load throw */ }
         }
+        // 0.32.7: an adapter (@trpc/server/adapters/express, …/fetch) takes resolveResponse when it loads: patch first.
+        if (agent.options.instrument.trpc && request.startsWith('@trpc/server') && TRPC_SPECIFIER.test(request)) agent.patchTrpcFrom(rest[0], TRPC_SPECIFIER.exec(request)![1]);
         const out = origLoad.call(this, request, ...rest);
         const pluginHooks = moduleHooks.get(request);
         if (pluginHooks) {
@@ -460,13 +469,20 @@ export class Agent implements AgentHooks {
       if (hs.some((h) => h.esm === 'prefix')) pluginPrefix.push(n.split('/').slice(0, n.startsWith('@') ? 2 : 1).join('/'));
       else if (hs.some((h) => h.esm)) pluginExact.add(n);
     }
-    const routed = (s: string) => wanted.includes(s) || pluginExact.has(s) || pluginPrefix.some((p) => s === p || s.startsWith(`${p}/`));
+    // 0.32.7: every @trpc/server import (the package and its adapters), so the adapters share the patched chunk.
+    const trpc = this.options.instrument.trpc;
+    // Turbopack imports packages kept out of the bundle under a hashed alias (@trpc/server-9d89d21a98088b71/adapters/fetch).
+    const isTrpc = (s: string) => trpc && TRPC_SPECIFIER.test(s);
+    const routed = (s: string) => wanted.includes(s) || pluginExact.has(s) || pluginPrefix.some((p) => s === p || s.startsWith(`${p}/`)) || isTrpc(s);
     const hooks: { resolve?: ResolveHook; load?: LoadHook } = {};
-    if (wanted.length || pluginExact.size || pluginPrefix.length) {
+    if (wanted.length || pluginExact.size || pluginPrefix.length || trpc) {
       hooks.resolve = (specifier, context, nextResolve) => {
         if (routed(specifier) && context.conditions?.includes('import')) {
           try {
             const from = context.parentURL?.startsWith('file:') ? fileURLToPath(context.parentURL) : path.join(this.cwd, 'index.js');
+            if (isTrpc(specifier)) {
+              try { const f = mod.createRequire(from).resolve(TRPC_SPECIFIER.exec(specifier)![1]); if (patchTrpc(f)) this.frameworks.add('trpc'); } catch { /* not here */ }
+            }
             const resolved = mod.createRequire(from).resolve(specifier);
             // Patch now if this copy was not loaded yet (e.g. a nested node_modules).
             const exp = require(resolved);
@@ -494,6 +510,17 @@ export class Agent implements AgentHooks {
     }
     if (!hooks.resolve && !hooks.load) return;
     try { mod.registerHooks(hooks); } catch (e) { this.debug('registerHooks failed', e); }
+  }
+
+  /** 0.32.7: patch the copy of @trpc/server a module (or the app, with no parent) would load. */
+  patchTrpcFrom(parent?: unknown, pkg = '@trpc/server'): void {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const Module = require('node:module') as { _resolveFilename: (request: string, parent: unknown) => string };
+      const file = parent ? Module._resolveFilename(pkg, parent) : require.resolve(pkg, { paths: [this.cwd] });
+      // Before the package's entry loads: its parts pick up the patched chunks as they load.
+      if (patchTrpc(file)) this.frameworks.add('trpc');
+    } catch { /* not installed where this module looks */ }
   }
 
   private isEnabled(name: ModuleName): boolean {
@@ -552,9 +579,12 @@ export class Agent implements AgentHooks {
         // A query that didn't run failed parsing or validation, whatever status the server chose.
         if (op) gql = { ...op, errors: 0, clientErrors: status < 500 ? 1 : 0 };
       }
-      const method = gql ? gql.type.toUpperCase() : trace.method;
-      const route = trace.operationId ?? (gql ? operationLabel(gql) : httpRoute);
-      trace.name = `${method} ${route || '(unmatched)'}`;
+      // 0.32.7: tRPC: named after its procedure (QUERY user.byId), stored as a TRPC request (its own tab on Requests).
+      const trpcCalls = !gql && trace.trpc ? trace.trpc.calls : [];
+      const one: TrpcCall | null = trpcCalls.length === 1 ? trpcCalls[0] : null;
+      const method = gql ? gql.type.toUpperCase() : trpcCalls.length ? 'TRPC' : trace.method;
+      const route = trace.operationId ?? (gql ? operationLabel(gql) : one ? one.path : httpRoute);
+      trace.name = one && !trace.operationId ? `${one.type === 'unknown' ? trace.method : one.type.toUpperCase()} ${one.path}` : `${method} ${route || '(unmatched)'}`;
       const gqlFailed = !!gql && gql.errors > 0;
       let userId = trace.userId;
       try {
@@ -568,12 +598,14 @@ export class Agent implements AgentHooks {
         if (!tenantId && u && typeof u === 'object') tenantId = (u.tenantId ?? u.tenant_id ?? u.orgId ?? u.organizationId ?? u.org_id ?? null) as string | null;
       } catch { /* tenant hook failed */ }
       if (tenantId != null) trace.tenantId = String(tenantId);
+      // tRPC catches what a procedure throws: the error is the procedure's, recorded here (a 4xx code is handled).
+      if (one && one.error != null && !trace.errors.some((e) => e.raw === one.error)) trace.errors.push({ raw: one.error, at: one.end ?? nowMs() });
       const unhandled = status >= 500 || gqlFailed;
       const duration = trace.root.duration;
       const errorEvents = trace.errors.map((e) => {
         const s = statusOf(e.raw);
         // A GraphQL client error (bad input, unauthenticated) is handled even when the operation failed.
-        const client = !!gql && !!e.raw && typeof e.raw === 'object' && CLIENT_ERRORS.has(e.raw);
+        const client = (!!gql && !!e.raw && typeof e.raw === 'object' && CLIENT_ERRORS.has(e.raw)) || (!!one && e.raw === one.error && trpcStatus(one.code) < 500);
         return this.makeErrorEvent(e.raw, trace, { status, unhandled: unhandled && !client && (gqlFailed || s === undefined || s >= 500), route: trace.name });
       });
       const cap = this.options.http.capture;
@@ -617,6 +649,12 @@ export class Agent implements AgentHooks {
           }
         }
         if (!Object.keys(request).length) request = undefined;
+      }
+      // A batch (httpBatchLink) runs several procedures in one request: each is kept as its own request.
+      if (trpcCalls.length > 1 && !trace.operationId) {
+        this.emitTrpcBatch(trace, trpcCalls, { request, userId: userId != null ? String(userId) : null, tenantId: tenantId != null ? String(tenantId) : null, status, capture,
+          query: String(req.url || '').split('?')[1] || '', body: fwReq.body ?? (req as { body?: unknown }).body });
+        return;
       }
       this.emitTrace(trace, {
         request,
@@ -735,6 +773,70 @@ export class Agent implements AgentHooks {
     return null;
   }
   private tailKeepFailed = false;
+
+  /**
+   * 0.32.7: one request per procedure of a tRPC batch. Each starts when the request did and ends when its procedure
+   * did (what the client waits for with httpBatchStreamLink), carries the request's shared spans (middleware, context)
+   * and its own procedure's, and fails only on its own error. The first keeps the request's trace id.
+   */
+  private emitTrpcBatch(trace: Trace, calls: TrpcCall[], f: { request?: import('./protocol').RequestInfo; userId: string | null; tenantId: string | null; status: number; capture?: CaptureData; query: string; body: unknown }): void {
+    // Each procedure's own input: a batch sends them keyed by position, in ?input= (queries) or the body (mutations).
+    let queryInputs: Record<string, unknown> | null = null;
+    try { const raw = new URLSearchParams(f.query).get('input'); if (raw) queryInputs = JSON.parse(raw) as Record<string, unknown>; } catch { /* not JSON */ }
+    const bodyInputs = f.body && typeof f.body === 'object' && !Buffer.isBuffer(f.body) ? f.body as Record<string, unknown> : null;
+    const requestOf = (i: number): import('./protocol').RequestInfo | undefined => {
+      if (!f.request) return undefined;
+      const r = { ...f.request };
+      if (r.query && queryInputs && String(i) in queryInputs) {
+        const q = `input=${encodeURIComponent(JSON.stringify(queryInputs[String(i)] ?? null))}`;
+        r.query = (this.options.http.queryValues ? this.trs(q) : queryShape(q)).slice(0, 2000);
+      }
+      if (bodyInputs && String(i) in bodyInputs) {
+        const mine = bodyInputs[String(i)];
+        if (mine !== undefined && mine !== null) r.bodyShape = shapeOf(mine); else delete r.bodyShape;
+        if (r.body !== undefined) { const s = JSON.stringify(this.tr(mine ?? null)); r.body = s.length > 4096 ? `${s.slice(0, 4096)}…` : s; }
+      }
+      return r;
+    };
+    const own = new Map<string, number>();
+    const procSpans = new Set(calls.map((c) => c.span).filter((x): x is Span => !!x));
+    // Which call each span belongs to: a procedure span and everything under it.
+    const byId = new Map(trace.spans.map((x) => [x.id, x]));
+    const callOf = (x: Span): number => {
+      if (own.has(x.id)) return own.get(x.id)!;
+      let i = -1;
+      if (procSpans.has(x)) i = calls.findIndex((c) => c.span === x);
+      else if (x.parentId && byId.has(x.parentId)) i = callOf(byId.get(x.parentId)!);
+      own.set(x.id, i);
+      return i;
+    };
+    const base = trace.path.replace(/\/[^/]*$/, '');
+    calls.forEach((c, i) => {
+      const t = new Trace({ kind: 'http', name: `${c.type === 'unknown' ? trace.method : c.type.toUpperCase()} ${c.path}`, traceId: i === 0 ? trace.traceId : undefined, parentSpanId: trace.parentSpanId, sampled: trace.sampled });
+      t.root.start = trace.root.start;
+      t.root.end = Math.max(trace.root.start, c.end ?? trace.root.end ?? nowMs());
+      t.method = 'TRPC'; t.path = `${base}/${c.path}`; t.route = c.path;
+      Object.assign(t.tags, trace.tags);
+      t.userId = trace.userId; t.tenantId = trace.tenantId;
+      for (const x of trace.spans) {
+        if (x === trace.root) continue;
+        const k = callOf(x);
+        if (k !== -1 && k !== i) continue;
+        const copy = new Span(t, x.name, x.kind, x.parentId === trace.root.id ? t.root.id : x.parentId, x.attrs);
+        (copy as { id: string }).id = x.id;
+        copy.start = x.start; copy.end = x.end; copy.error = x.error;
+      }
+      const status = c.code ? trpcStatus(c.code) : f.status < 400 ? f.status : 200;
+      const unhandled = status >= 500;
+      if (unhandled && c.error != null) t.root.fail(c.error);
+      const errorEvents = c.error != null ? [this.makeErrorEvent(c.error, t, { status, unhandled, route: t.name })] : [];
+      this.emitTrace(t, {
+        request: requestOf(i), method: 'TRPC', route: this.trs(c.path), path: this.trs(t.path), status,
+        userId: f.userId, tenantId: f.tenantId, unhandled, errorEvents, capture: unhandled || errorEvents.length ? f.capture : undefined,
+        failMessage: null, slow: false,
+      });
+    });
+  }
 
   emitTrace(trace: Trace, f: EmitFields): void {
     if (!this.transport) return;

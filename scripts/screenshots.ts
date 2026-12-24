@@ -213,6 +213,8 @@ async function main() {
   await shot('rate-limited', `/operations/http/shop-api/${encodeURIComponent('POST /auth/login')}?range=1h`);
   // GraphQL: the operations tab, and one OrderHistory execution (the 1.5.0 N+1 behind Order.items).
   await shot('requests-graphql', '/requests?range=24h&tab=graphql');
+  // 0.32.7: the storefront's tRPC procedures, each by name, batches split.
+  await shot('requests-trpc', '/requests?range=24h&tab=trpc');
   // 0.32.1: the demo's Next.js storefront: its routes, its server actions (their own tab), and a page error.
   await shot('nextjs-requests', '/requests?range=24h&service=storefront');
   await shot('nextjs-actions', '/requests?range=24h&tab=action');

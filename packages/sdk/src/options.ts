@@ -33,7 +33,7 @@ export interface HttpOptions {
   queryValues?: boolean;
 }
 
-export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron' | 'graphql' | 'pino' | 'winston' | 'grpc' | 'mongodb' | 'prisma' | 'postgres' | 'betterSqlite3' | 'libsql' | 'neon' | 'planetscale' | 'mssql' | 'pools' | 'llm';
+export type InstrumentationName = 'http' | 'fetch' | 'express' | 'fastify' | 'pg' | 'mysql2' | 'ioredis' | 'console' | 'bullmq' | 'nodeCron' | 'cron' | 'graphql' | 'pino' | 'winston' | 'grpc' | 'mongodb' | 'prisma' | 'postgres' | 'betterSqlite3' | 'libsql' | 'neon' | 'planetscale' | 'mssql' | 'pools' | 'llm' | 'trpc';
 
 export interface GraphqlOptions {
   /** Send the operation's query text (comments and whitespace removed, variables never sent). Default true */

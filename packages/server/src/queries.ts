@@ -635,18 +635,19 @@ export function operationsBy(db: Db, w: Window, kind: string, protocol?: string)
 }
 
 /** The protocols requests come in, each its own tab on Requests: HTTP routes, GraphQL operations, gRPC methods,
- *  and (0.32.0) Next.js server actions (stored as ACTION requests). */
-export const PROTOCOLS = ['http', 'graphql', 'grpc', 'action'] as const;
+ *  (0.32.0) Next.js server actions (stored as ACTION requests) and (0.32.7) tRPC procedures (TRPC requests). */
+export const PROTOCOLS = ['http', 'graphql', 'grpc', 'action', 'trpc'] as const;
 export type Protocol = typeof PROTOCOLS[number];
-export const protocolOf = (method: string | null | undefined): Protocol => (isGraphqlMethod(method) ? 'graphql' : method === 'GRPC' ? 'grpc' : method === 'ACTION' ? 'action' : 'http');
+export const protocolOf = (method: string | null | undefined): Protocol => (isGraphqlMethod(method) ? 'graphql' : method === 'GRPC' ? 'grpc' : method === 'ACTION' ? 'action' : method === 'TRPC' ? 'trpc' : 'http');
 
 /** Throughput and latency for one protocol's requests (each Requests tab's charts). */
 export function protocolSeries(db: Db, w: Window, protocol: string) {
   const b = scopeBase(w);
-  const OTHER = [...GRAPHQL_METHODS, 'GRPC', 'ACTION'];
+  const OTHER = [...GRAPHQL_METHODS, 'GRPC', 'ACTION', 'TRPC'];
   const [cond, args] = protocol === 'graphql' ? [`COALESCE(method, '') IN (${GRAPHQL_METHODS.map(() => '?').join(', ')})`, [...GRAPHQL_METHODS]]
     : protocol === 'grpc' ? ["method = 'GRPC'", []]
     : protocol === 'action' ? ["method = 'ACTION'", []]
+    : protocol === 'trpc' ? ["method = 'TRPC'", []]
     : [`COALESCE(method, '') NOT IN (${OTHER.map(() => '?').join(', ')})`, OTHER];
   return seriesOf(readWindow(db, `kind = 'http'${b.sql} AND ${cond}`, [...b.args, ...args], w.from, w.to), w);
 }
@@ -765,6 +766,8 @@ export function operation(db: Db, w: Window, { kind = 'http', name, service, sor
     breakdown: breakdown.map((b) => ({ ...b, self: round(b.self), total: round(b.total), perExec: round(b.execs / sampled), avgSelf: round(b.self / sampled), link: links.get(`${b.name}\u0000${b.kind}`) ?? null })),
     errors,
     nextjs: kind === 'http' ? nextjsSummary(db, w, name, service, breakdown, sampled) : null,
+    // 0.32.7: how the request came in (TRPC, ACTION, GRPC, a GraphQL type, or an HTTP method), for the page's subtitle.
+    method: db.get<{ method: string | null }>(`SELECT method FROM traces WHERE kind = ? AND name = ?${svcCond} ORDER BY ts DESC LIMIT 1`, kind, name, ...svcArgs)?.method ?? null,
     paths: kind === 'http' && !name.startsWith('GRPC ') ? pathsOf(db, w, kind, name, service, Math.min(500, Math.max(1, Number(pathsLimit) || 20))) : null,
   };
 }

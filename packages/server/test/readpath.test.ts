@@ -151,8 +151,8 @@ for (const [label, w] of windows) {
       for (let i = 1; i < got.length; i++) assert.ok(got[i - 1].calls >= got[i].calls, 'busiest first');
     }
 
-    for (const protocol of ['http', 'graphql', 'grpc', 'action']) {
-      const cond = protocol === 'graphql' ? "COALESCE(method, '') IN ('QUERY', 'MUTATION', 'SUBSCRIPTION')" : protocol === 'grpc' ? "method = 'GRPC'" : protocol === 'action' ? "method = 'ACTION'" : "COALESCE(method, '') NOT IN ('QUERY', 'MUTATION', 'SUBSCRIPTION', 'GRPC', 'ACTION')";
+    for (const protocol of ['http', 'graphql', 'grpc', 'action', 'trpc']) {
+      const cond = protocol === 'graphql' ? "COALESCE(method, '') IN ('QUERY', 'MUTATION', 'SUBSCRIPTION')" : protocol === 'grpc' ? "method = 'GRPC'" : protocol === 'action' ? "method = 'ACTION'" : protocol === 'trpc' ? "method = 'TRPC'" : "COALESCE(method, '') NOT IN ('QUERY', 'MUTATION', 'SUBSCRIPTION', 'GRPC', 'ACTION', 'TRPC')";
       const rows = db.all<TimedRow>(`SELECT duration, failed, status, ts, queue_wait FROM traces WHERE kind = 'http' AND ${s.sql} AND ${cond}`, ...s.args);
       same(Q.protocolSeries(db, w, protocol), series(rows, w), `${protocol} chart`);
     }

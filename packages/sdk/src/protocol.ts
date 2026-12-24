@@ -27,7 +27,7 @@ export interface WireSpan {
 }
 
 /** 'pool': time spent waiting for a free database connection (a pool at its size, or opening a new connection). */
-export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'orm' | 'http' | 'graphql' | 'resolver' | 'pool' | 'llm' | 'agent' | 'tool';
+export type SpanKind = 'request' | 'job' | 'middleware' | 'handler' | 'function' | 'custom' | 'db' | 'orm' | 'http' | 'graphql' | 'resolver' | 'pool' | 'llm' | 'agent' | 'tool' | 'trpc';
 
 /** A GraphQL request: the operation it ran and what came back. */
 /** A gRPC call: its service and method, call style, status code and messages each way. */

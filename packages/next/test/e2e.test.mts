@@ -176,3 +176,22 @@ test("unstable_cache and 'use cache' calls are lookups that hit or miss, by thei
   assert.ok(render, 'a render step');
   assert.ok(t.spans.filter((s: any) => s.attrs?.system === 'nextjs').every((s: any) => s.parentId === render.id), 'inside the render');
 });
+
+test('tRPC in a route handler: procedures by name, a batch split, errors with their code (0.32.7)', { timeout: 60000 }, async () => {
+  const input = (v: unknown) => encodeURIComponent(JSON.stringify(v));
+  assert.equal((await fetch(`${base}/api/trpc/user.byId?input=${input({ id: 1 })}`)).status, 200);
+  assert.equal((await fetch(`${base}/api/trpc/user.byId?input=${input({ id: 0 })}`)).status, 500);
+  assert.equal((await fetch(`${base}/api/trpc/user.byId?input=${input({ id: 404 })}`)).status, 404);
+  await (await fetch(`${base}/api/trpc/user.byId,post.list?batch=1&input=${input({ 0: { id: 2 }, 1: null })}`)).text();
+  const trpc = await until(() => { const t = traces.filter((x) => x.method === 'TRPC'); return t.length >= 5 ? t : undefined; }, 'five tRPC requests');
+  assert.deepEqual(trpc.map((t) => `${t.name} ${t.status}`), ['QUERY user.byId 200', 'QUERY user.byId 500', 'QUERY user.byId 404', 'QUERY user.byId 200', 'QUERY post.list 200']);
+  assert.ok(!traces.some((t) => t.name.includes('[trpc]')), 'no request is named after the catch-all route');
+  const [, failed, missing, b1, b2] = trpc;
+  assert.equal(failed.failed, true);
+  assert.equal(missing.failed, false);
+  assert.ok(b2.duration > b1.duration, 'post.list ends after user.byId');
+  assert.ok(b1.spans?.some((s: any) => s.kind === 'trpc' && s.name === 'QUERY user.byId'));
+  const err = await until(() => errors.find((e) => e.message === 'users table is locked'), 'the procedure\'s error');
+  assert.equal(err.handled, false);
+  assert.ok(err.frames?.some((f: any) => /route\.ts/.test(f.file)), `a frame in the route file: ${JSON.stringify(err.frames?.slice(0, 3))}`);
+});

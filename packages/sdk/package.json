@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/node",
-  "version": "0.32.6",
+  "version": "0.32.7",
   "description": "Zero-config observability SDK for Express and Fastify",
   "repository": {
     "type": "git",
@@ -60,7 +60,7 @@
   ],
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p .",
-    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts test/cli.test.mts test/loggers.test.mts test/grpc.test.mts test/mongo.test.mts test/orm.test.mts test/pools.test.mts test/mssql.test.mts test/dbservers.test.mts test/tailsampling.test.mts test/cache.test.mts test/redaction.test.mts test/sourcemaps.test.mts",
+    "test": "node --test --test-force-exit test/sdk.test.mts test/jobs.test.mts test/release.test.mts test/autoinstrument.test.mts test/runtime.test.mts test/secrets.test.mts test/transport.test.mts test/graphql.test.mts test/cli.test.mts test/loggers.test.mts test/grpc.test.mts test/mongo.test.mts test/orm.test.mts test/pools.test.mts test/mssql.test.mts test/dbservers.test.mts test/tailsampling.test.mts test/cache.test.mts test/redaction.test.mts test/sourcemaps.test.mts test/trpc.test.mts",
     "prepublishOnly": "npm run build && npm test"
   },
   "keywords": [
@@ -85,6 +85,7 @@
     "@prisma/adapter-better-sqlite3": "7.10.1",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "@trpc/server": "^11.37.2",
     "@types/mssql": "^12.3.2",
     "better-sqlite3": "^13.2.0",
     "bullmq": "^6.9.0",
@@ -100,7 +101,8 @@
     "postgres": "^4.2.0",
     "postgres3": "npm:postgres@^3.4.10",
     "tedious": "^20.4.3",
-    "winston": "^3.19.0"
+    "winston": "^3.19.0",
+    "zod": "^4.6.7"
   },
   "publishConfig": {
     "access": "public"

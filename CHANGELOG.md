@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
 
+## v0.32.7
+
+tRPC, with no setup.
+
+### Added
+- **tRPC procedures by name** (`QUERY user.byId`, `MUTATION post.create`), in their own tab on Requests, for tRPC 10 and 11 on Express, Fastify, the standalone server and Next.js route handlers. In Next.js every procedure used to be one route (`GET /api/trpc/[trpc]`). A batch (`httpBatchLink`, `httpBatchStreamLink`) is one request per procedure, each ending with its own procedure and carrying its own input. What a procedure throws reaches Errors with the app's stack: `INTERNAL_SERVER_ERROR` fails the request, `BAD_REQUEST`, `NOT_FOUND`, `UNAUTHORIZED` and the other client codes are handled. Procedures called on the server (`createCaller`, a server component) are steps of the request that called them. `withObzerver()` keeps `@trpc/server` out of the Next.js server bundle so the SDK can reach it. [docs/trpc.md](docs/trpc.md)
+- The demo storefront calls a tRPC API from its account and cart screens, most calls batched, with a missing order (NOT_FOUND) and one order that throws.
+
+### Changed
+- **Requests shows a tab only for what an app uses:** server actions, tRPC, GraphQL and gRPC, when an app in view reports it (the SDK does as soon as it loads it) or has calls in the window. An app with only HTTP routes has no tab row. "tRPC" and "GraphQL" are among an app's frameworks.
+- **Chart legends** name just the kind (OK, Rejected, Failed); what each covers (BAD_REQUEST, NOT_FOUND…) is behind an (i).
+- A procedure's page and its calls say "tRPC procedure" ("Compared with this procedure"); GraphQL operations and server actions say what they are, not "HTTP route".
+- The tab row's icons, labels and counts sit on one centre line.
+- Docs: the Plus marker is our own badge (`docs/brand/plus.svg`), not shields.io.
+
 ## v0.32.6
 
 Which record behind a route.

@@ -94,7 +94,7 @@ export default function Execution() {
       {wide ? (
         <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-3 items-start">
           <div className="flex flex-col gap-3 min-w-0">
-          <Card title={e.graphql ? "Compared with this operation" : "Compared with this route"}>
+          <Card title={e.graphql ? "Compared with this operation" : e.method === 'TRPC' ? "Compared with this procedure" : e.method === 'ACTION' ? "Compared with this action" : "Compared with this route"}>
             {b.samples ? (
               <div className="flex flex-col gap-2">
                 <div className="text-[15px]">
@@ -102,7 +102,7 @@ export default function Execution() {
                     ? <>Slower than <b style={{ color: b.slowerThanPct >= 95 ? '#ffb38a' : undefined }}>{b.slowerThanPct}%</b> of calls</>
                     : <>Faster than <b>{100 - b.slowerThanPct}%</b> of calls</>}
                 </div>
-                <KV items={[[e.graphql ? 'Operation average' : 'Route average', ms(b.avg)], [e.graphql ? 'Operation p95' : 'Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`],
+                <KV items={[[e.graphql ? 'Operation average' : e.method === 'TRPC' ? 'Procedure average' : e.method === 'ACTION' ? 'Action average' : 'Route average', ms(b.avg)], [e.graphql ? 'Operation p95' : e.method === 'TRPC' ? 'Procedure p95' : e.method === 'ACTION' ? 'Action p95' : 'Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`],
                   ...(data.usual?.p95 ? [['Usual at this hour', <span key="u">p95 {ms(data.usual.p95.expected)} <span className="text-mute">(normal up to {ms(data.usual.p95.high)})</span>{data.usual.vsUsualP95 >= 2 && <b style={{ color: '#ffb38a' }}> · {data.usual.vsUsualP95}× usual</b>}</span>] as [string, any]] : [])]} />
                 {data.usual && <div className="text-mute text-[11.5px]">Usual = {data.usual.description}.</div>}
               </div>
@@ -151,7 +151,7 @@ export default function Execution() {
         </div>
       ) : (
         <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-3">
-        <Card title={e.graphql ? "Compared with this operation" : "Compared with this route"}>
+        <Card title={e.graphql ? "Compared with this operation" : e.method === 'TRPC' ? "Compared with this procedure" : e.method === 'ACTION' ? "Compared with this action" : "Compared with this route"}>
           {b.samples ? (
             <div className="flex flex-col gap-2">
               <div className="text-[15px]">
@@ -159,7 +159,7 @@ export default function Execution() {
                   ? <>Slower than <b style={{ color: b.slowerThanPct >= 95 ? '#ffb38a' : undefined }}>{b.slowerThanPct}%</b> of calls</>
                   : <>Faster than <b>{100 - b.slowerThanPct}%</b> of calls</>}
               </div>
-              <KV items={[[e.graphql ? 'Operation average' : 'Route average', ms(b.avg)], [e.graphql ? 'Operation p95' : 'Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`],
+              <KV items={[[e.graphql ? 'Operation average' : e.method === 'TRPC' ? 'Procedure average' : e.method === 'ACTION' ? 'Action average' : 'Route average', ms(b.avg)], [e.graphql ? 'Operation p95' : e.method === 'TRPC' ? 'Procedure p95' : e.method === 'ACTION' ? 'Action p95' : 'Route p95', ms(b.p95)], ['Samples', `${b.samples} in the surrounding 24h`],
                 ...(data.usual?.p95 ? [['Usual at this hour', <span key="u">p95 {ms(data.usual.p95.expected)} <span className="text-mute">(normal up to {ms(data.usual.p95.high)})</span>{data.usual.vsUsualP95 >= 2 && <b style={{ color: '#ffb38a' }}> · {data.usual.vsUsualP95}× usual</b>}</span>] as [string, any]] : [])]} />
               {data.usual && <div className="text-mute text-[11.5px]">Usual = {data.usual.description}.</div>}
             </div>

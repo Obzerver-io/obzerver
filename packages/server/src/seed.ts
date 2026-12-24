@@ -34,6 +34,7 @@ const logn = (median: number, spread = 0.5): number => median * Math.exp(spread 
 const chance = (p: number): boolean => rnd() < p;
 // 0.22.0's SQL Server demo draws from its own sequence, so the rest of the demo stays as it was.
 let seedCaches = 324; // 0.32.4: see useCacheCall
+let seedTrpc = 327; // 0.32.7: see storefrontTrpc
 let seed2 = 22;
 const rnd2 = (): number => { seed2 = (seed2 * 1664525 + 1013904223) % 4294967296; return seed2 / 4294967296; };
 const logn2 = (median: number, spread = 0.5): number => median * Math.exp(spread * Math.sqrt(-2 * Math.log(rnd2() + 1e-9)) * Math.cos(2 * Math.PI * rnd2()));
@@ -309,7 +310,7 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     const k = `${service}|${version}|${instance}`;
     let b = batches.get(k);
     if (!b) {
-      const frameworks = service === 'storefront' ? ['nextjs@16.5.3', 'prisma', 'pg'] : service === 'accounts-api' ? ['express@5', 'prisma', 'pg'] : service === 'blog-api' ? ['fastify@5', 'drizzle', 'libsql'] : service === 'billing' ? ['fastify@5', 'pg'] : service === 'assistant-api' ? ['fastify@5', 'pg', 'anthropic', 'openai'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'pg', 'ioredis', 'mongodb', 'grpc'];
+      const frameworks = service === 'storefront' ? ['nextjs@16.5.3', 'trpc@11.37.2', 'prisma', 'pg'] : service === 'accounts-api' ? ['express@5', 'prisma', 'pg'] : service === 'blog-api' ? ['fastify@5', 'drizzle', 'libsql'] : service === 'billing' ? ['fastify@5', 'pg'] : service === 'assistant-api' ? ['fastify@5', 'pg', 'anthropic', 'openai'] : service === 'shop-worker' ? ['ioredis', 'pg'] : service === 'inventory-svc' ? ['grpc', 'mongodb'] : ['express@5', 'graphql', 'pg', 'ioredis', 'mongodb', 'grpc'];
       b = service === 'reports-api'
         ? { sdk: { name: 'opentelemetry-dotnet', version: '1.10.0' }, service: { id: service, version, instance, environment: 'production', node: '.NET 9.0.4', frameworks: ['aspnetcore'] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] }
         : { sdk: { name: '@obzerver/node', version: VERSION }, service: { id: service, version, instance, environment: 'production', node: 'v22.11.0', frameworks, databases: DATABASES[service] }, traces: [], errors: [], logs: [], runtime: [], metrics: [] };
@@ -672,6 +673,79 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
       batch.errors.push(errorEvent(err, tr, route, userId, '3.2.0', false));
     }
     batch.traces.push(tr);
+  }
+
+  /**
+   * 0.32.7. The storefront's tRPC API (/api/trpc/[trpc], as create-t3-app sets it up), called from its account and cart
+   * screens: each procedure a TRPC request named after itself, most of them in batches (httpBatchLink), each request of
+   * a batch ending with its own procedure. Bad input is a BAD_REQUEST and a missing order a NOT_FOUND (both handled);
+   * one order with no lines throws (INTERNAL_SERVER_ERROR). Its own random stream: the rest of the demo is unchanged.
+   */
+  const TRPC_PROCS: Array<[number, 'query' | 'mutation', string]> = [
+    [0.28, 'query', 'cart.get'], [0.22, 'query', 'user.me'], [0.18, 'query', 'product.search'], [0.12, 'mutation', 'cart.add'],
+    [0.11, 'query', 'order.list'], [0.06, 'query', 'order.byId'], [0.03, 'mutation', 'review.create'],
+  ];
+  const TRPC_ERR: SeedError = {
+    class: 'TypeError', message: "Cannot read properties of undefined (reading 'lines')", fingerprint: '3dc0ffee00000327', status: 500,
+    frames: [
+      { fn: 'byId', file: '/app/src/server/api/routers/order.ts', rel: 'src/server/api/routers/order.ts', line: 31, col: 37, inApp: true, context: { start: 28, lines: [
+        '    .query(async ({ ctx, input }) => {', '      const order = await ctx.db.order.findUnique({ where: { id: input.id }, include: { shipments: true } });', '      if (!order) throw new TRPCError({ code: \'NOT_FOUND\' });',
+        '      const items = order.shipments[0].lines.map(toItem);', '      return { ...order, items };', '    }),', ''] } },
+      { fn: 'callProcedure', file: '/app/node_modules/@trpc/server/dist/asyncGeneratorDelegate-JaVitku2.cjs', rel: 'node_modules/@trpc/server/dist/asyncGeneratorDelegate-JaVitku2.cjs', line: 313, col: 9, inApp: false },
+    ],
+  };
+  let trpcCarry = 0.5;
+  function storefrontTrpc(ts: number, userId: string | null): void {
+    const shared = seed; seed = seedTrpc;
+    try {
+      const pickProc = () => { let r = rnd(); for (const p of TRPC_PROCS) { if (r < p[0]) return p; r -= p[0]; } return TRPC_PROCS[0]; };
+      const n = chance(0.45) ? (chance(0.7) ? 2 : 3) : 1;
+      const procs: Array<typeof TRPC_PROCS[number]> = [];
+      while (procs.length < n) { const p = pickProc(); if (!procs.includes(p)) procs.push(p); }
+      // What the whole request shares: the context (the session, looked up once per request).
+      const ctxMs = logn(0.8, 0.3);
+      const batch = batchFor('storefront', '3.2.0', 'storefront-1:1');
+      for (const [, type, proc] of procs) {
+        const name = `${type.toUpperCase()} ${proc}`;
+        const t = new TraceBuilder(name);
+        const h = t.add(t.root, 'GET /api/trpc/[trpc]', 'handler', 0, undefined, { advance: false });
+        t.cursor = h.start + 0.2;
+        const c = t.add(h, 'createContext', 'function', 0, { framework: 'trpc' }, { advance: false });
+        t.cursor = c.start + 0.1;
+        prismaCall(t, c, 'User.findUnique', ctxMs * 0.6);
+        t.close(c, 0.1);
+        const s = t.add(h, name, 'trpc', 0, { type, procedure: proc }, { advance: false });
+        t.cursor = s.start + 0.2;
+        let status = 200, err: SeedError | null = null, code: string | null = null;
+        if (proc === 'cart.get') prismaCall(t, s, 'CartItem.findMany', 1.6);
+        else if (proc === 'user.me') prismaCall(t, s, 'Profile.update', 0.9);
+        else if (proc === 'product.search') prismaCall(t, s, 'Product.findMany', 7);
+        else if (proc === 'cart.add') { prismaCall(t, s, 'Product.findMany', 1.2); prismaCall(t, s, 'CartItem.upsert', 2.2); }
+        else if (proc === 'order.list') { prismaCall(t, s, 'Invoice.findMany', 3.5); prismaCall(t, s, 'Payment.findFirst', 1.4); }
+        else if (proc === 'order.byId') {
+          prismaCall(t, s, 'Invoice.findMany', 2.4);
+          const r = rnd();
+          if (r < 0.07) { status = 404; code = 'NOT_FOUND'; }
+          else if (r < 0.1) { status = 500; code = 'INTERNAL_SERVER_ERROR'; err = TRPC_ERR; }
+        } else if (proc === 'review.create') {
+          if (chance(0.12)) { status = 400; code = 'BAD_REQUEST'; t.cursor += logn(0.4, 0.3); }
+          else prismaCall(t, s, 'Review.findMany', 2.6);
+        }
+        if (code) s.attrs = { ...(s.attrs || {}), code };
+        if (err) s.error = err.message;
+        t.close(s, 0.2);
+        t.close(h, 0.3);
+        const total = t.finish(t.cursor + 0.3);
+        const traceId = hex(16);
+        const tr = baseTrace(t, { traceId, kind: 'http', name, ts: Math.round(ts), duration: total, parentSpanId: null, method: 'TRPC', route: proc,
+          path: `/api/trpc/${proc}`, status, userId, failed: status >= 500 });
+        if (err) {
+          Object.assign(tr, { errorClass: err.class, fingerprint: err.fingerprint, errorMessage: err.message });
+          batch.errors.push(errorEvent(err, tr, name, userId, '3.2.0', false));
+        }
+        batch.traces.push(tr);
+      }
+    } finally { seedTrpc = seed; seed = shared; }
   }
 
   /** 0.32.2. A page regenerated in the background after a stale one was served: a job of the storefront. */
@@ -1131,6 +1205,14 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     // 0.32.0: the Next.js storefront, shoppers mostly signed in.
     storefrontCarry += n * 0.18;
     for (; storefrontCarry >= 1; storefrontCarry--) storefrontCall(m + rnd() * 60000, chance(0.6) ? pick(USERS) : null);
+    // 0.32.7: the storefront's tRPC calls, from their own random stream (the minute and the user too).
+    trpcCarry += n * 0.1;
+    for (; trpcCarry >= 1; trpcCarry--) {
+      const shared = seed; seed = seedTrpc;
+      const at = m + rnd() * 60000, who = pick(USERS);
+      seedTrpc = seed; seed = shared;
+      storefrontTrpc(at, who);
+    }
     // A few heavy users (one tenant above all) make the Spend tab worth reading.
     assistantCarry += n * 0.03;
     for (; assistantCarry >= 1; assistantCarry--) assistantCall(m + rnd() * 60000, chance(0.08) ? null : chance(0.35) ? USERS[Math.floor(rnd() * 3) * DOMAINS.length] : pick(USERS));

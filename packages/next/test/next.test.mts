@@ -11,13 +11,13 @@ const require = createRequire(import.meta.url);
 const next = require('../dist/index.js');
 
 test('withObzerver keeps the SDK out of the server bundle and turns on server source maps, keeping the app\'s settings', async () => {
-  assert.deepEqual(next.withObzerver({}), { serverExternalPackages: ['@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm'], experimental: { serverSourceMaps: true } });
+  assert.deepEqual(next.withObzerver({}), { serverExternalPackages: ['@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm', '@trpc/server'], experimental: { serverSourceMaps: true } });
   const mine = next.withObzerver({ reactStrictMode: true, serverExternalPackages: ['sharp', '@obzerver/node'], experimental: { serverSourceMaps: false, ppr: true } });
-  assert.deepEqual(mine, { reactStrictMode: true, serverExternalPackages: ['sharp', '@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm'], experimental: { serverSourceMaps: false, ppr: true } });
+  assert.deepEqual(mine, { reactStrictMode: true, serverExternalPackages: ['sharp', '@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm', '@trpc/server'], experimental: { serverSourceMaps: false, ppr: true } });
   // A config function (next.config with phases) stays a function.
   const fn = next.withObzerver(async (phase: string) => ({ env: { phase } }));
   assert.equal(typeof fn, 'function');
-  assert.deepEqual(await fn('phase-production-server', { defaultConfig: {} }), { env: { phase: 'phase-production-server' }, serverExternalPackages: ['@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm'], experimental: { serverSourceMaps: true } });
+  assert.deepEqual(await fn('phase-production-server', { defaultConfig: {} }), { env: { phase: 'phase-production-server' }, serverExternalPackages: ['@obzerver/node', '@obzerver/next', '@obzerver/plugin-llm', '@trpc/server'], experimental: { serverSourceMaps: true } });
 });
 
 test('nextRoute drops Next.js\'s file suffix', () => {

@@ -1,6 +1,6 @@
 import { useMemo, useState, useEffect, Fragment } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network, Hourglass, Sparkles, Bot, Wrench } from 'lucide-react';
+import { ChevronRight, ChevronDown, Database, Globe, Box, Layers, Code2, Zap, Server, AlertTriangle, Workflow, Braces, Network, Hourglass, Sparkles, Bot, Wrench, Cable } from 'lucide-react';
 import { ms } from '../lib/format';
 import { CopyButton } from './ui';
 import { LlmDetail, usd } from './LlmDetail';
@@ -22,6 +22,7 @@ export const KIND_STYLE: Record<string, { color: string; label: string; Icon: an
   http: { color: '#e66767', label: 'Outbound HTTP', Icon: Globe },
   graphql: { color: '#e86fc4', label: 'GraphQL operation', Icon: Braces },
   resolver: { color: '#b48af0', label: 'Resolver', Icon: Network },
+  trpc: { color: '#4d9ee8', label: 'tRPC procedure', Icon: Cable },
   pool: { color: '#8f96a8', label: 'Waiting for a connection', Icon: Hourglass },
   llm: { color: '#2bb3c0', label: 'LLM call', Icon: Sparkles },
   // 0.25.1: steps of AI frameworks (OpenAI Agents SDK, LangChain.js, Mastra), with their model calls under them.

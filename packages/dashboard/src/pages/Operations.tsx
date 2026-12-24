@@ -22,20 +22,28 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
   const ov = useApi<any>(`/api/overview${win.q()}`, [win.tick]);
   const isJob = kind === 'job';
   // Requests come in tabs: HTTP routes, GraphQL operations (stored as QUERY/MUTATION/SUBSCRIPTION requests),
-  // gRPC methods (stored as GRPC requests) and Next.js server actions (stored as ACTION requests).
-  const protocolOf = (o: any): 'http' | 'graphql' | 'grpc' | 'action' => { const m = o.method || o.name.split(' ')[0]; return GRAPHQL_METHODS.includes(m) ? 'graphql' : m === 'GRPC' ? 'grpc' : m === 'ACTION' ? 'action' : 'http'; };
+  // gRPC methods (stored as GRPC requests), Next.js server actions (stored as ACTION requests) and (0.32.7) tRPC
+  // procedures (stored as TRPC requests, named QUERY user.byId).
+  const protocolOf = (o: any): 'http' | 'graphql' | 'grpc' | 'action' | 'trpc' => { const m = o.method || o.name.split(' ')[0]; return m === 'TRPC' ? 'trpc' : GRAPHQL_METHODS.includes(m) ? 'graphql' : m === 'GRPC' ? 'grpc' : m === 'ACTION' ? 'action' : 'http'; };
   const count = (p: string) => (all || []).filter((o) => protocolOf(o) === p).length;
   const gqlCount = count('graphql');
   const grpcCount = count('grpc');
   const actionCount = count('action');
+  const trpcCount = count('trpc');
+  // 0.32.7: a tab is there for apps that use it (the SDK reports tRPC once @trpc/server is loaded), even in a window
+  // with no calls, or when the window has some (apps in other languages, over OpenTelemetry); otherwise it's left out.
+  // The same for GraphQL and gRPC: an app reports 'graphql' and 'grpc' once it loads them.
+  const uses = (name: string) => (win.meta?.services || []).some((x) => (!win.service || x.id === win.service) && x.frameworks.some((f) => f === name || f.startsWith(`${name}@`)));
+  const usesTrpc = uses('trpc'), usesGraphql = uses('graphql'), usesGrpc = uses('grpc');
   const tabParam = sp.get('tab');
-  const tab: 'http' | 'graphql' | 'grpc' | 'action' | null = isJob ? null : tabParam === 'graphql' || tabParam === 'grpc' || tabParam === 'action' ? tabParam : 'http';
+  const tab: 'http' | 'graphql' | 'grpc' | 'action' | 'trpc' | null = isJob ? null : tabParam === 'graphql' || tabParam === 'grpc' || tabParam === 'action' || tabParam === 'trpc' ? tabParam : 'http';
   const graphql = tab === 'graphql';
   const grpc = tab === 'grpc';
   const action = tab === 'action';
+  const trpc = tab === 'trpc';
   const data = all && tab ? all.filter((o) => protocolOf(o) === tab) : all;
   // With GraphQL or gRPC present, each tab charts only its own requests (the Overview's charts cover all of them).
-  const split = !isJob && gqlCount + grpcCount + actionCount > 0;
+  const split = !isJob && gqlCount + grpcCount + actionCount + trpcCount > 0;
   const own = useApi<any>(split ? `/api/operations/series${win.q({ protocol: tab! })}` : null, [win.tick, tab, split]);
   // Filters live in the URL, so a filtered list can be shared and survives a reload.
   const methods = (sp.get('method') || '').split(',').filter(Boolean);
@@ -48,9 +56,10 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
     return n;
   }, { replace: true });
   const setParam = (k: string, v: string | null) => setParams({ [k]: v });
-  const methodOf = (o: any): string => o.method || (o.name.includes(' ') ? o.name.slice(0, o.name.indexOf(' ')) : '');
+  // A tRPC procedure's type (QUERY, MUTATION) is the first word of its name; its stored method is TRPC.
+  const methodOf = (o: any): string => (o.method && o.method !== 'TRPC' ? o.method : '') || (o.name.includes(' ') ? o.name.slice(0, o.name.indexOf(' ')) : '');
   // The common methods are always offered (a method with no routes in this window just matches nothing), plus any others seen.
-  const STD = graphql ? GRAPHQL_METHODS : action ? [] : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+  const STD = graphql || trpc ? GRAPHQL_METHODS : action ? [] : ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
   const allMethods = [...STD, ...[...new Set((data || []).map(methodOf).filter(Boolean))].filter((m) => !STD.includes(m)).sort()];
   const filtering = methods.length > 0 || avgMin != null || avgMax != null || callsMin != null || callsMax != null;
   const rows = (data || []).filter((o) => (!q || o.name.toLowerCase().includes(q.toLowerCase()) || o.service.toLowerCase().includes(q.toLowerCase()))
@@ -66,10 +75,12 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
   const pageServices = new Set((data || []).map((o) => o.service));
   const markers = (win.meta?.versions || []).filter((v) => (win.service ? v.service === win.service : pageServices.has(v.service)) && v.first > win.from && v.first < win.to)
     .map((v) => ({ t: v.first, label: win.service ? v.version : `${v.service}@${v.version}` }));
-  const thr: any[] = grpc
-    ? [{ key: 's2xx', label: 'OK', color: SERIES[0], type: 'bar' as const, stack: 's' }, { key: 's4xx', label: 'Rejected (NOT_FOUND, INVALID_ARGUMENT…)', color: STATUS.warn, type: 'bar' as const, stack: 's' }, { key: 's5xx', label: 'Failed (UNAVAILABLE, INTERNAL…)', color: STATUS.crit, type: 'bar' as const, stack: 's' }]
+  const thr: any[] = trpc
+    ? [{ key: 's2xx', label: 'OK', color: SERIES[0], type: 'bar' as const, stack: 's' }, { key: 's4xx', label: 'Rejected', hint: 'BAD_REQUEST, NOT_FOUND, UNAUTHORIZED, FORBIDDEN…: the procedure turned the call down', color: STATUS.warn, type: 'bar' as const, stack: 's' }, { key: 's5xx', label: 'Failed', hint: 'INTERNAL_SERVER_ERROR…: the procedure threw', color: STATUS.crit, type: 'bar' as const, stack: 's' }]
+    : grpc
+    ? [{ key: 's2xx', label: 'OK', color: SERIES[0], type: 'bar' as const, stack: 's' }, { key: 's4xx', label: 'Rejected', hint: 'NOT_FOUND, INVALID_ARGUMENT, PERMISSION_DENIED…', color: STATUS.warn, type: 'bar' as const, stack: 's' }, { key: 's5xx', label: 'Failed', hint: 'UNAVAILABLE, INTERNAL, DEADLINE_EXCEEDED…', color: STATUS.crit, type: 'bar' as const, stack: 's' }]
     : graphql || action
-    ? [{ key: 'ok', label: 'Succeeded', color: SERIES[0], type: 'bar' as const, stack: 'g' }, { key: 'failed', label: action ? 'Failed (the action threw)' : 'Failed (resolver errors)', color: STATUS.crit, type: 'bar' as const, stack: 'g' }]
+    ? [{ key: 'ok', label: 'Succeeded', color: SERIES[0], type: 'bar' as const, stack: 'g' }, { key: 'failed', label: 'Failed', hint: action ? 'The action threw' : 'A resolver threw, even when HTTP said 200', color: STATUS.crit, type: 'bar' as const, stack: 'g' }]
     : isJob
     ? [{ key: 'count', label: 'Runs', color: SERIES[2], type: 'bar' as const, stack: 'a' }, { key: 'failed', label: 'Failed', color: STATUS.crit, type: 'bar' as const, stack: 'a' }]
     : [{ key: 's2xx', label: '2xx/3xx', color: SERIES[0], type: 'bar' as const, stack: 's' }, { key: 's4xx', label: '4xx', color: STATUS.warn, type: 'bar' as const, stack: 's' }, { key: 's5xx', label: '5xx', color: STATUS.crit, type: 'bar' as const, stack: 's' }];
@@ -78,43 +89,46 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
     ? [{ key: 'p95', label: 'Duration p95', color: SERIES[1], type: 'line' as const }, { key: 'queueWaitP95', label: 'Queue wait p95', color: SERIES[6], type: 'line' as const }]
     : [{ key: 'p95', label: 'p95', color: SERIES[1], type: 'line' as const }, { key: 'avg', label: 'Average', color: SERIES[0], type: 'line' as const }];
   if (usual) lat.unshift({ ...usual.p95, label: isJob ? "Normal duration p95" : "Normal p95" });
+  const tabs = ([['http', 'HTTP', Globe, all ? all.length - gqlCount - grpcCount - actionCount - trpcCount : null], ...(actionCount || action ? [['action', 'Server actions', Zap, all ? actionCount : null]] : []), ...(trpcCount || trpc || usesTrpc ? [['trpc', 'tRPC', ProcedureIcon as unknown as typeof Globe, all ? trpcCount : null]] : []), ...(gqlCount || graphql || usesGraphql ? [['graphql', 'GraphQL', Braces, all ? gqlCount : null]] : []), ...(grpcCount || grpc || usesGrpc ? [['grpc', 'gRPC', Network, all ? grpcCount : null]] : [])] as Array<[string, string, typeof Globe, number | null]>);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={isJob ? <Workflow size={18} className="text-brand" /> : <Activity size={18} className="text-brand" />} title={isJob ? 'Jobs' : 'Requests'}
         sub={isJob ? 'Queue consumers (BullMQ) and cron runs, with queue wait, attempts and failures.'
           : graphql ? 'Every GraphQL operation, by its name (anonymous ones by their root fields). A resolver that throws fails the request even when HTTP says 200.'
           : action ? 'Every Next.js server action, by its exported name (inline ones by their file). Each one is a POST to the page that calls it; here they are apart, as the functions you wrote.'
+          : trpc ? 'Every tRPC procedure, by its path and type, in Next.js, Express or Fastify; a batch is split into its procedures, each with its own time. BAD_REQUEST, NOT_FOUND, UNAUTHORIZED and the like are rejections; INTERNAL_SERVER_ERROR is a failure.'
           : grpc ? 'Every gRPC method the app serves, by service and method, all four call styles. NOT_FOUND, INVALID_ARGUMENT and the like are rejections; UNAVAILABLE, INTERNAL and the like are failures.'
           : 'Every HTTP route, by its route template. Click a route to see its executions.'} />
-      {tab && (
+      {tab && tabs.length > 1 && (
         // Closer to the title than the page's usual gap, with a little space kept.
         <div className="flex gap-2 -mt-3" role="tablist" aria-label="Request type">
-          {/* Server actions only appear for apps that have them (Next.js); GraphQL and gRPC are always offered. */}
-          {([['http', 'HTTP', Globe, all ? all.length - gqlCount - grpcCount - actionCount : null], ...(actionCount || action ? [['action', 'Server actions', Zap, all ? actionCount : null]] : []), ['graphql', 'GraphQL', Braces, all ? gqlCount : null], ['grpc', 'gRPC', Network, all ? grpcCount : null]] as Array<[string, string, typeof Globe, number | null]>).map(([k, label, Icon, n]) => (
+          {/* 0.32.7: each tab only for apps that use it (server actions: Next.js; tRPC, GraphQL, gRPC: reported by the SDK, or calls in the window). */}
+          {tabs.map(([k, label, Icon, n]) => (
             <button key={k} role="tab" aria-selected={tab === k} onClick={() => setParams({ tab: k === 'http' ? null : k, method: null })}
               className={`group flex items-center gap-2 h-9 px-3 rounded-lg border text-[13px] font-semibold transition-colors ${tab === k ? 'border-brand/60 bg-[rgba(255,61,127,.08)] text-ink cursor-default' : 'border-line text-ink2 cursor-pointer hover:bg-[#1b1b25] hover:border-line2 hover:text-ink'}`}>
-              <Icon size={14} className={tab === k ? 'text-brand' : 'text-mute'} />{label}
-              {n != null && <span className={`text-[11px] font-medium px-1.5 rounded-full tabular-nums ${tab === k ? 'bg-[rgba(255,61,127,.18)] text-ink' : 'bg-[#1d1d27] text-mute group-hover:bg-[#2a2a37] group-hover:text-ink2'}`}>{n}</span>}
+              {/* Icon, label and count on one centre line: each a box of its own height, centred by the flex row. */}
+              <Icon size={14} className={`shrink-0 block ${tab === k ? 'text-brand' : 'text-mute'}`} /><span className="leading-none">{label}</span>
+              {n != null && <span className={`inline-flex items-center h-[18px] leading-none text-[11px] font-medium px-1.5 rounded-full tabular-nums ${tab === k ? 'bg-[rgba(255,61,127,.18)] text-ink' : 'bg-[#1d1d27] text-mute group-hover:bg-[#2a2a37] group-hover:text-ink2'}`}>{n}</span>}
             </button>
           ))}
         </div>
       )}
       {(data?.[0] as any)?.fromHistory && <HistoryNote note="This window reaches past the raw data, so routes come from hourly summaries (latency within ~5%). Executions and traces are only kept for the raw-data period." />}
-      {series.length > 0 && !(graphql && !gqlCount) && !(grpc && !grpcCount) && !(action && !actionCount) && (
+      {series.length > 0 && !(graphql && !gqlCount) && !(grpc && !grpcCount) && !(action && !actionCount) && !(trpc && !trpcCount) && (
         <div className="grid grid-cols-1 @5xl:grid-cols-2 gap-3">
           <ChartCard title={isJob ? 'Runs' : 'Throughput'} series={thr}><TimeChart data={series} series={thr} height={150} fmt={(v) => num(v)} markers={markers} /></ChartCard>
           <ChartCard title={isJob ? 'Duration & queue wait' : 'Latency'} series={lat}><TimeChart data={series} series={lat} height={150} fmt={(v) => ms(v)} markers={markers} /></ChartCard>
         </div>
       )}
-      {!isJob && !graphql && !grpc && !action && <RateLimitCard />}
-      <Card pad={false} title={`${rows.length}${filtering && data ? ` of ${data.length}` : ''} ${isJob ? 'job' : graphql ? 'operation' : grpc ? 'method' : action ? 'action' : 'route'}${(filtering ? data?.length : rows.length) === 1 ? '' : 's'}`} right={
-        <RouteSearch q={q} setQ={setQ} ops={data || []} label={isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : action ? 'actions' : 'routes'} onPick={(o) => nav(link(opLink(kind, o.service, o.name)))} />
+      {!isJob && !graphql && !grpc && !action && !trpc && <RateLimitCard />}
+      <Card pad={false} title={`${rows.length}${filtering && data ? ` of ${data.length}` : ''} ${isJob ? 'job' : graphql ? 'operation' : grpc ? 'method' : action ? 'action' : trpc ? 'procedure' : 'route'}${(filtering ? data?.length : rows.length) === 1 ? '' : 's'}`} right={
+        <RouteSearch q={q} setQ={setQ} ops={data || []} label={isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : action ? 'actions' : trpc ? 'procedures' : 'routes'} onPick={(o) => nav(link(opLink(kind, o.service, o.name)))} />
       }>
         {/* Two parts on one row: the method filter at the start, the number filters at the end. */}
         <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 pt-3 pb-1 text-[12px]">
           {!isJob && !grpc && !action && allMethods.length > 0 && (
             <div className="flex items-center gap-2">
-              <span className="text-mute">{graphql ? 'Type' : 'Method'}</span>
+              <span className="text-mute">{graphql || trpc ? 'Type' : 'Method'}</span>
               <div className="seg">
                 <button className={!methods.length ? 'on' : ''} onClick={() => setParam('method', null)}>All</button>
                 {allMethods.map((m) => (
@@ -132,9 +146,11 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
              <DataTable key={initialSort} rows={rows} paged resetKey={`${tab}|${q}|${sp.get('method')}|${sp.get('avgMin')}|${sp.get('avgMax')}|${sp.get('callsMin')}|${sp.get('callsMax')}|${win.service}|${win.env}`} initialSort={initialSort} initialDir={initialSort === 'name' || initialSort === 'service' ? 'asc' : 'desc'} onRow={(o) => nav(link(opLink(kind, o.service, o.name)))} rowKey={(o) => o.service + o.name}
-              noun={isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : action ? 'actions' : 'routes'}
+              noun={isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : action ? 'actions' : trpc ? 'procedures' : 'routes'}
               empty={data.length > 0
-                ? <Empty title={`No ${isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : action ? 'actions' : 'routes'} match the filters`}>Change or clear the filters above to see more.</Empty>
+                ? <Empty title={`No ${isJob ? 'jobs' : graphql ? 'operations' : grpc ? 'methods' : action ? 'actions' : trpc ? 'procedures' : 'routes'} match the filters`}>Change or clear the filters above to see more.</Empty>
+                : trpc
+                ? <Empty title="No tRPC procedures in this window">Nothing to set up: every procedure is recorded by its path with @trpc/server 11 on Express, Fastify or a Next.js route handler.</Empty>
                 : action
                 ? <Empty title="No server actions in this window">With @obzerver/next, every server action is recorded by its name; nothing else to set up.</Empty>
                 : grpc
@@ -145,7 +161,7 @@ export default function Operations({ kind }: { kind: 'http' | 'job' }) {
               cols={[
                 // The route gets 290px, room on a laptop for the path next to a 429 tag; the application column keeps
                 // the width it had.
-                { key: 'name', label: isJob ? 'Job' : graphql ? 'Operation' : grpc ? 'Method' : action ? 'Action' : 'Route', width: 290, sort: (o) => o.name, render: (o) => (
+                { key: 'name', label: isJob ? 'Job' : graphql ? 'Operation' : grpc ? 'Method' : action ? 'Action' : trpc ? 'Procedure' : 'Route', width: 290, sort: (o) => o.name, render: (o) => (
                   <div className="min-w-[220px] flex items-center gap-2"><OpName name={o.name} />
                     {(o as any).s429 > 0 && <span className="shrink-0" title={`${(o as any).s429} requests answered 429 Too Many Requests`}><StateTag kind="warn">429 ×{num((o as any).s429)}</StateTag></span>}
                   </div>
@@ -239,5 +255,16 @@ function RangeFilter({ label, unit, min, max, onChange }: { label: string; unit?
       <span className="text-mute">≤</span>{box(max, 'max')}
       {unit && <span className="text-mute">{unit}</span>}
     </div>
+  );
+}
+
+/** 0.32.7: the tRPC tab's icon: a slanted f (a function you call), drawn a little larger than its neighbours since a
+ *  single letter carries less ink than an icon; the extra 2px are taken back by a negative margin, so spacing stays. */
+function ProcedureIcon({ size = 14, className = '' }: { size?: number; className?: string }) {
+  return (
+    <svg width={size + 2} height={size + 2} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" className={`-m-px ${className}`} aria-hidden="true">
+      <path d="M6 20.5c2.2 0 3.3-1.2 3.8-3.6l2.1-10c.5-2.4 1.8-3.6 4.3-3.6" />
+      <path d="M8 9.5h7.5" />
+    </svg>
   );
 }

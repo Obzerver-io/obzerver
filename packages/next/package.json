@@ -1,6 +1,6 @@
 {
   "name": "@obzerver/next",
-  "version": "0.32.6",
+  "version": "0.32.7",
   "description": "Next.js for Obzerver: routes as Next.js names them, server actions by name, middleware, and errors with their source line, with two one-line changes.",
   "repository": {
     "type": "git",
@@ -47,10 +47,11 @@
     "node": ">=18.19"
   },
   "peerDependencies": {
-    "@obzerver/node": "^0.32.6"
+    "@obzerver/node": "^0.32.7"
   },
   "devDependencies": {
-    "@obzerver/node": "^0.32.6",
+    "@obzerver/node": "^0.32.7",
+    "@trpc/server": "^11.37.2",
     "next": "16.5.3",
     "react": "19.2.3",
     "react-dom": "19.2.3"
