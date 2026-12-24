@@ -1,6 +1,6 @@
 # Changelog
 
-Every release is tagged in git (`v1`, `v2`, …), and all packages in the repo share one version number.
+Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
 ## v0.32.7
 
@@ -2092,7 +2092,7 @@ Version bump: everything up to v0.8.11 rolled into the 0.9 line.
 ### Removed
 - A stray Redis `dump.rdb` that was committed in v3.0.0; `dump.rdb` and `*.tgz` are now git-ignored.
 
-## v3.0.0
+## v0.3.0
 
 **Background jobs are automatic, and Obzerver now covers the "respond" side: email alerts, SLOs with burn-rate alerts, and public status pages.**
 
@@ -2120,7 +2120,7 @@ Version bump: everything up to v0.8.11 rolled into the 0.9 line.
 - `examples/express-shop` uses a real BullMQ queue and `node-cron` with no Obzerver code, plus one `job()` for a plain interval.
 - Alerts list shows SLO burn rules with an **Edit SLO** link instead of edit/delete.
 
-## v2.0.0
+## v0.2.0
 
 **Project renamed from Tracebeam to Obzerver.** The rename covers packages (`@obzerver/node`, `@obzerver/server`), the CLI (`obzerver`), environment variables (`OBZERVER_*`, previously `TRACEBEAM_*`), the ingest header (`x-obzerver-key`), key prefixes (`obz_live_…`, `obz_mcp_…`) and the dashboard branding. Existing keys keep working because keys are stored values, not checked by prefix. Dashboard sessions are reset because the cookie name changed.
 
@@ -2154,6 +2154,6 @@ Version bump: everything up to v0.8.11 rolled into the 0.9 line.
 - Server entry moved from `packages/server/bin/obzerver.js` to `packages/server/dist/cli.js`. `npm start` handles this.
 - SDK usage from CommonJS (`require('@obzerver/node').init(...)`) is unchanged. The data format and the database schema are unchanged, so v1 databases open as-is.
 
-## v1.0.0
+## v0.1.0
 
 The initial MVP: a JavaScript SDK for Express and Fastify; a collector with SQLite storage, alerts, issues and an MCP server; a React dashboard; two example services; demo seeding; and tests.
