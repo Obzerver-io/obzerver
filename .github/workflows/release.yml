@@ -2,6 +2,7 @@
 # smoke-test it, then push it to GitHub Container Registry as
 #   ghcr.io/obzerver-io/obzerver:0.16.0, :0.16 and :latest
 # A pre-release tag (v0.16.0-alpha01) gets only its exact tag: :0.16 and :latest stay on the last stable.
+# Then the GitHub release for the tag, its notes taken from the version's section of CHANGELOG.md.
 #
 # Docker Hub too (optional): set the repository variable DOCKERHUB_IMAGE (e.g. obzerver/obzerver)
 # and the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (an access token with Read & Write).
@@ -122,3 +123,33 @@ jobs:
           repository: ${{ vars.DOCKERHUB_IMAGE }}
           short-description: Zero-config observability for Express and Fastify — dashboard, alerts, SLOs, MCP
           readme-filepath: ./README.md
+
+  # The GitHub release for the tag, with its notes from CHANGELOG.md (scripts/release-notes.ts), once the image is out.
+  # Pushing the same tag again updates the release instead of failing.
+  github-release:
+    needs: docker
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Notes from CHANGELOG.md
+        run: node scripts/release-notes.ts "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" > notes.md
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          # The section's first line is the release in a few words ("tRPC, with no setup."): it goes in the title.
+          lead=$(head -n 1 notes.md | sed 's/\.$//')
+          case "$lead" in ''|'#'*|'-'*) title="$tag" ;; *) title="$tag — $lead" ;; esac
+          pre=""; case "$tag" in *-*) pre="--prerelease" ;; esac
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --title "$title" --notes-file notes.md $pre
+          else
+            gh release create "$tag" --title "$title" --notes-file notes.md --verify-tag $pre
+          fi
