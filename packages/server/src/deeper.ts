@@ -84,6 +84,32 @@ export function holdsByVersion(db: Db, service: string, name: string, win: Win):
   return [...byV.entries()].filter(([, e]) => e.n >= 5).sort((a, b) => a[1].first - b[1].first);
 }
 
+/** Jobs that started on two or more instances within a minute. `rows` must be ordered by name, then ts.
+ *  One pass: comparing every run with every other one froze the server for minutes on busy job queues. */
+export function doubleRuns(rows: Array<{ name: string; service: string; instance: string | null; ts: number }>) {
+  const out: Array<{ name: string; service: string; ts: number; instances: string[] }> = [];
+  // For each run, the next one of the same job on another (known) instance, or -1.
+  const other = new Int32Array(rows.length).fill(-1);
+  let known = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (known >= 0 && rows[known].name !== rows[i].name) known = -1;
+    if (known >= 0) other[i] = rows[known].instance !== rows[i].instance ? known : other[known];
+    if (rows[i].instance) known = i;
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], j = other[i], last = out[out.length - 1];
+    if (j < 0 || rows[j].ts - r.ts > 60000) continue;
+    if (last && last.name === r.name && r.ts - last.ts <= 60000) continue;
+    const instances = [r.instance ?? '?'];
+    for (let k = j; k < rows.length && rows[k].name === r.name && rows[k].ts - r.ts <= 60000; k++) {
+      const inst = rows[k].instance;
+      if (inst && inst !== r.instance) instances.push(inst);
+    }
+    out.push({ name: r.name, service: r.service, ts: r.ts, instances });
+  }
+  return out;
+}
+
 export function deeper(db: Db, x: DeeperInput, explained: boolean): Deeper {
   if (explained) return { ran: false, why: 'The seven checks found a clear cause.', steps: [], conclusion: null, ruledOut: [] };
   const steps: DeepStep[] = [];
@@ -306,14 +332,7 @@ export function deeper(db: Db, x: DeeperInput, explained: boolean): Deeper {
   // ---- 0.31.3: a job that runs twice (one run per instance, after a scale-up).
   if (steps.length < MAX_STEPS && (x.loadValidated || x.databaseValidated || !conclusion)) {
     const runs = (win: Win) => db.all<{ name: string; service: string; instance: string | null; ts: number }>("SELECT name, service, instance, ts FROM traces WHERE kind = 'job' AND ts >= ? AND ts <= ? ORDER BY name, ts", win.from, win.to);
-    const doubles = (rows: ReturnType<typeof runs>) => {
-      const out: Array<{ name: string; service: string; ts: number; instances: string[] }> = [];
-      for (let i = 0; i < rows.length; i++) {
-        const same = rows.filter((r, j) => j > i && r.name === rows[i].name && r.ts - rows[i].ts <= 60000 && r.instance && r.instance !== rows[i].instance);
-        if (same.length && !out.some((o) => o.name === rows[i].name && Math.abs(o.ts - rows[i].ts) <= 60000)) out.push({ name: rows[i].name, service: rows[i].service, ts: rows[i].ts, instances: [rows[i].instance ?? '?', ...same.map((r) => r.instance!)] });
-      }
-      return out;
-    };
+    const doubles = doubleRuns;
     const dd = doubles(runs(x.w)), db0 = doubles(runs(x.before));
     const dup = dd.find((d) => !db0.some((b) => b.name === d.name));
     if (dup) {

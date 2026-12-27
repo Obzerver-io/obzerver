@@ -2,6 +2,15 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.32.8
+
+### Fixed
+- **The server could freeze for minutes when it investigated an anomaly on a busy app.** Looking for a scheduled job that ran on two instances compared every job run with every other one, on the event loop: until it was done, ingest, `/healthz` and the dashboard didn't answer. It is one pass now, with the same results. At 25 batches/s for 7 to 8 minutes, 0.32.7 stopped answering for about 160 s and thousands of batches timed out; with the fix none did.
+
+### Changed
+- **Logs:** the gap under the subtitle is the same as on the other pages; the chart used to sit right against it.
+- Page titles sit 4px higher, in Simple and Advanced.
+
 ## v0.32.7
 
 tRPC, with no setup.

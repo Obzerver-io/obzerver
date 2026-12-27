@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Db, bootstrap } from '../dist/db.js';
 import { investigation, investigationMarkdown } from '../dist/investigation.js';
-import { MAX_STEPS } from '../dist/deeper.js';
+import { MAX_STEPS, doubleRuns } from '../dist/deeper.js';
 
 type Json = Record<string, any>;
 let seq = 0;
@@ -202,4 +202,43 @@ test('a starved .NET thread pool since 2.0.0', () => {
     db.run("INSERT INTO runtime(ts, service, instance, tp_queue, tp_threads) VALUES(?, 'shop', 'shop:1', ?, ?)", t, t < start - 4 * 60000 ? 1 : 45, t < start - 4 * 60000 ? 12 : 60);
   const inv = investigation(db, anomaly(db, 'latency'), now)! as Json;
   assert.match(concl(inv), /^The \.NET thread pool is starved: \d+ work items wait for a thread since 2\.0\.0/);
+});
+
+type Run = { name: string; service: string; instance: string | null; ts: number };
+
+// 0.32.8: finding jobs that ran twice compared every run with every other one, on the event loop. The one-pass
+// version must find exactly the same ones.
+test('jobs that ran twice: one pass finds what comparing every pair does', () => {
+  const everyPair = (rows: Run[]) => {
+    const out: Array<{ name: string; service: string; ts: number; instances: string[] }> = [];
+    for (let i = 0; i < rows.length; i++) {
+      const same = rows.filter((r, j) => j > i && r.name === rows[i].name && r.ts - rows[i].ts <= 60000 && r.instance && r.instance !== rows[i].instance);
+      if (same.length && !out.some((o) => o.name === rows[i].name && Math.abs(o.ts - rows[i].ts) <= 60000)) out.push({ name: rows[i].name, service: rows[i].service, ts: rows[i].ts, instances: [rows[i].instance ?? '?', ...same.map((r) => r.instance!)] });
+    }
+    return out;
+  };
+  // A fixed random stream, so a failure repeats.
+  let s = 328;
+  const rnd = (n: number) => { s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff; return (s >>> 8) % n; };
+  let found = 0;
+  for (let k = 0; k < 3000; k++) {
+    const rows = Array.from({ length: rnd(40) }, (): Run => ({ name: `job-${rnd(4)}`, service: 'shop', instance: [null, 'a', 'a', 'b', 'c'][rnd(5)], ts: rnd([100000, 1000000, 4000000][k % 3]) }))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.ts - b.ts));
+    const want = everyPair(rows);
+    found += want.length;
+    assert.deepEqual(doubleRuns(rows), want, `case ${k}`);
+  }
+  assert.ok(found > 1000, `enough doubles to mean something (${found})`);
+});
+
+test('jobs that ran twice: a busy queue does not hold up the server', () => {
+  // 100,000 runs: well under a second in one pass, most of a minute when every pair is compared.
+  for (const instances of [['a'], ['a', 'b']]) {
+    const rows = Array.from({ length: 100000 }, (_, i): Run => ({ name: 'send-email', service: 'shop', instance: instances[i % instances.length], ts: i * 3 }));
+    const t0 = performance.now();
+    const out = doubleRuns(rows);
+    const took = performance.now() - t0;
+    assert.equal(out.length > 0, instances.length > 1);
+    assert.ok(took < 2000, `took ${Math.round(took)} ms`);
+  }
 });
