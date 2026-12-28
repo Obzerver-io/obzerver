@@ -152,7 +152,7 @@ export function EvidenceView({ groupId, data, ask = true }: { groupId: number; d
       <div className="flex items-center gap-2 flex-wrap">
         <span className="text-[12.5px] font-semibold">Evidence</span>
         <span className="text-[11.5px] text-mute">{data.facts.length} facts from the data, compared with the {Math.round((data.window.before.to - data.window.before.from) / 60000)} minutes before it began</span>
-        {ask && <button type="button" className="btn btn-primary ml-auto h-7 text-[12px]" onClick={() => askObzeri(`Investigate anomaly group ${groupId}: what changed, which facts support it, and what should I check first?`)}>
+        {ask && <button type="button" className="btn btn-primary ml-auto h-7 text-[12px]" onClick={() => askObzeri(`Investigate anomaly group ${groupId}: what changed, which facts support it, and what should I check first?`, `${data.standsOut[0]?.title ?? `Anomaly group ${groupId}`}, ${new Date(data.window.from).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`)}>
           <Sparkles size={13} />Explain with Ask Obzeri
         </button>}
       </div>

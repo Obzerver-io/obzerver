@@ -2,6 +2,18 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.32.10
+
+Ask Obzeri keeps your chats.
+
+### Added
+- **History in Ask Obzeri.** New chat no longer throws the current one away: your last 10 chats in each project are kept, grouped by day (Today, Yesterday, Previous 7 days, then by month), each with how long ago it was used and its last message. Click one to go back to it; delete one from its row. They stay in your browser, per user and project, and aren't sent anywhere. A chat still answering shows a spinner.
+- **Chats named after where they started.** Asked from an anomaly, it's named after the anomaly and its time ("POST /cart/items is slower than usual, 14:20") and opens a chat of its own; from an investigation or a forecast, after its title; otherwise after its first question. The name shows under "Ask Obzeri".
+
+### Changed
+- **A question asked while Obzeri is still answering waits its turn** instead of being dropped, shown as "next" with a ✕ to cancel it.
+- **History and New have labels** next to their icons in the panel's header (icons only on a phone), and the header's buttons take less room, so a chat's name has more space.
+
 ## v0.32.9
 
 A responsive dashboard under load.

@@ -77,7 +77,7 @@ export default function InvestigationPage() {
         sub={<span>Investigation · {time(w.from)} → {data.evidence.group.state === 'open' ? 'now, still unusual' : time(w.to)} · {data.evidence.group.services.join(', ')}</span>}
         right={<>
           <CopyButton className="btn h-8" label="Copy investigation for AI" icon={<Bot size={13} />} text={data.markdown} />
-          <button type="button" className="btn h-8" onClick={() => askObzeri(`Explain investigation ${data.groupId}: which hypothesis is right, what supports it, and what should I check or change first?`)}><Sparkles size={13} />Ask Obzeri</button>
+          <button type="button" className="btn h-8" onClick={() => askObzeri(`Explain investigation ${data.groupId}: which hypothesis is right, what supports it, and what should I check or change first?`, data.title)}><Sparkles size={13} />Ask Obzeri</button>
         </>} />
 
       {/* The verdict. */}

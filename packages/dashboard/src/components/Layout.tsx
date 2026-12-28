@@ -1,5 +1,5 @@
 import { useTrailSections } from '../lib/trail';
-import { AskPanel } from './AskPanel';
+import { AskPanel, type AskRequest } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
@@ -205,14 +205,14 @@ export function Layout() {
 /** The Ask Obzeri panel's open state, its shortcut, and "ask this" requests from anywhere in the app. */
 function useAsk() {
   const [askOpen, setAskOpen] = useState(() => { try { return sessionStorage.getItem('obz.ask.open') === '1'; } catch { return false; } });
-  const [pending, setPending] = useState<string | null>(null);
+  const [pending, setPending] = useState<AskRequest | null>(null);
   useEffect(() => { try { sessionStorage.setItem('obz.ask.open', askOpen ? '1' : '0'); } catch { /* blocked */ } }, [askOpen]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') { e.preventDefault(); setAskOpen((o) => !o); }
       else if (e.key === 'Escape') setAskOpen(false);
     };
-    const onAsk = (e: Event) => { const q = (e as CustomEvent<{ question?: string }>).detail?.question; setAskOpen(true); if (q) setPending(q); };
+    const onAsk = (e: Event) => { const d = (e as CustomEvent<{ question?: string; title?: string }>).detail; setAskOpen(true); if (d?.question) setPending({ question: d.question, title: d.title }); };
     window.addEventListener('keydown', onKey);
     window.addEventListener('obz:ask', onAsk);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('obz:ask', onAsk); };

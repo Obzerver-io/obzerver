@@ -2,14 +2,15 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Sparkles, X, Plus, ArrowUp, Square, ChevronRight, Check, AlertTriangle, Clock, ShieldCheck,
-  Activity, Bug, GitBranch, Rocket, ListTodo, Link2,
+  Activity, Bug, GitBranch, Rocket, ListTodo, Link2, History, Trash2, ArrowLeft,
 } from 'lucide-react';
 import { useApi, currentProject } from '../lib/api';
 import { useLinkQS, useWin } from '../lib/ctx';
 import { events as fmtTokens } from './Plan';
 import { Markdown } from '../lib/markdown';
 import { Textarea } from './form';
-import { useCan } from '../lib/auth';
+import { useCan, useAuth } from '../lib/auth';
+import { ago } from '../lib/format';
 
 // ---------------------------------------------------------------- types (mirror the server's ai.ts)
 
@@ -78,44 +79,130 @@ const windowLabel = (min: number) =>
 const argText = (input: Record<string, unknown>) =>
   Object.entries(input).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' · ');
 
-const storeKey = () => `obz.ask.${currentProject()}`;
-const load = (): Turn[] => { try { return (JSON.parse(sessionStorage.getItem(storeKey()) || '[]') as Turn[]).map((t) => ({ ...t, running: false })); } catch { return []; } };
-const save = (turns: Turn[]) => { try { sessionStorage.setItem(storeKey(), JSON.stringify(turns.slice(-20))); } catch { /* storage full or blocked */ } };
+// 0.32.10: past chats. The last MAX_CHATS chats of a project are kept in this browser (localStorage), so "New chat"
+// no longer throws one away; each tab remembers which one it has open (sessionStorage). A chat is named after where
+// it started: the anomaly, investigation or forecast it was asked from, else its first question.
+interface Chat { id: string; title: string; at: number; turns: Turn[] }
+/** A question waiting for the one being answered; `title` names a new chat it starts. */
+export interface AskRequest { question: string; title?: string }
+const MAX_CHATS = 10;
+// Per project and per signed-in user: someone else signing in on this browser doesn't see your chats.
+let chatUser = 'local';
+const chatsKey = () => `obz.ask.chats.${currentProject()}.${chatUser}`;
+const openKey = () => `obz.ask.open-chat.${currentProject()}.${chatUser}`;
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+const titleOf = (q: string) => { const t = q.replace(/\s+/g, ' ').trim(); return t.length > 60 ? `${t.slice(0, 57).trimEnd()}…` : t; };
+const settle = (t: Turn): Turn => (t.running ? { ...t, running: false, ended: t.ended ?? Date.now(), error: t.answer ? t.error : t.error ?? 'Stopped.' } : t);
+const lastAt = (c: Chat) => { const t = c.turns.at(-1); return t ? (t.ended ?? t.started) : c.at; };
+function readChats(): Chat[] {
+  try { const v = JSON.parse(localStorage.getItem(chatsKey()) || '[]'); return Array.isArray(v) ? (v as Chat[]).filter((c) => c && c.id && Array.isArray(c.turns)) : []; } catch { return []; }
+}
+function writeChats(list: Chat[]): void {
+  let keep = [...list].sort((a, b) => lastAt(b) - lastAt(a)).slice(0, MAX_CHATS).map((c) => ({ ...c, turns: c.turns.slice(-20).map(settle) }));
+  // Storage full: drop the oldest chats until it fits.
+  for (;;) {
+    try { localStorage.setItem(chatsKey(), JSON.stringify(keep)); return; } catch { if (keep.length <= 1) return; keep = keep.slice(0, -1); }
+  }
+}
+/** Saves one chat into the list as stored now (another tab may have added its own since). Empty chats aren't kept. */
+function saveChat(c: Chat): void { if (c.turns.length) writeChats([c, ...readChats().filter((x) => x.id !== c.id)]); }
+function removeChat(id: string): void { writeChats(readChats().filter((x) => x.id !== id)); }
+const blankChat = (title = ''): Chat => ({ id: newId(), title, at: Date.now(), turns: [] });
+function initialChat(): Chat {
+  // Before 0.32.10 a tab kept one chat in sessionStorage: it becomes the first past chat.
+  try {
+    const oldKey = `obz.ask.${currentProject()}`;
+    const old = JSON.parse(sessionStorage.getItem(oldKey) || 'null') as Turn[] | null;
+    sessionStorage.removeItem(oldKey);
+    if (Array.isArray(old) && old.length) {
+      const c: Chat = { id: newId(), title: titleOf(old[0].question), at: old[0].started, turns: old.map(settle) };
+      saveChat(c);
+      sessionStorage.setItem(openKey(), c.id);
+    }
+  } catch { /* storage blocked */ }
+  let id: string | null = null;
+  try { id = sessionStorage.getItem(openKey()); } catch { /* blocked */ }
+  const found = id ? readChats().find((c) => c.id === id) : undefined;
+  return found ? { ...found, turns: found.turns.map(settle) } : blankChat();
+}
 
 // ---------------------------------------------------------------- panel
 
-export function AskPanel({ open, onClose, pending, onPending, simple }: { open: boolean; onClose: () => void; pending?: string | null; onPending?: () => void; simple?: boolean }) {
+export function AskPanel({ open, onClose, pending, onPending, simple }: { open: boolean; onClose: () => void; pending?: AskRequest | null; onPending?: () => void; simple?: boolean }) {
   // 0.27.1: viewers can read answers already given here, but asking takes a member or above.
   const canAsk = useCan()('ask.use');
   const cfg = useApi<{ configured: boolean; provider?: string; model?: string }>(open ? '/api/settings/ai' : null, [open]);
-  const [turns, setTurns] = useState<Turn[]>(load);
+  const auth = useAuth().auth;
+  chatUser = auth?.user ? `u${auth.user.id}` : 'local';
+  const [chat, setChat] = useState<Chat>(initialChat);
+  const turns = chat.turns;
+  const [showChats, setShowChats] = useState(false);
+  const [past, setPast] = useState<Chat[]>(readChats);
+  const [queue, setQueue] = useState<AskRequest[]>([]);
   const win = useWin();
   const [q, setQ] = useState('');
   const abort = useRef<AbortController | null>(null);
+  const busy = useRef(false); // set at once, before the turn shows as running: two quick sends don't both start
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const running = turns.some((t) => t.running);
 
-  useEffect(() => { save(turns); }, [turns]);
+  useEffect(() => {
+    saveChat(chat);
+    try { sessionStorage.setItem(openKey(), chat.id); } catch { /* blocked */ }
+  }, [chat]);
+  useEffect(() => { if (showChats) setPast(readChats()); }, [showChats]);
   useEffect(() => { if (open) setTimeout(() => input.current?.focus(), 50); }, [open]);
   useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' }); }, [turns]);
 
-  // A question asked from elsewhere ("Ask Obzeri about this"): asked as soon as the panel is ready.
+  // A question asked from elsewhere ("Ask Obzeri about this"): asked as soon as the panel is ready, after the one being
+  // answered. One that names what it's about (an anomaly, an investigation) starts a chat of its own.
   useEffect(() => {
-    if (!open || !pending || !cfg.data || running) return;
-    if (cfg.data.configured) askQuestion(pending);
+    if (!open || !pending || !cfg.data) return;
+    if (cfg.data.configured) askQuestion(pending.question, pending.title);
     onPending?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, pending, cfg.data, running]);
+  }, [open, pending, cfg.data]);
 
-  const patchLast = (fn: (t: Turn) => Turn) => setTurns((ts) => ts.map((t, i) => (i === ts.length - 1 ? fn(t) : t)));
+  // 0.32.10: a question asked while another is being answered waits its turn instead of being dropped.
+  useEffect(() => {
+    if (running || !queue.length) return;
+    const [next, ...rest] = queue;
+    setQueue(rest);
+    askQuestion(next.question, next.title);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, queue]);
 
-  async function askQuestion(text: string) {
-    const question = text.trim();
-    if (!question || running) return;
+  /** Patches the last question of chat `id`, if it is still the one open (switching chats stops the question first). */
+  const patchLast = (id: string, fn: (t: Turn) => Turn) =>
+    setChat((c) => (c.id !== id ? c : { ...c, turns: c.turns.map((t, i) => (i === c.turns.length - 1 ? fn(t) : t)) }));
+
+  /** Stops a running question, keeps the chat, and opens another (a new one when `next` is not given). */
+  function openChat(next?: Chat) {
+    abort.current?.abort();
+    abort.current = null;
+    busy.current = false;
+    saveChat({ ...chat, turns: chat.turns.map(settle) });
+    setQueue([]);
+    setChat(next ? { ...next, turns: next.turns.map(settle) } : blankChat());
+    setShowChats(false);
     setQ('');
-    const history = turns.filter((t) => t.answer).slice(-4).flatMap((t) => [{ role: 'user', text: t.question }, { role: 'assistant', text: t.answer!.summary }]);
-    setTurns((ts) => [...ts, { question, steps: [], notes: [], running: true, started: Date.now() }]);
+  }
+
+  async function askQuestion(text: string, title?: string) {
+    const question = text.trim();
+    if (!question) return;
+    setQ('');
+    if (running || busy.current) { setQueue((qs) => [...qs, { question, title }]); return; }
+    busy.current = true;
+    setShowChats(false);
+    // A question that names what it's about starts its own chat, unless this one is still empty.
+    const fresh = !!title && turns.length > 0;
+    const id = fresh ? newId() : chat.id;
+    const history = fresh ? [] : turns.filter((t) => t.answer).slice(-4).flatMap((t) => [{ role: 'user', text: t.question }, { role: 'assistant', text: t.answer!.summary }]);
+    const turn: Turn = { question, steps: [], notes: [], running: true, started: Date.now() };
+    if (fresh) saveChat(chat);
+    setChat((c) => (fresh ? { id, title: title!, at: Date.now(), turns: [turn] } : { ...c, title: c.title || title || titleOf(question), turns: [...c.turns, turn] }));
     const ac = new AbortController();
     abort.current = ac;
     try {
@@ -141,20 +228,21 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
           const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
           if (!chunk.startsWith('data: ')) continue;
           const e = JSON.parse(chunk.slice(6));
-          if (e.type === 'step') patchLast((t) => ({ ...t, steps: [...t.steps, { id: e.id, tool: e.tool, input: e.input }] }));
-          else if (e.type === 'step_done') patchLast((t) => ({ ...t, steps: t.steps.map((s) => (s.id === e.id ? { ...s, done: { ok: e.ok, summary: e.summary, ms: e.ms } } : s)) }));
-          else if (e.type === 'note') patchLast((t) => ({ ...t, notes: [...t.notes, e.text] }));
-          else if (e.type === 'answer') patchLast((t) => ({ ...t, answer: e.answer }));
-          else if (e.type === 'error') patchLast((t) => ({ ...t, error: e.message }));
-          else if (e.type === 'usage') patchLast((t) => ({ ...t, usage: { tokens: e.tokens, steps: e.steps, capped: e.capped, cost: e.cost ?? null } }));
+          if (e.type === 'step') patchLast(id, (t) => ({ ...t, steps: [...t.steps, { id: e.id, tool: e.tool, input: e.input }] }));
+          else if (e.type === 'step_done') patchLast(id, (t) => ({ ...t, steps: t.steps.map((s) => (s.id === e.id ? { ...s, done: { ok: e.ok, summary: e.summary, ms: e.ms } } : s)) }));
+          else if (e.type === 'note') patchLast(id, (t) => ({ ...t, notes: [...t.notes, e.text] }));
+          else if (e.type === 'answer') patchLast(id, (t) => ({ ...t, answer: e.answer }));
+          else if (e.type === 'error') patchLast(id, (t) => ({ ...t, error: e.message }));
+          else if (e.type === 'usage') patchLast(id, (t) => ({ ...t, usage: { tokens: e.tokens, steps: e.steps, capped: e.capped, cost: e.cost ?? null } }));
         }
       }
     } catch (e) {
-      if (!ac.signal.aborted) patchLast((t) => ({ ...t, error: (e as Error).message }));
-      else patchLast((t) => ({ ...t, error: t.answer ? undefined : 'Stopped.' }));
+      if (!ac.signal.aborted) patchLast(id, (t) => ({ ...t, error: (e as Error).message }));
+      else patchLast(id, (t) => ({ ...t, error: t.answer ? undefined : 'Stopped.' }));
     } finally {
-      patchLast((t) => ({ ...t, running: false, ended: Date.now() }));
+      patchLast(id, (t) => ({ ...t, running: false, ended: Date.now() }));
       abort.current = null;
+      busy.current = false;
       // A budget may have just run out: the panel shows it before the next question.
       win.reloadMeta();
     }
@@ -165,19 +253,27 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
   const blocked = (canAsk ? null : "Asking Obzeri takes a member role or above in this project. Ask an admin to change your role.") ?? win.meta?.aiBlocked ?? null;
   return (
     <aside className="fixed top-0 right-0 bottom-0 w-[480px] max-w-[100vw] z-40 flex flex-col bg-[#0f0f15] border-l border-line2 shadow-2xl" aria-label="Ask Obzeri">
-      <div className="h-[52px] shrink-0 flex items-center gap-2 px-4 border-b border-line">
+      <div className="h-[52px] shrink-0 flex items-center gap-2 pl-4 pr-2 border-b border-line">
         <Sparkles size={16} className="text-brand" />
         <div className="flex-1 min-w-0">
           <div className="font-semibold text-[14px] leading-tight">Ask Obzeri</div>
-          <div className="text-[11px] text-mute truncate">{configured ? `Answers from this project's telemetry · ${cfg.data?.model}` : 'Not set up'}</div>
+          <div className="text-[11px] text-mute truncate" dir="auto">{!configured ? 'Not set up' : showChats ? 'Past chats' : chat.title || `Answers from this project's telemetry · ${cfg.data?.model}`}</div>
         </div>
-        {turns.length > 0 && <button className="btn btn-ghost h-7 px-2" title="New chat" onClick={() => { abort.current?.abort(); setTurns([]); }}><Plus size={14} /></button>}
-        <button className="btn btn-ghost h-7 px-2" title="Close (Esc)" onClick={onClose}><X size={15} /></button>
+        <div className="flex items-center gap-0.5 shrink-0">
+        {configured && <button className={`btn btn-ghost h-7 !px-2 !gap-1.5 text-[12px] ${showChats ? 'text-ink bg-panel2' : ''}`} title="Past chats" aria-pressed={showChats} onClick={() => setShowChats((v) => !v)}><History size={14} className="shrink-0 block" /><span className="hidden min-[480px]:block leading-none relative top-[2px]">History</span></button>}
+        {(turns.length > 0 || showChats) && <button className="btn btn-ghost h-7 !px-2 !gap-1.5 text-[12px]" title="New chat" onClick={() => openChat()}><Plus size={14} className="shrink-0 block" /><span className="hidden min-[480px]:block leading-none relative top-[2px]">New</span></button>}
+        <button className="btn btn-ghost h-7 !px-2" title="Close (Esc)" onClick={onClose}><X size={15} /></button>
+        </div>
       </div>
 
       <div ref={scroller} className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-5">
         {cfg.data && !configured && <SetUp onClose={onClose} />}
-        {configured && turns.length === 0 && (
+        {configured && showChats && (
+          <ChatList chats={past} current={chat.id} running={running} onBack={() => setShowChats(false)}
+            onOpen={(c) => (c.id === chat.id ? setShowChats(false) : openChat(c))}
+            onDelete={(c) => { removeChat(c.id); setPast(readChats()); if (c.id === chat.id) { abort.current?.abort(); abort.current = null; busy.current = false; setQueue([]); setChat(blankChat()); } }} />
+        )}
+        {configured && !showChats && turns.length === 0 && (
           <div className="flex flex-col gap-4 mt-2">
             <div className="text-ink2 text-[13px] leading-relaxed">
               {simple
@@ -193,7 +289,18 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
             </div>
           </div>
         )}
-        {turns.map((t, i) => <TurnView key={i} turn={t} onAsk={askQuestion} last={i === turns.length - 1} />)}
+        {!showChats && turns.map((t, i) => <TurnView key={i} turn={t} onAsk={(x) => askQuestion(x)} last={i === turns.length - 1} />)}
+        {!showChats && queue.length > 0 && (
+          <div className="flex flex-col gap-1.5 items-end">
+            {queue.map((x, i) => (
+              <div key={i} className="max-w-[88%] flex items-center gap-2 rounded-xl rounded-br-sm border border-dashed border-line2 px-3 py-1.5 text-[12.5px] text-ink2" dir="auto">
+                <Clock size={12} className="text-mute shrink-0" /><span className="min-w-0 break-words">{x.question}</span>
+                <span className="text-[11px] text-mute shrink-0">{x.title ? 'next, in a new chat' : 'next'}</span>
+                <button type="button" className="text-mute hover:text-ink shrink-0" title="Don't ask" onClick={() => setQueue((qs) => qs.filter((_, j) => j !== i))}><X size={12} /></button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {configured && (
@@ -201,9 +308,9 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
           {blocked && <div className="mb-2 rounded-lg border border-[#5a4320] bg-[#1d1810] px-3 py-2 text-[12px] text-[#f5c04e]">{blocked}</div>}
           <form className="relative" onSubmit={(e) => { e.preventDefault(); askQuestion(q); }}>
             <Textarea ref={input} dir="auto" rows={Math.min(6, Math.max(2, q.split('\n').length))} className="input w-full resize-none !h-auto py-2 pe-11 leading-snug"
-              placeholder={blocked ? (canAsk ? 'Paused: budget used' : 'Viewers can’t ask') : 'Ask about errors, latency, releases, jobs…'} disabled={!!blocked} value={q} onChange={(e) => setQ(e.target.value)}
+              placeholder={blocked ? (canAsk ? 'Paused: budget used' : 'Viewers can’t ask') : running ? 'Ask the next question: it waits for this answer' : 'Ask about errors, latency, releases, jobs…'} disabled={!!blocked} value={q} onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); askQuestion(q); } }} />
-            {running
+            {running && !q.trim()
               ? <button type="button" className="absolute right-2 bottom-2 btn h-7 w-7 !p-0 justify-center" title="Stop" onClick={() => abort.current?.abort()}><Square size={12} fill="currentColor" /></button>
               : <button className="absolute right-2 bottom-2 btn btn-primary h-7 w-7 !p-0 justify-center" title="Send (Enter)" disabled={!q.trim()}><ArrowUp size={14} /></button>}
           </form>
@@ -211,6 +318,67 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
         </div>
       )}
     </aside>
+  );
+}
+
+/** 0.32.10: groups for the chat list, as ChatGPT and Copilot do it: Today, Yesterday, Previous 7 days, then by month. */
+function dayGroup(ts: number, now = new Date()): string {
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(now) - day(new Date(ts))) / 86400000);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return 'Previous 7 days';
+  const d = new Date(ts);
+  return d.toLocaleDateString(undefined, d.getFullYear() === now.getFullYear() ? { month: 'long' } : { month: 'long', year: 'numeric' });
+}
+/** The chat's last message, for the list: the last answer, else the question waiting for one. */
+function lastMessage(c: Chat, answering: boolean): string {
+  const t = c.turns.at(-1);
+  if (!t) return '';
+  if (answering) return `Answering: ${t.question}`;
+  // Plain text: an answer is Markdown, and its marks (**, `, #, links) would show as characters here.
+  return (t.answer?.summary || t.error || t.question)
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/[*_`~]+/g, '').replace(/^\s*(#+|[-+>]|\d+\.)\s+/gm, '')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** 0.32.10: the last chats kept in this browser, newest first, grouped by day. */
+function ChatList({ chats, current, running, onOpen, onDelete, onBack }: { chats: Chat[]; current: string; running: boolean; onOpen: (c: Chat) => void; onDelete: (c: Chat) => void; onBack: () => void }) {
+  const groups: Array<{ name: string; chats: Chat[] }> = [];
+  for (const c of [...chats].sort((a, b) => lastAt(b) - lastAt(a))) {
+    const name = dayGroup(lastAt(c));
+    if (groups.at(-1)?.name === name) groups.at(-1)!.chats.push(c); else groups.push({ name, chats: [c] });
+  }
+  return (
+    <div className="flex flex-col gap-3 -mx-1.5">
+      <button className="self-start mx-1.5 text-[12px] text-mute hover:text-ink inline-flex items-center gap-1.5" onClick={onBack}><ArrowLeft size={13} />Back to the chat</button>
+      {chats.length === 0
+        ? <div className="mx-1.5 text-[13px] text-ink2 leading-relaxed">No past chats yet. When you start a new chat, the one you were in is kept here.</div>
+        : groups.map((g) => (
+          <div key={g.name} className="flex flex-col pt-2">
+            <div className="px-2.5 pb-1 text-[11.5px] font-semibold text-ink">{g.name}</div>
+            {g.chats.map((c) => {
+              const n = c.turns.length;
+              const open = c.id === current;
+              return (
+                <div key={c.id} className={`group relative flex items-center rounded-md ${open ? 'bg-[#22222e]' : 'hover:bg-panel2'}`}>
+                  <button className="flex-1 min-w-0 px-2.5 py-1.5 text-left" title={`${c.title}\n${n} question${n === 1 ? '' : 's'} · ${new Date(lastAt(c)).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`} onClick={() => onOpen(c)}>
+                    <div className="flex items-center gap-2">
+                      <span className={`flex-1 min-w-0 truncate text-[13px] ${open ? 'text-ink' : 'text-ink2 group-hover:text-ink'}`} dir="auto">{c.title || c.turns[0]?.question || 'Chat'}</span>
+                      {open && running
+                        ? <span className="shrink-0 w-3 h-3 rounded-full border-2 border-brand border-t-transparent animate-spin group-hover:invisible" role="status" aria-label="Answering" />
+                        : <span className="shrink-0 text-[11px] text-mute tabular-nums group-hover:invisible">{ago(lastAt(c))}</span>}
+                    </div>
+                    <div className="mt-0.5 truncate text-[12px] text-mute" dir="auto">{lastMessage(c, open && running)}</div>
+                  </button>
+                  <button className="absolute right-1.5 top-1/2 -translate-y-1/2 h-6 w-6 rounded inline-flex items-center justify-center text-mute hover:text-[#ff9c9c] hover:bg-[#2a2a36] invisible group-hover:visible focus:visible" title="Delete this chat" onClick={() => onDelete(c)}><Trash2 size={13} /></button>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      <div className="mx-1.5 text-[11px] text-mute leading-snug">Your last {MAX_CHATS} chats in this project are kept in this browser. They aren't sent anywhere.</div>
+    </div>
   );
 }
 

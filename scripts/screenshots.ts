@@ -313,7 +313,24 @@ async function main() {
     await page.waitForSelector('text=Data sources', { timeout: 30000 });
     await wait(500);
   });
-  await page.evaluate(() => { try { sessionStorage.clear(); } catch { /* ignore */ } });
+  // 0.32.10: past chats. A second chat, a question asked while the first answer is still coming (it waits), then the list.
+  await shot('ask-obzeri-queue', '/?range=24h', async () => {
+    const panel = page.locator('aside[aria-label="Ask Obzeri"]');
+    await panel.getByTitle('New chat').click();
+    await panel.locator('textarea').fill('Which jobs failed the most today?');
+    await page.keyboard.press('Enter');
+    await panel.locator('textarea').fill('And which release did they start with?');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('aside[aria-label="Ask Obzeri"] [title="Don\'t ask"]', { timeout: 5000 });
+  });
+  // Both answered: nothing waiting, and Send is back.
+  await page.locator('aside[aria-label="Ask Obzeri"] [title="Don\'t ask"]').waitFor({ state: 'detached', timeout: 90000 });
+  await page.locator('aside[aria-label="Ask Obzeri"] button[title="Send (Enter)"]').waitFor({ timeout: 90000 });
+  await shot('ask-obzeri-chats', '/?range=24h', async () => {
+    await page.locator('aside[aria-label="Ask Obzeri"]').getByTitle('Past chats').click();
+    await wait(300);
+  });
+  await page.evaluate(() => { try { sessionStorage.clear(); for (const k of Object.keys(localStorage)) if (k.startsWith('obz.ask.')) localStorage.removeItem(k); } catch { /* ignore */ } });
   await shot('service-map', '/map?range=24h');
   await shot('slo', '/slos?range=24h');
   // 0.23.3: an SLO on LLM calls, LLM alert rules, and a new project's sidebar without LLM calls or SQL Server.

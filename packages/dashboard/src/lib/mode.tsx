@@ -35,7 +35,8 @@ export function useOpenAdvanced() {
   return (path: string) => { setMode('advanced'); nav(link(path)); };
 }
 
-/** Ask Obzeri from anywhere: opens the panel and asks. */
-export function askObzeri(question?: string) {
-  window.dispatchEvent(new CustomEvent('obz:ask', { detail: { question } }));
+/** Ask Obzeri from anywhere: opens the panel and asks. `title` (what the question is about: "Checkout p95 spike,
+ *  14:20") starts a chat of its own under that name (0.32.10). */
+export function askObzeri(question?: string, title?: string) {
+  window.dispatchEvent(new CustomEvent('obz:ask', { detail: { question, title } }));
 }

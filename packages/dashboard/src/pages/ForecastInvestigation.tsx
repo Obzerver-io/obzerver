@@ -35,7 +35,7 @@ export default function ForecastInvestigationPage() {
         sub={<span>Investigation before it happens · {data.service}{data.instance && data.instance !== data.service ? ` · ${data.instance}` : ''} · {data.state === 'forming' ? `forming, in ${data.forecast.rangeWords}` : 'ended'}</span>}
         right={<>
           <CopyButton className="btn h-8" label="Copy investigation for AI" icon={<Bot size={13} />} text={data.markdown} />
-          <button type="button" className="btn h-8" onClick={() => askObzeri(`Explain forecast investigation ${data.id}: why is "${data.title}" heading there, and what should I change first to prevent it?`)}><Sparkles size={13} />Ask Obzeri</button>
+          <button type="button" className="btn h-8" onClick={() => askObzeri(`Explain forecast investigation ${data.id}: why is "${data.title}" heading there, and what should I change first to prevent it?`, `Forecast: ${data.title}`)}><Sparkles size={13} />Ask Obzeri</button>
         </>} />
 
       {/* The verdict, and the hand-off when it points at code. */}
