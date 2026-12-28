@@ -7,3 +7,6 @@ dist/
 *.tsbuildinfo
 dump.rdb
 *.tgz
+
+# The dashboard build: made by `npm run build` (and in the Docker image and before npm publish), never committed.
+packages/server/public/
