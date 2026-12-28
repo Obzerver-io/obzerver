@@ -6,12 +6,12 @@
 import { useLayoutEffect, useRef } from 'react';
 
 // Digits land left to right, like a real counter: in 0.93 the 9 settles, then the 3. The first digit lands after
-// FIRST_MS, each one to its right LAND_STEP_MS later (changes: CHANGE_MS, half the step).
-const FIRST_MS = 1600;
-const CHANGE_MS = 1300;
-const LAND_STEP_MS = 500;
+// FIRST_MS, each one to its right LAND_STEP_MS later (changes: CHANGE_MS, half the step). 0.32.9: all 20% shorter.
+const FIRST_MS = 1280;
+const CHANGE_MS = 1040;
+const LAND_STEP_MS = 400;
 /** Long numbers: the steps shrink so the last digit lands within this much after the first. */
-const LAND_SPREAD_MS = 1800;
+const LAND_SPREAD_MS = 1440;
 const EASE = 'cubic-bezier(.33,1,.68,1)';
 /**
  * Each digit's height in whole pixels (1.1× the font size, rounded). Steps in em landed digits on fractions of a pixel

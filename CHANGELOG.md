@@ -12,6 +12,7 @@ A responsive dashboard under load.
 
 ### Changed
 - **Requests loads faster under load.** Each route's database share came from a second pass over every request in the window; it now comes from the rows the page reads anyway, with the same numbers.
+- **Numbers roll into place 20% faster.** The first digit lands after 1.28 s instead of 1.6 s, and the rest follow sooner.
 
 At 25 batches/s (about 6,300 events/s) for 4 minutes with two people on the dashboard, two runs each:
 
