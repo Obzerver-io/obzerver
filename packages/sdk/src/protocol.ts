@@ -244,6 +244,8 @@ export interface WireSecret {
 export interface IngestPayload {
   sdk?: { name: string; version: string };
   service: ServiceInfo;
+  /** 0.32.9: the same for every send of one batch, so the collector stores it once (a retry after a timeout). */
+  batchId?: string;
   sentAt?: number;
   dropped?: number;
   traces?: WireTrace[];

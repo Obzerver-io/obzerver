@@ -2,6 +2,27 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.32.9
+
+A responsive dashboard under load.
+
+### Fixed
+- **A batch sent again after a timeout could be counted twice.** When the server was slow to answer, the SDK gave up, sent the batch again, and the server stored both copies. Each batch now has an id, kept when it's sent again, and the server stores and meters it once. Apps on an older SDK send no id and behave as before.
+- **Anomaly detection no longer runs on the server's event loop.** Looking for anomalies (an hour of every operation, every minute) and working out an anomaly's investigation for its alert now run in the read worker, so they can't hold up ingest, `/healthz` or the dashboard.
+
+### Changed
+- **Requests loads faster under load.** Each route's database share came from a second pass over every request in the window; it now comes from the rows the page reads anyway, with the same numbers.
+
+At 25 batches/s (about 6,300 events/s) for 4 minutes with two people on the dashboard, two runs each:
+
+| | 0.32.8 | 0.32.9 |
+|---|---|---|
+| Ingest p95 | 806 ms, 240 ms | 146 ms, 84 ms |
+| "Busy, retry later" | 29, 28 | 0, 0 |
+| Requests page p95 | 2.18 s, 1.42 s | 279 ms, 432 ms |
+| Errors page p95 | 637 ms, 480 ms | 39 ms, 64 ms |
+| `/healthz` p99 | 509 ms, 123 ms | 89 ms, 60 ms |
+
 ## v0.32.8
 
 ### Fixed

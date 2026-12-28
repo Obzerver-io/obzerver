@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { openSecretCount, secretFindings, secretGroups, leakFixPrompt, leakFixBlocked } from './secrets.js';
 import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
-import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, type Row } from './db.js';
+import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, batchStored, noteBatch, type Row } from './db.js';
 import { createKey, listKeys, revokeKey, rotateKey, KeyError, type NewKey, type KeyMatch } from './keys.js';
 import { RateLimiter } from './ratelimit.js';
 import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
@@ -272,7 +272,9 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     const provider = trackerSettings(db, plusTrackers()).autoCreate;
     if (provider) createTicket(db, issueId, provider, config.publicUrl, plusTrackers()).catch((e: Error) => log(`auto ticket #${issueId}: ${e.message}`));
   };
-  const alerts = createAlerts(db, { publicUrl: config.publicUrl, log, onIssueOpened: autoTicket, mailDb: root, enabled: (f) => usage.feature(f) });
+  // 0.32.9: an anomaly's investigation is worked out by the read worker (see `read` below).
+  const alerts = createAlerts(db, { publicUrl: config.publicUrl, log, onIssueOpened: autoTicket, mailDb: root, enabled: (f) => usage.feature(f),
+    investigate: (gid, now) => read('investigation', 'investigation', gid, now) });
   // Ingest prepares statements against one database, so there is one per project.
   const ingests = new Map<string, Ingest>();
   const ingestFor = (slug: string): Ingest => {
@@ -286,9 +288,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   // The demo's apps "sent" with this key, so searching the demo by a real email finds its pseudonyms.
   const demoKey = getSetting(root, 'demo_ingest_key');
   if (demoKey) redaction.noteKey(DEFAULT_PROJECT, 'demo', demoKey);
+  const NOTHING = { traces: 0, spans: 0, errors: 0, logs: 0, runtime: 0, metrics: 0 };
   const meteredIngest = (slug: string, payload: IngestPayload) => {
+    // 0.32.9: a batch the SDK sends again after a timeout, already stored: answered as accepted, but stored and
+    // metered once. The id is noted with the batch, in its transaction, so a batch that fails isn't remembered.
+    if (batchStored(projects.db(slug), payload.batchId)) return { refuse: false as const, state: usage.state().state, accepted: NOTHING, duplicate: true as const };
     const a = usage.admit(payload);
     if (a.refuse) return a;
+    noteBatch(projects.db(slug), payload.batchId);
     const svc = payload.service || ({} as IngestPayload['service']);
     // 0.25.4: redaction before storage: OpenTelemetry data gets the defaults, all data the project's own rules.
     const pdb = projects.db(slug);
@@ -965,7 +972,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       // Written with other batches in one transaction; a failure undoes this batch alone.
       const r = await ingestQueue.submit(slug, () => projects.db(slug).tx(() => meteredIngest(slug, body)));
       if (r.refuse) return reply.code(429).header('retry-after', String(r.seconds)).send({ error: r.error, usage: 'refused' });
-      return { ok: true, project: slug, accepted: r.accepted, usage: r.state };
+      return { ok: true, project: slug, accepted: r.accepted, usage: r.state, ...('duplicate' in r ? { duplicate: true } : {}) };
     });
 
     // ------------------------------------------------------------ OpenTelemetry (OTLP/HTTP)
@@ -1227,7 +1234,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     return { ok: true, changed: changed.length };
   });
   app.post('/api/anomalies/detect', async () => {
-    const changed = detectAnomalies(db);
+    const changed = await read<ReturnType<typeof detectAnomalies>>('anomalies', 'detect');
     for (const t of changed) await alerts.onAnomaly(t);
     return { ok: true, changed: changed.length };
   });
@@ -1655,7 +1662,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     async listen() {
       await app.listen({ port: config.port, host: config.host });
       every(config.alertIntervalMs, perProject('alerts', () => alerts.evaluate()), 'alerts');
-      every(config.anomalyIntervalMs, perProject('anomalies', async () => { for (const t of detectAnomalies(db)) await alerts.onAnomaly(t); }), 'anomalies');
+      // 0.32.9: anomaly detection (reading an hour of every operation) in the read worker, so it can't hold up ingest.
+      every(config.anomalyIntervalMs, perProject('anomalies', async () => { for (const t of await read<ReturnType<typeof detectAnomalies>>('anomalies', 'detect')) await alerts.onAnomaly(t); }), 'anomalies');
       every(config.forecastIntervalMs, perProject('forecasts', async () => { for (const t of F.runForecasts(db)) await alerts.onForecast(t); }), 'forecasts');
       every(60000, perProject('verify', async () => {
         const changes = runVerification(db);

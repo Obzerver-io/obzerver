@@ -276,8 +276,10 @@ export interface Alerts {
   test(rule: Rule): Promise<Delivery[]>;
 }
 
-export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, enabled }: {
+export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, enabled, investigate }: {
   publicUrl?: string | null; log?: (m: string) => void; onIssueOpened?: (issueId: number) => void;
+  /** 0.32.9: works out an anomaly group's investigation; the server has its read worker do it, off the event loop. */
+  investigate?: (groupId: number, now: number) => Promise<ReturnType<typeof investigation>>;
   /** Plan features: alerts off evaluates nothing; SLOs off skips SLO burn-rate rules. */
   enabled?: (feature: 'alerts' | 'slos') => boolean;
   /** Where SMTP settings live (server-wide); defaults to `db`. */
@@ -445,7 +447,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
       // Part of the group is still unusual, or closes after it (or with it, and is newer): that one says it's over.
       if (t.kind === 'closed' && others.some((o) => o.ended == null || o.ended > (a.ended ?? 0) || (o.ended === a.ended && o.id > a.id))) continue;
       // 0.26.0: an opening links to its investigation and says what it found; a closing to the anomaly.
-      const inv = t.kind === 'opened' ? (() => { try { return investigation(db, gid, now); } catch { return null; } })() : null;
+      const inv = t.kind === 'opened' ? await (async () => { try { return investigate ? await investigate(gid, now) : investigation(db, gid, now); } catch { return null; } })() : null;
       const link = publicUrl ? withProject(inv ? `${publicUrl}/investigations/${gid}` : `${publicUrl}/anomalies?id=${a.id}`) : null;
       const state = t.kind === 'opened' ? 'firing' : 'resolved';
       const size = others.length + 1;

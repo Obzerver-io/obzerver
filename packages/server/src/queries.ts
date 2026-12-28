@@ -191,6 +191,8 @@ function stats(rows: TimedRow[]): Stats {
  */
 export interface Columns {
   n: number; ts: Float64Array; d: Float64Array; failed: Uint8Array;
+  /** 0.32.9: whether the execution's spans were kept (1) or not (0). */
+  sampled: Uint8Array;
   /** HTTP status, -1 where there is none. */
   status: Int32Array;
   /** Queue wait (jobs), NaN where there is none. */
@@ -200,14 +202,17 @@ export interface Columns {
 }
 
 export function readColumns(db: Db, where: string, args: Array<string | number>, { ops = false, queueWait = false, index = true } = {}): Columns {
-  const r = db.get<{ n: number; ts: string; d: string; f: string | null; st: string; qw?: string; sv?: string; nm?: string }>(
-    `SELECT COUNT(*) n, json_group_array(ts) ts, json_group_array(duration) d, group_concat(failed, '') f, json_group_array(status) st
+  const r = db.get<{ n: number; ts: string; d: string; f: string | null; sm: string | null; st: string; qw?: string; sv?: string; nm?: string }>(
+    `SELECT COUNT(*) n, json_group_array(ts) ts, json_group_array(duration) d, group_concat(failed, '') f, group_concat(COALESCE(sampled, 0) != 0, '') sm, json_group_array(status) st
       ${queueWait ? ', json_group_array(queue_wait) qw' : ''}${ops ? ', json_group_array(service) sv, json_group_array(name) nm' : ''}
     FROM traces${index ? ' INDEXED BY traces_window' : ''} WHERE ${where}`, ...args)!;
   const n = r.n;
   const f = r.f || '';
   const failed = new Uint8Array(n);
   for (let i = 0; i < n; i++) failed[i] = f.charCodeAt(i) === 49 ? 1 : 0;
+  const sm = r.sm || '';
+  const sampled = new Uint8Array(n);
+  for (let i = 0; i < n; i++) sampled[i] = sm.charCodeAt(i) === 49 ? 1 : 0;
   const st = JSON.parse(r.st) as Array<number | null>;
   const status = new Int32Array(n);
   for (let i = 0; i < n; i++) status[i] = st[i] ?? -1;
@@ -228,7 +233,7 @@ export function readColumns(db: Db, where: string, args: Array<string | number>,
       op[i] = id;
     }
   }
-  return { n, ts: Float64Array.from(JSON.parse(r.ts) as number[]), d: Float64Array.from(JSON.parse(r.d) as number[]), failed, status, qw, op, ops: list };
+  return { n, ts: Float64Array.from(JSON.parse(r.ts) as number[]), d: Float64Array.from(JSON.parse(r.d) as number[]), failed, sampled, status, qw, op, ops: list };
 }
 
 // ------------------------------------------------------------------ the window cache
@@ -247,7 +252,7 @@ const slotCaches = new WeakMap<object, Map<string, Cached>>();
 let cachedBytes = 0;
 export const cacheStats = { hits: 0, misses: 0, evicted: 0, get bytes() { return cachedBytes; } };
 
-const colBytes = (c: Columns) => c.n * (8 + 8 + 1 + 4 + (c.qw ? 8 : 0) + (c.op ? 4 : 0)) + c.ops.length * 64;
+const colBytes = (c: Columns) => c.n * (8 + 8 + 1 + 1 + 4 + (c.qw ? 8 : 0) + (c.op ? 4 : 0)) + c.ops.length * 64;
 
 /**
  * The window's rows as columns: `base` filters (no time condition) and the time range is [from, to], both ends
@@ -297,13 +302,13 @@ export function readWindow(db: Db, base: string, args: Array<string | number>, f
 function concatColumns(parts: Columns[], { ops = false, queueWait = false }: { ops?: boolean; queueWait?: boolean }): Columns {
   const n = parts.reduce((a, c) => a + c.n, 0);
   const out: Columns = {
-    n, ts: new Float64Array(n), d: new Float64Array(n), failed: new Uint8Array(n), status: new Int32Array(n),
+    n, ts: new Float64Array(n), d: new Float64Array(n), failed: new Uint8Array(n), sampled: new Uint8Array(n), status: new Int32Array(n),
     qw: queueWait ? new Float64Array(n) : null, op: ops ? new Int32Array(n) : null, ops: [],
   };
   const ids = new Map<string, number>();
   let at = 0;
   for (const c of parts) {
-    out.ts.set(c.ts, at); out.d.set(c.d, at); out.failed.set(c.failed, at); out.status.set(c.status, at);
+    out.ts.set(c.ts, at); out.d.set(c.d, at); out.failed.set(c.failed, at); out.sampled.set(c.sampled, at); out.status.set(c.status, at);
     if (out.qw && c.qw) out.qw.set(c.qw, at);
     if (out.op && c.op) {
       const map = c.ops.map(({ service, name }) => {
@@ -592,8 +597,10 @@ export const isGraphqlMethod = (m: string | null | undefined): boolean => !!m &&
 /**
  * The share of each route's or job's time spent in database calls: the database spans' own time (per-minute totals
  * kept at ingest) over the duration of the executions whose spans were kept, in the same minutes.
+ * 0.32.9: the executions' time comes from the window's rows that the Requests page reads anyway (`sampledTime`), not
+ * from a second pass over every request in the window; only executions of the page's kind count.
  */
-export function dbShares(db: Db, w: Window): Map<string, number> {
+function dbTimes(db: Db, w: Window): Map<string, number> {
   const M = 60000;
   const lo = Math.floor(w.from / M) * M;
   const extra: string[] = [];
@@ -603,7 +610,6 @@ export function dbShares(db: Db, w: Window): Map<string, number> {
   const more = extra.length ? ` AND ${extra.join(' AND ')}` : '';
   const dbTime = new Map<string, number>();
   const spansWho = whoScope(w, 'spans');
-  const tracesWho = whoScope(w, 'traces');
   if (spansWho) {
     // The per-minute totals have no tenant or user: a narrowed window reads the spans themselves.
     for (const r of db.all<{ operation: string; service: string; d: number }>(
@@ -616,20 +622,65 @@ export function dbShares(db: Db, w: Window): Map<string, number> {
       dbTime.set(`${r.service}\u0000${r.operation}`, r.d / 1000);
     }
   }
+  return dbTime;
+}
+
+/** Time of the executions whose spans were kept, per service and name, from a window's columns. The per-minute
+ *  database totals start at the window's first whole minute, so (unscoped) the part of that minute before the
+ *  window is added from the table: at most a minute of rows. */
+function sampledTime(db: Db, w: Window, kind: string, c: Columns): Map<string, number> {
   const out = new Map<string, number>();
-  if (!dbTime.size) return out;
-  for (const r of db.all<{ name: string; service: string; t: number }>(
-    `SELECT name, service, SUM(duration) t FROM traces WHERE sampled = 1 AND ts >= ? AND ts <= ?${more}${tracesWho ? ` AND ${tracesWho.sql}` : ''} GROUP BY service, name`,
-    tracesWho ? w.from : lo, w.to, ...args, ...(tracesWho?.args ?? []))) {
-    const d = dbTime.get(`${r.service}\u0000${r.name}`) ?? 0;
-    if (r.t > 0) out.set(`${r.service}\u0000${r.name}`, Math.min(100, round((d / r.t) * 100, 1)!));
+  const op = c.op!;
+  const per = new Float64Array(c.ops.length);
+  for (let i = 0; i < c.n; i++) if (c.sampled[i]) per[op[i]] += c.d[i];
+  c.ops.forEach((o, i) => { if (per[i]) out.set(`${o.service}\u0000${o.name}`, per[i]); });
+  const lo = Math.floor(w.from / 60000) * 60000;
+  if (!isScoped(w) && lo < w.from) {
+    const b = scopeBase(w);
+    for (const r of db.all<{ name: string; service: string; t: number }>(
+      `SELECT name, service, SUM(duration) t FROM traces INDEXED BY traces_window WHERE kind = ? AND sampled = 1 AND ts >= ? AND ts < ?${b.sql} GROUP BY service, name`, kind, lo, w.from, ...b.args)) {
+      const k = `${r.service}\u0000${r.name}`;
+      out.set(k, (out.get(k) ?? 0) + r.t);
+    }
   }
   return out;
 }
 
+const shareOf = (dbTime: Map<string, number>, time: Map<string, number>, key: string): number | null => {
+  const t = time.get(key);
+  if (!dbTime.size || !t || !(t > 0)) return null;
+  return Math.min(100, round((dbTime.get(key) ?? 0) / t * 100, 1)!);
+};
+
+/** Each route's or job's database share over the window (for windows older than raw retention). */
+export function dbShares(db: Db, w: Window, kind = 'http'): Map<string, number> {
+  const dbTime = dbTimes(db, w);
+  const out = new Map<string, number>();
+  if (!dbTime.size) return out;
+  const tracesWho = whoScope(w, 'traces');
+  const lo = Math.floor(w.from / 60000) * 60000;
+  const b = scopeBase(w);
+  const time = new Map<string, number>();
+  for (const r of db.all<{ name: string; service: string; t: number }>(
+    `SELECT name, service, SUM(duration) t FROM traces INDEXED BY traces_window WHERE kind = ? AND sampled = 1 AND ts >= ? AND ts <= ?${b.sql} GROUP BY service, name`,
+    kind, tracesWho ? w.from : lo, w.to, ...b.args)) time.set(`${r.service}\u0000${r.name}`, r.t);
+  for (const k of time.keys()) { const v = shareOf(dbTime, time, k); if (v != null) out.set(k, v); }
+  return out;
+}
+
 export function operationsBy(db: Db, w: Window, kind: string, protocol?: string): Array<OperationRow & { dbShare: number | null }> {
-  const shares = dbShares(db, w);
-  const rows = operations(db, w, kind).map((o) => ({ ...o, dbShare: shares.get(`${o.service}\u0000${o.name}`) ?? null }));
+  let rows: Array<OperationRow & { dbShare: number | null }>;
+  if (histSplit(db, w) != null) {
+    const shares = dbShares(db, w, kind);
+    rows = operations(db, w, kind).map((o) => ({ ...o, dbShare: shares.get(`${o.service}\u0000${o.name}`) ?? null }));
+  } else {
+    // One read of the window's rows (usually from the cache) for both the routes' numbers and their database share.
+    const b = scopeBase(w);
+    const c = readWindow(db, `kind = ?${b.sql}`, [kind, ...b.args], w.from, w.to, { ops: true, queueWait: kind === 'job' });
+    const dbTime = dbTimes(db, w);
+    const time = dbTime.size ? sampledTime(db, w, kind, c) : new Map<string, number>();
+    rows = operationsOf(db, c, w, kind).map((o) => ({ ...o, dbShare: shareOf(dbTime, time, `${o.service}\u0000${o.name}`) }));
+  }
   if (kind !== 'http' || !PROTOCOLS.includes(protocol as Protocol)) return rows;
   return rows.filter((o) => protocolOf(o.method || o.name.split(' ')[0]) === protocol);
 }

@@ -47,6 +47,7 @@ if (flag('help') || flag('h')) {
   --apps 24                   simulated apps (each its own service and instance)
   --batch 60                  traces per batch (the SDK sends what arrived in its 5 s flush interval)
   --readers 2                 people reading the dashboard at the same time (0 for none)
+  --keep-db                   keep its own server's database afterwards (its path is printed)
   --p95 250                   ingest p95 budget in ms: a stage over it doesn't count as sustained
   --max-inflight 400          requests in flight before new sends are skipped (counted: the server fell behind)
   --no-gzip                   send plain JSON (the SDK gzips)
@@ -368,5 +369,6 @@ if (outFile) {
 
 finished = true;
 server?.kill('SIGTERM');
-if (dbFile) setTimeout(() => fs.rmSync(path.dirname(dbFile!), { recursive: true, force: true }), 500);
+if (dbFile && !flag('keep-db')) setTimeout(() => fs.rmSync(path.dirname(dbFile!), { recursive: true, force: true }), 500);
+if (dbFile && flag('keep-db')) console.log(`Kept the database: ${dbFile}`);
 setTimeout(() => process.exit(results.some((s) => s.s5xx) || (counted !== null && !correct) ? 1 : 0), 800);

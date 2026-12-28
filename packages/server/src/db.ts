@@ -20,6 +20,9 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 10000;
 
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT);
+-- 0.32.9: SDK batches already stored, by the id the SDK gives each one (and keeps when it sends one again after a
+-- timeout), so a batch is counted once. Kept a day: the SDK gives up on a batch long before that.
+CREATE TABLE IF NOT EXISTS ingest_batches (id TEXT PRIMARY KEY, ts INTEGER NOT NULL) WITHOUT ROWID;
 -- 0.25.4: how many values were taken out before storage, by day, service, signal (logs, traces, sql, llm), kind
 -- (email, secret, a project pattern…) and where (the SDK in the app, or the collector). Never the values.
 CREATE TABLE IF NOT EXISTS redaction_counts (day TEXT NOT NULL, service TEXT NOT NULL, signal TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, service, signal, kind, source));
@@ -617,6 +620,7 @@ export function retention(db: Db, days: number, now = Date.now()): void {
   db.run('DELETE FROM mssql_blocking WHERE ts < ? AND ended IS NOT NULL', cutoff);
   // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.
   slice('secret_findings', Math.min(cutoff, now - 90 * 86400000));
+  db.run('DELETE FROM ingest_batches WHERE ts < ?', now - BATCH_IDS_KEPT_MS);
   db.tx(() => {
     db.run('DELETE FROM slot_marks WHERE slot < ?', cutoff - 86400000);
     // Span minutes: whole minutes before the cutoff go; the minute it falls in is recounted.
@@ -631,6 +635,20 @@ export function retention(db: Db, days: number, now = Date.now()): void {
   });
 }
 const RETENTION_SLICE = 5000;
+/** How long a batch id is remembered (0.32.9). */
+export const BATCH_IDS_KEPT_MS = 86400000;
+
+const batchId = (id: unknown): string | null => (typeof id === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(id) ? id : null);
+/** 0.32.9: whether this SDK batch was stored before (sent again after a timeout). Ids that aren't a short token aren't checked. */
+export function batchStored(db: Db, id: unknown): boolean {
+  const k = batchId(id);
+  return !!k && !!db.get('SELECT 1 FROM ingest_batches WHERE id = ?', k);
+}
+/** Notes a batch as stored; call it inside the batch's transaction, so the id is kept only if the batch is. */
+export function noteBatch(db: Db, id: unknown, now = Date.now()): void {
+  const k = batchId(id);
+  if (k) db.run('INSERT OR IGNORE INTO ingest_batches(id, ts) VALUES (?, ?)', k, now);
+}
 
 /** Rebuilds usage_daily from the raw data still stored (requests, jobs, own-code spans, errors, logs). */
 export function backfillUsage(db: Db): void {

@@ -1,6 +1,7 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
 import * as zlib from 'node:zlib';
+import { randomBytes } from 'node:crypto';
 import type { IngestPayload, QueueItems, QueueKind } from './protocol';
 
 // Captured before any instrumentation patches http/https, so SDK traffic is never traced.
@@ -33,6 +34,9 @@ export class Transport {
   /** The collector asked us to slow down (429): no sending before this time. */
   private pausedUntil = 0;
   private warned = new Set<number>();
+  /** 0.32.9: a batch that wasn't confirmed, sent again as it was, under the same id, so the collector can tell it already
+   *  stored it (a timeout after the write) and count it once. */
+  private pending: { id: string; batch: Queues; dropped: number } | null = null;
 
   constructor(opts: TransportOptions, private readonly log: (msg: string) => void) {
     this.endpoint = opts.endpoint.replace(/\/+$/, '');
@@ -49,7 +53,8 @@ export class Transport {
     list.push(item);
   }
 
-  size(): number { return KINDS.reduce((n, k) => n + this.q[k].length, 0); }
+  /** Items waiting to be sent, the unconfirmed batch included. */
+  size(): number { return KINDS.reduce((n, k) => n + this.q[k].length + (this.pending?.batch[k].length ?? 0), 0); }
 
   private takeBatch(): Queues {
     return {
@@ -64,13 +69,6 @@ export class Transport {
     };
   }
 
-  private requeue(b: Queues): void {
-    for (const k of KINDS) {
-      const list = this.q[k] as unknown[];
-      list.unshift(...(b[k] as unknown[]).slice(0, Math.max(0, this.maxQueue - list.length)));
-    }
-  }
-
   /** Called at the start of each flush, to add what is counted rather than queued (0.25.4: redaction counts). */
   beforeFlush: (() => void) | null = null;
 
@@ -80,24 +78,26 @@ export class Transport {
     this.sending = true;
     try {
       while (this.size() > 0) {
-        const batch = this.takeBatch();
-        const payload: IngestPayload = { ...this.meta, sentAt: Date.now(), dropped: this.dropped, ...batch };
-        this.dropped = 0;
+        // The unconfirmed batch first, unchanged; otherwise a new one with a new id.
+        const p = this.pending ?? { id: randomBytes(12).toString('base64url'), batch: this.takeBatch(), dropped: this.dropped };
+        if (!this.pending) this.dropped = 0;
+        this.pending = p;
+        const payload: IngestPayload = { ...this.meta, batchId: p.id, sentAt: Date.now(), dropped: p.dropped, ...p.batch };
         try {
           await this.post(payload);
+          this.pending = null;
           this.failures = 0;
         } catch (err) {
           if (err instanceof SlowDown) {
             // Rate limited: keep the batch and wait as long as the collector says. Not a failure.
-            // Past the plan's limit the collector drops it instead, so it isn't queued either.
+            // Past the plan's limit the collector drops it instead, so it isn't sent again.
             this.pausedUntil = Date.now() + err.seconds * 1000;
-            if (err.drop) this.dropped += KINDS.reduce((n, k) => n + batch[k].length, 0);
-            else this.requeue(batch);
+            if (err.drop) { this.dropped += KINDS.reduce((n, k) => n + p.batch[k].length, 0); this.pending = null; }
             break;
           }
           this.failures++;
           if (this.failures === 1 || this.failures % 20 === 0) this.log(`could not reach collector at ${this.endpoint}: ${(err as Error).message}`);
-          if (this.failures < 10) this.requeue(batch);
+          if (this.failures >= 10) this.pending = null;
           break;
         }
       }
