@@ -51,7 +51,7 @@ export interface MergedSpan extends ExecSpan { service: string; executionId: num
 export interface ExecutionRecord {
   id: number; traceId: string; spanId: string; parentSpanId: string | null; service: string; version: string | null; instance: string | null;
   kind: string; name: string; method: string | null; route: string | null; path: string | null; status: number | null; duration: number; ts: number;
-  userId: string | null; failed: boolean; errorClass: string | null; fingerprint: string | null; errorMessage: string | null; queue: string | null;
+  userId: string | null; tenantId: string | null; failed: boolean; errorClass: string | null; fingerprint: string | null; errorMessage: string | null; queue: string | null;
   queueWait: number | null; attempt: number | null; sampled: boolean; tags: Record<string, unknown> | null; capture: Record<string, any> | null; request: Record<string, any> | null; spansSkipped: boolean; keptBy: string | null; spans: ExecSpan[];
   /** Set for GraphQL requests: the operation, its query text and the errors in its result. */
   graphql: { type: string; operation: string | null; fields: string[]; document?: string; errors: number; clientErrors: number; batch?: number } | null;
@@ -975,7 +975,7 @@ function rowToExecution(r: Row): ExecutionRecord {
   return {
     id: r.id, traceId: r.trace_id, spanId: r.span_id, parentSpanId: r.parent_span_id, service: r.service, version: r.version,
     instance: r.instance, kind: r.kind, name: r.name, method: r.method, route: r.route, path: r.path, status: r.status,
-    duration: r.duration, ts: r.ts, userId: r.user_id, failed: !!r.failed, errorClass: r.error_class, fingerprint: r.fingerprint,
+    duration: r.duration, ts: r.ts, userId: r.user_id, tenantId: r.tenant_id ?? null, failed: !!r.failed, errorClass: r.error_class, fingerprint: r.fingerprint,
     errorMessage: r.error_message, queue: r.queue, queueWait: r.queue_wait, attempt: r.attempt, sampled: !!r.sampled,
     tags: data.tags || null, capture: data.capture || null, request: data.request || null, spansSkipped: !!data.spansSkipped, keptBy: data.keptBy ?? null, spans: data.spans || [], graphql: data.graphql || null, rpc: data.rpc || null,
   };

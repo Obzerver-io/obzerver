@@ -7,6 +7,9 @@ Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in th
 ### Added
 - **Supabase calls are recorded as queries.** A `supabase-js` read or write shows in the waterfall and on Queries as its table and operation (`events.select`, `events.upsert`, `nearby.rpc`) with its filters but not their values (`events.select?select=*&id=eq.?`), the rows returned and, when it fails, the status and PostgREST's code (`406`, `PGRST116`). `instrument: { supabase: false }` records them as plain HTTP calls again.
 
+### Changed
+- **A trace's Request details card shows who made the request:** User and Tenant rows before Status (each opening its page, "—" when unknown), instead of the user id in the line under the title. The card's title no longer repeats the method and path shown above it.
+
 ### Fixed
 - **Calls through a `fetch` copied before Obzerver started were missing.** supabase-js copies `fetch` in `createClient()`, so a client created before Obzerver made calls the waterfall didn't show. Calls through Node.js's own `fetch` are now recorded whichever is created first, and so are requests made with the `undici` package.
 - **A 500 with no thrown error didn't reach Errors.** When a handler logs an error and answers 5xx itself, as with clients that return `{ error }` instead of throwing, the last error it logged is now reported, with the line that logged it. Alerts on new errors see it too.

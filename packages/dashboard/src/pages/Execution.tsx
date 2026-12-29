@@ -70,7 +70,6 @@ export default function Execution() {
             <span className="font-medium text-ink">{ms(e.duration)}</span>
             <span>{e.service}{e.version && <span className="mono text-mute">@{e.version}</span>}</span>
             {e.path && e.kind === 'http' && <span className="mono text-mute">{e.graphql ? `GraphQL ${e.path}` : `${e.method} ${e.path}`}</span>}
-            {e.userId && <Link className="link" to={link(`/users/${enc(e.userId)}`)}>{e.userId}</Link>}
             <span className="mono text-mute text-[11.5px]">trace {e.traceId}</span>
           </div>
         </div>
@@ -124,7 +123,7 @@ export default function Execution() {
           <div className="@3xl:col-span-2 min-w-0">
           {e.kind === 'http' && !e.graphql ? (
             // An HTTP request: what it carried, in the same card as its trace; method and path are in the subtitle.
-            <Card title={e.rpc ? 'Call details' : 'Request details'} sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
+            <Card title={e.rpc ? 'Call details' : 'Request details'}>
               <RequestData e={e} rows={[
                 ...(e.rpc ? [
                   ['gRPC service', <span className="mono">{e.rpc.service}</span>],
@@ -179,7 +178,7 @@ export default function Execution() {
         </Card>
         {e.kind === 'http' && !e.graphql ? (
           // An HTTP request: what it carried, in the same card as its trace; method and path are in the subtitle.
-          <Card title={e.rpc ? 'Call details' : 'Request details'} sub={<span className="mono">{e.method} {e.path || e.route}</span>}>
+          <Card title={e.rpc ? 'Call details' : 'Request details'}>
             <RequestData e={e} rows={[
               ...(e.rpc ? [
                 ['gRPC service', <span className="mono">{e.rpc.service}</span>],
@@ -343,6 +342,7 @@ function ShapeCode({ shape }: { shape: string }) {
  * (with a copy button). The body's shape (keys and types) is shown only when the body itself wasn't recorded.
  */
 function RequestData({ e, rows }: { e: any; rows: [string, ReactNode][] }) {
+  const link = useLinkQS();
   const r = e.request || {};
   const params: Array<[string, string]> = Object.entries(r.params || {}).map(([k, v]) => [k, String(v)]);
   const query: Array<[string, string]> = r.query ? [...new URLSearchParams(r.query).entries()] : [];
@@ -351,6 +351,9 @@ function RequestData({ e, rows }: { e: any; rows: [string, ReactNode][] }) {
   return (
     <div className="flex flex-col gap-3">
       <KV items={[...rows, [e.rpc ? 'Method' : 'Route', <span className="mono">{e.route || '—'}</span>],
+        // Who made the request: the user and their tenant, as the SDK found them.
+        ['User', e.userId ? <Link className="link mono text-[12px] break-all" to={link(`/users/${enc(e.userId)}`)}>{e.userId}</Link> : '—'],
+        ['Tenant', e.tenantId ? <Link className="link mono text-[12px] break-all" to={link(`/tenants/${enc(e.tenantId)}`)}>{e.tenantId}</Link> : '—'],
         ['Status', e.rpc ? <span><RpcCode code={e.rpc.code} /> <span className="text-mute text-[11.5px]">like HTTP {e.status}</span></span> : String(e.status ?? '—')]]} />
       {params.length > 0 && <Pairs title="Route params" rows={params} />}
       {query.length > 0 && <Pairs title="Query" rows={query} />}
