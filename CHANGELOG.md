@@ -2,6 +2,11 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.32.11
+
+### Fixed
+- **History and New sat below their icons in Ask Obzeri's header** on computers without the Inter font (most Macs and Windows PCs): the labels were nudged into place for one font only. They are now centred on their icons by the letters themselves, in any font.
+
 ## v0.32.10
 
 Ask Obzeri keeps your chats.

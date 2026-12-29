@@ -260,8 +260,8 @@ export function AskPanel({ open, onClose, pending, onPending, simple }: { open: 
           <div className="text-[11px] text-mute truncate" dir="auto">{!configured ? 'Not set up' : showChats ? 'Past chats' : chat.title || `Answers from this project's telemetry · ${cfg.data?.model}`}</div>
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
-        {configured && <button className={`btn btn-ghost h-7 !px-2 !gap-1.5 text-[12px] ${showChats ? 'text-ink bg-panel2' : ''}`} title="Past chats" aria-pressed={showChats} onClick={() => setShowChats((v) => !v)}><History size={14} className="shrink-0 block" /><span className="hidden min-[480px]:block leading-none relative top-[2px]">History</span></button>}
-        {(turns.length > 0 || showChats) && <button className="btn btn-ghost h-7 !px-2 !gap-1.5 text-[12px]" title="New chat" onClick={() => openChat()}><Plus size={14} className="shrink-0 block" /><span className="hidden min-[480px]:block leading-none relative top-[2px]">New</span></button>}
+        {configured && <button className={`btn btn-ghost h-7 !px-2 !gap-1.5 text-[12px] ${showChats ? 'text-ink bg-panel2' : ''}`} title="Past chats" aria-pressed={showChats} onClick={() => setShowChats((v) => !v)}><History size={14} className="shrink-0 block" /><span className="hidden min-[480px]:block leading-none [text-box:trim-both_cap_alphabetic]">History</span></button>}
+        {(turns.length > 0 || showChats) && <button className="btn btn-ghost h-7 !px-2 !gap-1.5 text-[12px]" title="New chat" onClick={() => openChat()}><Plus size={14} className="shrink-0 block" /><span className="hidden min-[480px]:block leading-none [text-box:trim-both_cap_alphabetic]">New</span></button>}
         <button className="btn btn-ghost h-7 !px-2" title="Close (Esc)" onClick={onClose}><X size={15} /></button>
         </div>
       </div>
