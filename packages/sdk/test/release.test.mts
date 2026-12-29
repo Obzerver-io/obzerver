@@ -47,7 +47,7 @@ test('reads the checked-out commit from .git in every layout', () => {
   assert.equal(readGitCommit(tmp()), null, 'no repository');
 });
 
-test('serviceVersion is inferred in NestJS Observe order', () => {
+test('serviceVersion is inferred: package.json version before any commit', () => {
   const repo = tmp();
   write(path.join(repo, '.git/HEAD'), `${SHA}\n`);
   const none = tmp();
@@ -55,13 +55,15 @@ test('serviceVersion is inferred in NestJS Observe order', () => {
   assert.deepEqual(inferRelease('v2.1.0', { OBZERVER_VERSION: 'x', GITHUB_SHA: OTHER }, repo, '1.0.0'), { version: 'v2.1.0', source: 'option' });
   assert.deepEqual(inferRelease(false, { OBZERVER_VERSION: 'x' }, repo, '1.0.0'), { version: null, source: 'disabled' }, 'false reports none');
   assert.deepEqual(inferRelease(undefined, { OBZERVER_VERSION: '3.0.0', GITHUB_SHA: OTHER }, repo, '1.0.0'), { version: '3.0.0', source: 'env', from: 'OBZERVER_VERSION' });
-  assert.deepEqual(inferRelease(undefined, { GITHUB_SHA: OTHER, K_REVISION: 'rev-1' }, repo, '1.0.0'), { version: 'abcdef012345', source: 'ci', from: 'GITHUB_SHA' }, 'CI commit beats .git');
-  assert.deepEqual(inferRelease(undefined, { VERCEL_GIT_COMMIT_SHA: OTHER }, none, '1.0.0').from, 'VERCEL_GIT_COMMIT_SHA');
-  assert.equal(inferRelease(undefined, { K_REVISION: 'rev-1' }, repo, '1.0.0').source, 'git', '.git beats a container revision');
-  assert.deepEqual(inferRelease(undefined, { K_REVISION: 'api-00042-xyz' }, none, '1.0.0'), { version: 'api-00042-xyz', source: 'container', from: 'K_REVISION' });
-  assert.deepEqual(inferRelease(undefined, {}, none, '1.0.0'), { version: '1.0.0', source: 'package.json' });
+  assert.deepEqual(inferRelease(undefined, { GITHUB_SHA: OTHER, K_REVISION: 'rev-1' }, repo, '1.2.5'), { version: '1.2.5', source: 'package.json' }, 'package.json beats a CI commit');
+  assert.deepEqual(inferRelease(undefined, {}, repo, '1.2.5'), { version: '1.2.5', source: 'package.json' }, 'package.json beats .git');
+  assert.deepEqual(inferRelease(undefined, { GITHUB_SHA: OTHER, K_REVISION: 'rev-1' }, repo, undefined), { version: 'abcdef012345', source: 'ci', from: 'GITHUB_SHA' }, 'no package.json version: CI commit beats .git');
+  assert.deepEqual(inferRelease(undefined, { VERCEL_GIT_COMMIT_SHA: OTHER }, none, undefined).from, 'VERCEL_GIT_COMMIT_SHA');
+  assert.equal(inferRelease(undefined, { K_REVISION: 'rev-1' }, repo, undefined).source, 'git', '.git beats a container revision');
+  assert.deepEqual(inferRelease(undefined, { K_REVISION: 'api-00042-xyz' }, none, undefined), { version: 'api-00042-xyz', source: 'container', from: 'K_REVISION' });
   assert.deepEqual(inferRelease(undefined, {}, none, undefined), { version: null, source: 'none' });
-  assert.equal(inferRelease('   ', { OBZERVER_VERSION: '' }, none, '1.0.0').source, 'package.json', 'blank values count as unset');
+  assert.equal(inferRelease('   ', { OBZERVER_VERSION: '' }, repo, '1.0.0').source, 'package.json', 'blank values count as unset');
+  assert.equal(inferRelease(undefined, {}, repo, '  ').source, 'git', 'a blank package.json version counts as none');
 });
 
 test('versions are normalised: full SHAs shortened, everything capped at 50', () => {

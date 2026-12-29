@@ -63,9 +63,9 @@ export interface ObzerverOptions {
   serviceId?: string;
   /**
    * Release identifier (a version, a commit, anything up to 50 characters); powers the Releases view.
-   * When unset it is inferred at startup from the first of: OBZERVER_VERSION, a CI/platform commit
-   * (GITHUB_SHA, VERCEL_GIT_COMMIT_SHA, …), the commit checked out in .git, a container revision
-   * (K_REVISION, …), then package.json `version`. `false` reports none.
+   * When unset it is inferred at startup from the first of: OBZERVER_VERSION, package.json `version`, a
+   * CI/platform commit (GITHUB_SHA, VERCEL_GIT_COMMIT_SHA, …), the commit checked out in .git, then a container
+   * revision (K_REVISION, …). `false` reports none.
    */
   serviceVersion?: string | false | null;
   environment?: string;

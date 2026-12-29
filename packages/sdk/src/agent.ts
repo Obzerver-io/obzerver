@@ -136,6 +136,9 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
   const env = process.env;
   const pkg = readPackage(cwd);
   const release = inferRelease(options.serviceVersion, env, cwd, pkg.version);
+  if ('serviceVersion' in options && options.serviceVersion !== false && !(typeof options.serviceVersion === 'string' && options.serviceVersion.trim())) {
+    release.emptyOption = true;
+  }
   const autoEnv = env.OBZERVER_AUTO_INSTRUMENT?.trim();
   const autoInstrument: string[] | false = options.autoInstrument !== undefined
     ? (options.autoInstrument === false ? false : [...options.autoInstrument])
@@ -331,6 +334,10 @@ export class Agent implements AgentHooks {
     this.metrics = new Metrics(this, 10000);
     this.installProcessHooks();
     this.debug(`started service=${o.serviceId} version=${o.serviceVersion ?? 'none'} (from ${o.release.source}${o.release.from ? ` ${o.release.from}` : ''}) endpoint=${o.endpoint}`);
+    if (o.release.emptyOption) {
+      this.log(`serviceVersion was passed but is empty; using ${o.serviceVersion ? `${o.serviceVersion} from ${o.release.source}` : 'no version'}. `
+        + `Check where it comes from (npm_package_version is set only under npm run), or leave it out to use package.json.`);
+    }
     if (!o.appKey) this.log('no OBZERVER_KEY set; sending without a key (accepted only by an open collector).');
     return this;
   }

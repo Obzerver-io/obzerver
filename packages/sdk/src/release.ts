@@ -9,6 +9,8 @@ export interface Release {
   source: ReleaseSource;
   /** The env var or file it was read from, when there is one. */
   from?: string;
+  /** `serviceVersion` was passed but empty (undefined, null or blank): worth a warning at startup. */
+  emptyOption?: boolean;
 }
 
 /** Commit SHAs exposed by CI systems and hosting platforms, most specific first. */
@@ -100,10 +102,12 @@ export function readGitCommit(cwd: string): { sha: string; gitDir: string } | nu
  * Release identifier, from the first of:
  * 1. `serviceVersion` passed to init (`false` reports none)
  * 2. `OBZERVER_VERSION`
- * 3. a commit exposed by CI or the hosting platform (`GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, …)
- * 4. the commit checked out in `.git`
- * 5. a container platform revision (`K_REVISION`, …)
- * 6. `version` in package.json
+ * 3. `version` in package.json
+ * 4. a commit exposed by CI or the hosting platform (`GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, …)
+ * 5. the commit checked out in `.git`
+ * 6. a container platform revision (`K_REVISION`, …)
+ * 0.32.14: package.json before commits, so a release is named by its version (`1.2.5`), not a commit, whenever there
+ * is one. A commit names it only in an app without a package.json version.
  */
 export function inferRelease(option: string | false | null | undefined, env: NodeJS.ProcessEnv, cwd: string, pkgVersion: string | undefined): Release {
   if (option === false) return { version: null, source: 'disabled' };
@@ -114,12 +118,12 @@ export function inferRelease(option: string | false | null | undefined, env: Nod
   };
   const own = fromEnv(['OBZERVER_VERSION']);
   if (own) return { version: normaliseRelease(own.v), source: 'env', from: own.n };
+  if (pkgVersion?.trim()) return { version: normaliseRelease(pkgVersion), source: 'package.json' };
   const ci = fromEnv(CI_COMMIT_VARS);
   if (ci) return { version: normaliseRelease(ci.v), source: 'ci', from: ci.n };
   const git = readGitCommit(cwd);
   if (git) return { version: normaliseRelease(git.sha), source: 'git', from: git.gitDir };
   const rev = fromEnv(CONTAINER_REVISION_VARS);
   if (rev) return { version: normaliseRelease(rev.v), source: 'container', from: rev.n };
-  if (pkgVersion) return { version: normaliseRelease(pkgVersion), source: 'package.json' };
   return { version: null, source: 'none' };
 }

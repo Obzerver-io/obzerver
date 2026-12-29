@@ -2,6 +2,16 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.32.14
+
+Releases named by your version.
+
+### Changed
+- **A release is named by the `version` in package.json before any commit.** With no `serviceVersion` and no `OBZERVER_VERSION`, a dev machine or a CI deploy showed the checked-out commit (`7d8495a344f4`) instead of `1.2.5`. The order is now `serviceVersion`, `OBZERVER_VERSION`, package.json `version`, then a CI commit, the commit in `.git` and a container revision. Deploys of the same version count as one release; to tell them apart, pass the commit yourself (`serviceVersion: process.env.GIT_SHA`).
+
+### Added
+- **A warning when `serviceVersion` is passed but empty**, as with `npm_package_version` outside `npm run`: the log says which version is used instead and where it came from.
+
 ## v0.32.13
 
 Next.js 15.5 works too.
