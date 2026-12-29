@@ -102,14 +102,25 @@ type Attrs = Record<string, unknown>;
 /** Strip Next.js's file suffix: `/orders/[id]/page` → `/orders/[id]`, `/api/hello/route` → `/api/hello`. */
 export const nextRoute = (r: string): string => r.replace(/\/(page|route)$/, '') || '/';
 
-/** What a Next.js span tells about the request it runs in. Exported for tests. */
-export function onNextSpan(trace: Pick<AdapterRequest, 'route'> | null, attrs: Attrs, name: string): void {
+/** Requests named from the request span's name, not from a route Next.js gave: a route that comes later replaces it. */
+const namedFromSpan = new WeakSet<object>();
+
+/**
+ * What a Next.js span tells about the request it runs in. Exported for tests. `ended`: the span is ending. The request's
+ * own span (BaseServer.handleRequest) is named after the route only once Next.js knows it; until then its name is the
+ * raw path, and Next.js 15 even ends one such span (`GET /orders/42`) before the spans that carry the route. So its name
+ * is taken only when it ends and nothing named the request yet, and a route a span gives later still wins.
+ */
+export function onNextSpan(trace: Pick<AdapterRequest, 'route'> | null, attrs: Attrs, name: string, ended = false): void {
   if (!trace) return;
   const route = attrs['next.route'];
-  if (typeof route === 'string' && route && !trace.route && !route.startsWith('/_')) trace.route = nextRoute(route);
-  if (attrs['next.span_type'] === 'BaseServer.handleRequest' && !trace.route && / \//.test(name)) {
+  if (typeof route === 'string' && route && !route.startsWith('/_') && (!trace.route || namedFromSpan.has(trace))) {
+    trace.route = nextRoute(route);
+    namedFromSpan.delete(trace);
+  }
+  if (ended && attrs['next.span_type'] === 'BaseServer.handleRequest' && !trace.route && / \//.test(name)) {
     const r = name.slice(name.indexOf(' ') + 1);
-    if (!r.startsWith('/_')) trace.route = nextRoute(r);
+    if (!r.startsWith('/_')) { trace.route = nextRoute(r); namedFromSpan.add(trace); }
   }
 }
 
@@ -152,7 +163,7 @@ function installTracer(): boolean {
         isRecording: () => true,
         recordException(e: unknown) { mw?.fail(e); },
         end() {
-          onNextSpan(trace, attrs, spanName); mw?.finish(); render?.finishAdopting();
+          onNextSpan(trace, attrs, spanName, true); mw?.finish(); render?.finishAdopting();
           if (lookup) {
             const status = attrs['next.fetch.cache_status'];
             const statement = fetchStatement(attrs);

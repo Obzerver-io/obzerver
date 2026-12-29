@@ -40,7 +40,17 @@ test('onNextSpan names the request from Next.js\'s spans, first route wins, inte
   // A request Next.js handled without a route module: the handleRequest span's name.
   const u = { route: null as string | null };
   next.onNextSpan(u, { 'next.span_type': 'BaseServer.handleRequest' }, 'GET /blog/[slug]/page');
+  assert.equal(u.route, null, 'not from its name while it runs: Next.js 15 names it with the raw path');
+  next.onNextSpan(u, { 'next.span_type': 'BaseServer.handleRequest' }, 'GET /blog/[slug]/page', true);
   assert.equal(u.route, '/blog/[slug]');
+  // Next.js 15: the request's span keeps the raw path; the route comes from a span inside it.
+  const v = { route: null as string | null };
+  next.onNextSpan(v, { 'next.span_type': 'BaseServer.handleRequest' }, 'GET /orders/42');
+  next.onNextSpan(v, { 'next.span_type': 'BaseServer.handleRequest' }, 'GET /orders/42', true); // an outer span ends first
+  assert.equal(v.route, '/orders/42');
+  next.onNextSpan(v, { 'next.span_type': 'NextNodeServer.findPageComponents', 'next.route': '/orders/[id]' }, 'resolve page components');
+  next.onNextSpan(v, { 'next.span_type': 'BaseServer.handleRequest' }, 'GET /orders/42', true);
+  assert.equal(v.route, '/orders/[id]');
   next.onNextSpan(null, { 'next.route': '/x' }, 'y'); // no request: nothing to name
 });
 

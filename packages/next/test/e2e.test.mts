@@ -13,10 +13,13 @@ import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const app = path.join(here, 'app');
+// OBZ_NEXT_APP / OBZ_NEXT_BIN / OBZ_NEXT_BUILD_ARGS: the same checks on a copy of this app set up with another Next.js
+// version (for 15.5: its own next, react and TypeScript 6, and middleware.ts in place of proxy.ts), and its build flags.
+const app = process.env.OBZ_NEXT_APP ?? path.join(here, 'app');
 const pkg = path.resolve(here, '..');
 const sdk = path.resolve(pkg, '../sdk');
-const nextBin = path.resolve(pkg, '../../node_modules/next/dist/bin/next');
+const nextBin = process.env.OBZ_NEXT_BIN ?? path.resolve(pkg, '../../node_modules/next/dist/bin/next');
+const buildArgs = (process.env.OBZ_NEXT_BUILD_ARGS ?? '').split(' ').filter(Boolean);
 
 const traces: any[] = [];
 const errors: any[] = [];
@@ -60,7 +63,7 @@ before(async () => {
   for (let i = 0; i < 40; i++) { try { await fetch(`${process.env.UPSTREAM}/products`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
 
   fs.rmSync(path.join(app, '.next'), { recursive: true, force: true });
-  const build = spawnSync(process.execPath, [nextBin, 'build', app], { cwd: app, encoding: 'utf8', env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' }, timeout: 240000 });
+  const build = spawnSync(process.execPath, [nextBin, 'build', ...buildArgs, app], { cwd: app, encoding: 'utf8', env: { ...process.env, NEXT_TELEMETRY_DISABLED: '1' }, timeout: 240000 });
   assert.equal(build.status, 0, `next build failed:\n${build.stdout}\n${build.stderr}`);
 
   const port = await freePort();

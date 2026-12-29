@@ -163,4 +163,22 @@ with their hit ratio.
 - Apps hosted on Vercel: use `@vercel/otel` and the OpenTelemetry route.
 - A `'use cache'` function is named from its source file. A build deployed without its sources (a standalone image) names it by file and place instead: `'use cache' lib/data.ts #1`.
 - `unstable_cache` keeps its function's name only when the build does; give it `tags` to name it in production.
-- Tested with Next.js 16 (App Router).
+- Tested with Next.js 16 (App Router), on every release.
+
+## Next.js 15.5
+
+Checked once on Next.js 15.5, with webpack and Turbopack builds (the same results). Next.js 15 is out of support since October 2026, so moving to 16 is the better fix for what's missing here.
+
+| | Next.js 15.5 |
+|---|---|
+| Pages and route handlers named by their route (`GET /orders/[id]`) | Yes |
+| Server actions by name | Yes |
+| tRPC procedures by name, batches split | Yes |
+| Pages served from the page cache (ISR), and stale pages regenerated as jobs | Yes |
+| Next.js's own files kept out of Requests | Yes |
+| Errors with the line in your source | No: the line in the built file under `.next/server` |
+| Middleware as a step of the request | No: Next.js 15 runs middleware on the Edge runtime |
+| Fetches through the data cache as hits and misses | No |
+| `unstable_cache` and `'use cache'` lookups | No |
+
+Requests, queries, outgoing calls and errors are recorded either way; what says No is missing detail, not missing data.
