@@ -69,6 +69,7 @@ export function patchPino(pino: unknown, file: string | undefined, agent: AgentH
       if (!quiet) {
         let attrs: Record<string, unknown> | undefined;
         let text = msg;
+        const err = obj instanceof Error ? obj : isPlain(obj) && obj.err instanceof Error ? obj.err : undefined;
         if (obj instanceof Error) {
           agent.captureError(obj);
           attrs = { err: errAttrs(obj) };
@@ -80,7 +81,7 @@ export function patchPino(pino: unknown, file: string | undefined, agent: AgentH
           if (!Object.keys(attrs).length) attrs = undefined;
         }
         const level = this.levels?.labels?.[num] ?? PINO_LEVELS[num] ?? 'info';
-        agent.recordLog(level, text === undefined ? '' : typeof text === 'string' ? text : util.format(text), nameOf(this), attrs);
+        agent.recordLog(level, text === undefined ? '' : typeof text === 'string' ? text : util.format(text), nameOf(this), attrs, err);
       }
     } catch { /* never break logging */ }
     return orig.call(this, out, msg, num);

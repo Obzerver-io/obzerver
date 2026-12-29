@@ -69,6 +69,8 @@ export class Trace {
   operationId: string | null = null;
   readonly tags: Record<string, unknown> = {};
   readonly errors: ErrorRecord[] = [];
+  /** The last error the request logged: what a 5xx answered without a thrown error is reported as. */
+  loggedError: ErrorRecord | null = null;
   /** Closers for spans that end when the request ends (Express middleware, handlers). */
   readonly openSpans: Array<(err?: unknown) => void> = [];
   logs = 0;

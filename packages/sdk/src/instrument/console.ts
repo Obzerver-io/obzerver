@@ -18,7 +18,7 @@ export function patchConsole(agent: AgentHooks): void {
       agent.inLog = true;
       try {
         orig.apply(this, args);
-        agent.recordLog(LEVELS[method], util.format(...args), 'console');
+        agent.recordLog(LEVELS[method], util.format(...args), 'console', undefined, args.find((a): a is Error => a instanceof Error));
       } catch { /* never break logging */ } finally {
         agent.inLog = false;
       }

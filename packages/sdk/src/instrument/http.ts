@@ -1,11 +1,14 @@
 import * as http from 'node:http';
 import * as https from 'node:https';
+import * as dc from 'node:diagnostics_channel';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ClientRequest, IncomingMessage, ServerResponse } from 'node:http';
-import { als, runSpan, startSpan, traceparentFor } from '../context';
+import { als, runSpan, startSpan, traceparentFor, type Span } from '../context';
 import { kTrace, type AgentHooks, type TracedRequest } from '../agent-types';
 import { normalizeSql, summarizeSql, insideDbSpan } from './db';
 import { neonQueryOf } from './drivers';
 import { fetchHooks } from '../plugins';
+import { postgrestCall, postgrestCode, postgrestRows } from './supabase';
 
 const kPatched = Symbol.for('obzerver.patched');
 type Patchable = Function & { [kPatched]?: boolean };
@@ -101,9 +104,15 @@ export function patchClients(agent: AgentHooks): void {
   }
 }
 
+/** Set while a call made through the patched fetch is under way, so the undici channel doesn't record it again. */
+const seen = new AsyncLocalStorage<true>();
+
 export function patchFetch(agent: AgentHooks): void {
-  const orig = globalThis.fetch as typeof fetch & Patchable;
-  if (typeof orig !== 'function' || orig[kPatched]) return;
+  const native = globalThis.fetch as typeof fetch & Patchable;
+  if (typeof native !== 'function' || native[kPatched]) return;
+  const orig = function (this: unknown, input: string | URL | Request, init?: RequestInit): Promise<Response> {
+    return als.getStore() ? seen.run(true, () => native.call(this, input, init)) : native.call(this, input, init);
+  };
   const wrapped = function fetch(this: unknown, input: string | URL | Request, init?: RequestInit): Promise<Response> {
     const store = als.getStore();
     let url: URL;
@@ -138,10 +147,30 @@ export function patchFetch(agent: AgentHooks): void {
         });
       }, { system: 'postgres', statement: norm, host, driver: 'neon', ...(neon.batch > 1 ? { batch: neon.batch } : {}) });
     }
+    const headersOf = () => new Headers(init?.headers || (typeof input === 'object' && 'headers' in input ? input.headers : undefined));
+    // Supabase: a table read or write, recorded as the query it is.
+    const rest = agent.options.instrument.supabase && url.pathname.includes('/rest/v1/') ? postgrestCall(method, url.pathname, url.search, headersOf().get('prefer')) : null;
+    if (rest) {
+      return runSpan(rest.name, 'db', () => {
+        const span = als.getStore()!.span!;
+        return orig.call(this, input, init).then(async (res: Response) => {
+          span.attrs.status = res.status;
+          const rows = postgrestRows(res.headers.get('content-range'));
+          if (rows !== undefined) span.attrs.rows = rows;
+          if (!res.ok) {
+            let code = postgrestCode(res.headers.get('proxy-status'));
+            let message: string | undefined;
+            try { const j = await res.clone().json() as { code?: string; message?: string }; code = j?.code || code; message = j?.message; } catch { /* no JSON body */ }
+            failRest(span, res.status, code, message);
+          }
+          return res;
+        });
+      }, { system: 'supabase', statement: rest.statement, table: rest.table, host });
+    }
     return runSpan(`${method} ${host}`, 'http', () => {
       const span = als.getStore()!.span!;
       span.attrs = { host, url: `${url.protocol}//${host}${agent.redact.traces.text(url.pathname)}`, method };
-      const headers = new Headers(init?.headers || (typeof input === 'object' && 'headers' in input ? input.headers : undefined));
+      const headers = headersOf();
       if (!headers.has('traceparent')) headers.set('traceparent', traceparentFor(store.trace, span));
       return orig.call(this, input, { ...(init || {}), headers }).then((res: Response) => {
         span.attrs.status = res.status;
@@ -152,6 +181,79 @@ export function patchFetch(agent: AgentHooks): void {
   } as typeof fetch & Patchable;
   wrapped[kPatched] = true;
   globalThis.fetch = wrapped;
+}
+
+function failRest(span: Span, status: number, code: string | null, message?: string): void {
+  if (code) span.attrs.code = code;
+  span.fail([code, message].filter(Boolean).join(': ') || `HTTP ${status}`);
+}
+
+/** What undici publishes about a request (Node's own fetch is undici). */
+interface UndiciRequest { origin?: string | URL; path?: string; method?: string; headers?: unknown; addHeader?(k: string, v: string): unknown }
+
+/** Request headers as undici keeps them: `[k, v, …]` (6 and later) or `"k: v\r\n…"` (5). */
+function sentHeader(headers: unknown, name: string): string | null {
+  if (Array.isArray(headers)) {
+    for (let i = 0; i + 1 < headers.length; i += 2) if (String(headers[i]).toLowerCase() === name) return String(headers[i + 1]);
+    return null;
+  }
+  return typeof headers === 'string' ? new RegExp(`^${name}: ?(.*)$`, 'im').exec(headers)?.[1]?.trim() ?? null : null;
+}
+
+/** Response headers: a flat list of Buffers. */
+function receivedHeader(headers: unknown, name: string): string | null {
+  if (!Array.isArray(headers)) return null;
+  for (let i = 0; i + 1 < headers.length; i += 2) if (String(headers[i]).toLowerCase() === name) return String(headers[i + 1]);
+  return null;
+}
+
+let undiciSubscribed = false;
+/**
+ * Calls the patched fetch never sees: a client that kept its own reference to `fetch` before Obzerver started
+ * (supabase-js does, in createClient()), and the `undici` package. undici announces every request it sends on a
+ * diagnostics channel, in the context of the request that made it.
+ */
+export function subscribeUndici(agent: AgentHooks): void {
+  if (undiciSubscribed) return;
+  undiciSubscribed = true;
+  const spans = new WeakMap<object, { span: Span; rest: boolean }>();
+  dc.subscribe('undici:request:create', (msg) => {
+    try {
+      const store = als.getStore();
+      if (!store || store.trace.finished || seen.getStore() || insideDbSpan()) return;
+      const open = store.span;
+      if (open && open.end === null && open.kind === 'llm') return; // the LLM call this request is
+      const req = (msg as { request: UndiciRequest }).request;
+      if (sentHeader(req.headers, 'x-obzerver-internal')) return;
+      const url = new URL(String(req.path || '/'), String(req.origin));
+      const method = String(req.method || 'GET').toUpperCase();
+      const rest = agent.options.instrument.supabase ? postgrestCall(method, url.pathname, url.search, sentHeader(req.headers, 'prefer')) : null;
+      const span = rest
+        ? startSpan(rest.name, 'db', { system: 'supabase', statement: rest.statement, table: rest.table, host: url.host })
+        : startSpan(`${method} ${url.host}`, 'http', { host: url.host, url: `${url.protocol}//${url.host}${agent.redact.traces.text(url.pathname)}`, method });
+      if (!span) return;
+      spans.set(req, { span, rest: !!rest });
+      if (!rest && !sentHeader(req.headers, 'traceparent')) req.addHeader?.('traceparent', traceparentFor(store.trace, span));
+    } catch (e) { agent.debug('undici request not recorded', e); }
+  });
+  dc.subscribe('undici:request:headers', (msg) => {
+    const { request, response } = msg as { request: object; response: { statusCode: number; headers: unknown } };
+    const s = spans.get(request);
+    if (!s) return;
+    const status = response.statusCode;
+    s.span.attrs.status = status;
+    if (s.rest) {
+      const rows = postgrestRows(receivedHeader(response.headers, 'content-range'));
+      if (rows !== undefined) s.span.attrs.rows = rows;
+      if (status >= 400) failRest(s.span, status, postgrestCode(receivedHeader(response.headers, 'proxy-status')));
+    } else if (status >= 500) s.span.fail(`HTTP ${status}`);
+    s.span.finish();
+  });
+  dc.subscribe('undici:request:error', (msg) => {
+    const { request, error } = msg as { request: object; error: unknown };
+    const s = spans.get(request);
+    if (s && s.span.end === null) s.span.fail(error).finish();
+  });
 }
 
 export { kTrace };

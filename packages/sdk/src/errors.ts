@@ -125,6 +125,18 @@ export function statusOf(err: unknown): number | undefined {
   return Number.isInteger(s) ? (s as number) : undefined;
 }
 
+/** An error the app logged but didn't throw. Its message is the log line's first line; its stack, where it was logged. */
+class LoggedError extends Error {}
+export function loggedError(message: string): Error {
+  const prev = Error.stackTraceLimit;
+  Error.stackTraceLimit = 25; // the logger's own frames come first
+  const e = new LoggedError(message.split('\n')[0].slice(0, 500));
+  Error.stackTraceLimit = prev;
+  // Where the app logged it, without Obzerver's own frames on top.
+  e.stack = (e.stack ?? '').split('\n').filter((l) => !(l.startsWith('    at ') && OBZERVER_CODE.test(l))).join('\n').replace(/^Error/, 'LoggedError');
+  return e;
+}
+
 export interface BuildErrorOptions {
   cwd: string;
   redactor: Redactor;

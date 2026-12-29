@@ -12,8 +12,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Transport } from './transport';
 import { als, Trace, Span, nowMs, parseTraceparent, currentTrace, currentSpan, isThenable } from './context';
 import { createRedactor, type Redactor } from './redact';
-import { buildError, statusOf, callSite, firstAppFrame } from './errors';
-import { patchServers, patchClients, patchFetch } from './instrument/http';
+import { buildError, loggedError, statusOf, callSite, firstAppFrame } from './errors';
+import { patchServers, patchClients, patchFetch, subscribeUndici } from './instrument/http';
 import { loadPlugins, fetchHooks, llmHint, moduleHooks } from './plugins';
 import { instrumentExpress } from './instrument/express';
 import { instrumentFastify } from './instrument/fastify';
@@ -179,7 +179,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
-    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, trpc: true, ...(options.instrument || {}) },
+    instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, trpc: true, supabase: true, ...(options.instrument || {}) },
     llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000), detectSecrets: options.llm?.detectSecrets ?? true,
       scrub: options.llm?.scrub ?? (process.env.OBZERVER_LLM_SCRUB && /^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_SCRUB) ? false : {}) },
     plugins: options.plugins,
@@ -322,6 +322,7 @@ export class Agent implements AgentHooks {
     }
     this.plugins = plugins.map((p) => `${p.name}@${p.version}`);
     if (o.instrument.fetch || fetchHooks.length) patchFetch(this);
+    if (o.instrument.fetch) subscribeUndici(this);
     if (o.forwardLogs && o.instrument.console) patchConsole(this);
     this.hookModules();
     if (o.instrument.prisma && installPrisma(() => this.frameworks.add('prisma'))) this.debug('prisma: tracing helper registered');
@@ -601,6 +602,9 @@ export class Agent implements AgentHooks {
       // tRPC catches what a procedure throws: the error is the procedure's, recorded here (a 4xx code is handled).
       if (one && one.error != null && !trace.errors.some((e) => e.raw === one.error)) trace.errors.push({ raw: one.error, at: one.end ?? nowMs() });
       const unhandled = status >= 500 || gqlFailed;
+      // The app answered 5xx itself, with no error thrown or captured (a client that returns `{ error }`, as supabase-js
+      // does): the last error it logged says what failed.
+      if (status >= 500 && !gqlFailed && !trace.errors.length && !trace.handledErrors && trace.loggedError) trace.errors.push(trace.loggedError);
       const duration = trace.root.duration;
       const errorEvents = trace.errors.map((e) => {
         const s = statusOf(e.raw);
@@ -975,10 +979,11 @@ export class Agent implements AgentHooks {
   // ---------------------------------------------------------------- logs, errors, process
   currentTraceId(): string | null { return currentTrace()?.traceId ?? null; }
 
-  recordLog(level: string, message: string, logger: string | null, attrs?: Record<string, unknown>): void {
+  recordLog(level: string, message: string, logger: string | null, attrs?: Record<string, unknown>, err?: Error): void {
     if (!this.transport || !this.options.forwardLogs) return;
     const store = als.getStore();
     const t = store?.trace;
+    if (t && !t.finished && t.kind === 'http' && (level === 'error' || level === 'fatal') && (err || message)) t.loggedError = { raw: err ?? loggedError(String(message)), at: nowMs() };
     if (t) t.logs++;
     const found = new Set<string>();
     const kinds: ScrubFound = {};

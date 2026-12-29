@@ -18,7 +18,7 @@ export interface AgentHooks {
   inflight: number;
   startHttp(req: IncomingMessage, res: ServerResponse): Trace | null;
   recordRequestError(trace: Trace, err: unknown): void;
-  recordLog(level: string, message: string, logger: string | null, attrs?: Record<string, unknown>): void;
+  recordLog(level: string, message: string, logger: string | null, attrs?: Record<string, unknown>, err?: Error): void;
   captureError(err: unknown, extra?: { handled?: boolean; operation?: string; standalone?: boolean }): void;
   currentTraceId(): string | null;
   startRpc(path: string, traceparent: unknown): Trace | null;
