@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import { SourceMap } from 'node:module';
 import type { StackFrame, WireError } from './protocol';
 import type { Redactor } from './redact';
 
@@ -30,6 +31,24 @@ const projectFile = (f: string): boolean => {
   return ok;
 };
 
+const maps = new Map<string, SourceMap | null>();
+/**
+ * The source map next to a built file (`page.js.map`), when Node didn't map the frame itself: Next.js 15 replaces
+ * Error.prepareStackTrace, which turns Node's own source map support off.
+ */
+function sourceMapOf(file: string): SourceMap | null {
+  let m = maps.get(file);
+  if (m !== undefined) return m;
+  m = null;
+  try {
+    const mapFile = file + '.map';
+    if (fs.statSync(mapFile).size < 20_000_000) m = new SourceMap(JSON.parse(fs.readFileSync(mapFile, 'utf8')));
+  } catch { /* no map */ }
+  if (maps.size > 200) maps.clear();
+  maps.set(file, m);
+  return m;
+}
+
 export function parseStack(stack: unknown, cwd: string): StackFrame[] {
   if (typeof stack !== 'string') return [];
   const frames: StackFrame[] = [];
@@ -37,8 +56,22 @@ export function parseStack(stack: unknown, cwd: string): StackFrame[] {
     const m = FRAME_RE.exec(line);
     if (!m) continue;
     let file = m[2];
+    let lineNo = Number(m[3]);
+    let colNo = Number(m[4]);
     if (file.startsWith('file://')) file = file.slice(7);
     if (file.startsWith('async ')) file = file.slice(6);
+    if (file.endsWith('.js') && path.isAbsolute(file) && !file.includes('node_modules') && !file.startsWith(SDK_DIR)) {
+      const e = sourceMapOf(file)?.findEntry(lineNo - 1, colNo - 1) as { originalSource?: string; originalLine?: number; originalColumn?: number } | undefined;
+      if (e?.originalSource && typeof e.originalLine === 'number') {
+        let src = e.originalSource;
+        if (src.startsWith('file://')) src = src.slice(7);
+        // Sources relative to the map: as Node gives them when it maps the frame itself.
+        file = /^[a-z]+:\/\//.test(src) || path.isAbsolute(src) ? src : path.relative(path.dirname(file), path.resolve(path.dirname(file), src)) || src;
+        if (!file.startsWith('.') && !path.isAbsolute(file) && !/^[a-z]+:\/\//.test(file)) file = './' + file;
+        lineNo = e.originalLine + 1;
+        colNo = (e.originalColumn ?? 0) + 1;
+      }
+    }
     // 0.32.0: frames mapped back to source by a bundler's source map (Next.js) are relative to the built chunk
     // (`../../../../app/orders/%5Bid%5D/page.tsx`) or carry a bundler scheme (`webpack://app/./app/page.tsx`):
     // take them as paths in the project.
@@ -60,7 +93,7 @@ export function parseStack(stack: unknown, cwd: string): StackFrame[] {
     const fn = (m[1] || '<anonymous>').replace(/^async /, '');
     const inApp = !file.startsWith('node:') && !file.includes('node_modules') && !file.startsWith('internal/')
       && path.isAbsolute(file) && !file.startsWith(SDK_DIR);
-    frames.push({ fn, file, rel: path.isAbsolute(file) ? path.relative(cwd, file) : file, line: Number(m[3]), col: Number(m[4]), inApp });
+    frames.push({ fn, file, rel: path.isAbsolute(file) ? path.relative(cwd, file) : file, line: lineNo, col: colNo, inApp });
   }
   return frames;
 }

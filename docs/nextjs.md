@@ -174,9 +174,9 @@ Checked once on Next.js 15.5, with webpack and Turbopack builds (the same result
 | Pages and route handlers named by their route (`GET /orders/[id]`) | Yes |
 | Server actions by name | Yes |
 | tRPC procedures by name, batches split | Yes |
+| Errors with the line in your source | Yes |
 | Pages served from the page cache (ISR), and stale pages regenerated as jobs | Yes |
 | Next.js's own files kept out of Requests | Yes |
-| Errors with the line in your source | No: the line in the built file under `.next/server` |
 | Middleware as a step of the request | No: Next.js 15 runs middleware on the Edge runtime |
 | Fetches through the data cache as hits and misses | No |
 | `unstable_cache` and `'use cache'` lookups | No |
