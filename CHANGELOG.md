@@ -2,6 +2,17 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.32.13
+
+Next.js 15.5 works too.
+
+### Fixed
+- **Pages with a dynamic route were named by their path on Next.js 15** (`GET /orders/42`, `GET /orders/7`), so every id became a route of its own. They are named by their route again (`GET /orders/[id]`).
+- **Errors on Next.js 15 pointed at the built file** under `.next/server` instead of the line in your source. Stack frames still in a built file are now mapped through the source map next to it, in any bundled Node.js app.
+
+### Docs
+- **What works on Next.js 15.5** in the Next.js guide: route names, server actions, tRPC, errors with their source line, ISR and Next.js's own files do; middleware steps (Edge in 15), data-cache hits and `unstable_cache`/`'use cache'` lookups don't.
+
 ## v0.32.12
 
 ### Added
