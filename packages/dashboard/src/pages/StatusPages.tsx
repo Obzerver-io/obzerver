@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Radio, Plus, Pencil, Trash2, ExternalLink, Megaphone, X } from 'lucide-react';
+import { Radio, Plus, Pencil, Trash2, ExternalLink, Megaphone, X, Sparkles } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { Can } from '../lib/auth';
 import { useWin } from '../lib/ctx';
@@ -29,6 +29,55 @@ export const C_STATUS: Record<CStatus, { label: string; color: string; kind: 'go
 };
 const I_STATUS: IStatus[] = ['investigating', 'identified', 'monitoring', 'resolved'];
 const cap = (s: string) => s[0].toUpperCase() + s.slice(1).replace('_', ' ');
+
+// 0.32.15: components suggested from the applications and routes Obzerver sees, so a new page doesn't start empty.
+interface OpRow { service: string; name: string; route: string | null; calls: number; p95: number | null }
+export interface Suggestion { key: string; name: string; service: string; operation: string | null; latencyMs: number | null; calls: number; whole: boolean }
+
+const ACRONYMS: Record<string, string> = { api: 'API', ui: 'UI', db: 'DB', rpc: 'RPC', graphql: 'GraphQL', grpc: 'gRPC', ai: 'AI', id: 'ID', sso: 'SSO', cms: 'CMS', bff: 'BFF', ws: 'WebSocket', svc: 'Service', srv: 'Server' };
+const word = (w: string) => ACRONYMS[w.toLowerCase()] ?? (w[0]?.toUpperCase() ?? '') + w.slice(1);
+/** places-api → Places API, shop_worker → Shop Worker. */
+export const serviceTitle = (id: string) => id.replace(/^@[^/]+\//, '').split(/[-_.\s/]+/).filter(Boolean).map(word).join(' ') || id;
+/** GET /api/checkout/[id] → Checkout; /search → Search; the route itself when nothing reads as a name. */
+export function routeTitle(name: string): string {
+  const path = name.replace(/^[A-Z]+\s+/, '');
+  const parts = path.split('/').filter((x) => x && !/^[[:]|^\*|^v\d+$|^api$/i.test(x) && !/[[\]{}:]/.test(x));
+  const last = parts[parts.length - 1];
+  return last ? last.split(/[-_.]+/).filter(Boolean).map(word).join(' ') : name;
+}
+/** Twice the usual p95, rounded up: to 50 ms below 1 s, to 250 ms above. */
+export const latencyLimit = (p95: number | null) => (p95 == null || !(p95 > 0) ? null : p95 * 2 < 1000 ? Math.ceil((p95 * 2) / 50) * 50 : Math.ceil((p95 * 2) / 250) * 250);
+const keyOf = (service: string, operation: string | null) => `${service}\u0000${operation ?? ''}`;
+
+/**
+ * One component per application that served requests (the whole application, its limit from the routes carrying at
+ * least 5% of its calls), then each application's three busiest routes as their own components.
+ */
+export function suggestComponents(ops: OpRow[], services: string[]): Suggestion[] {
+  const by = new Map<string, OpRow[]>();
+  for (const o of ops) if (o.calls > 0) by.set(o.service, [...(by.get(o.service) ?? []), o]);
+  const out: Suggestion[] = [];
+  const ids = [...new Set([...by.keys(), ...services])];
+  ids.sort((a, b) => (by.get(b) ?? []).reduce((n, o) => n + o.calls, 0) - (by.get(a) ?? []).reduce((n, o) => n + o.calls, 0));
+  for (const service of ids) {
+    const rows = (by.get(service) ?? []).sort((a, b) => b.calls - a.calls);
+    const total = rows.reduce((n, o) => n + o.calls, 0);
+    const usual = rows.filter((o) => o.calls >= total * 0.05 && o.p95 != null).reduce<number | null>((m, o) => Math.max(m ?? 0, o.p95!), null);
+    out.push({ key: keyOf(service, null), name: serviceTitle(service), service, operation: null, latencyMs: latencyLimit(usual), calls: total, whole: true });
+    for (const o of rows.slice(0, 3)) {
+      if (rows.length < 2) break;
+      out.push({ key: keyOf(service, o.name), name: routeTitle(o.name), service, operation: o.name, latencyMs: latencyLimit(o.p95), calls: o.calls, whole: false });
+    }
+  }
+  return out;
+}
+
+function useSuggestions(): Suggestion[] | null {
+  const win = useWin();
+  const { data } = useApi<OpRow[]>(`/api/operations?range=${86400e3}&kind=http`, []);
+  return useMemo(() => (data ? suggestComponents(data, (win.meta?.services ?? []).map((s) => s.id)) : null), [data, win.meta]);
+}
+const fmtCalls = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
 
 export default function StatusPages() {
   const win = useWin();
@@ -94,7 +143,10 @@ function PageAdmin({ id, onEdit, onDeleted, onChanged }: { id: number; onEdit: (
       </Card>
 
       <Card title="Components" sub="status from the last 10 minutes of traffic; bars show the last 90 days" pad={false}>
-        {data.components.length === 0 ? <Empty title="No components">Edit the page to map components to applications and routes.</Empty> : data.components.map((c) => (
+        {data.components.length === 0 ? <Empty title="No components">
+          <div className="flex flex-col items-center gap-2">Map components to applications and routes.
+            <Can perm="status.manage"><button className="btn h-7" onClick={() => onEdit(p)}><Sparkles size={13} />Add from my applications</button></Can></div>
+        </Empty> : data.components.map((c) => (
           <div key={c.id} className="px-3.5 py-3 border-b border-[#1d1d26] last:border-0">
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0"><div className="font-medium">{c.name}</div><div className="text-mute text-[11.5px] mono truncate">{c.service}{c.operation ? ` · ${c.operation}` : ''}{c.latencyMs ? ` · degraded above p95 ${c.latencyMs}ms` : ''}</div></div>
@@ -194,6 +246,18 @@ function PageEditor({ page, onClose, onSaved }: { page: Partial<Page>; onClose: 
   const [p, setP] = useState<Partial<Page>>({ ...page, components: page.components ?? [] });
   const [err, setErr] = useState('');
   const comps = p.components || [];
+  const suggestions = useSuggestions();
+  // A new page starts with one component per application that served requests in the last day.
+  const [prefilled, setPrefilled] = useState(!!page.id || (page.components?.length ?? 0) > 0);
+  useEffect(() => {
+    if (prefilled || !suggestions) return;
+    setPrefilled(true);
+    const whole = suggestions.filter((x) => x.whole && x.calls > 0);
+    if (whole.length) setP((cur) => ({ ...cur, components: whole.map(({ name, service, operation, latencyMs }) => ({ id: '', name, service, operation, latencyMs })) }));
+  }, [suggestions, prefilled]);
+  const has = (x: Suggestion) => comps.some((c) => c.service === x.service && (c.operation || null) === x.operation);
+  const extra = (suggestions ?? []).filter((x) => !has(x));
+  const add = (x: Suggestion) => setP({ ...p, components: [...comps, { id: '', name: x.name, service: x.service, operation: x.operation, latencyMs: x.latencyMs }] });
   const setComp = (i: number, patch: Partial<Component>) => setP({ ...p, components: comps.map((c, k) => (k === i ? { ...c, ...patch } : c)) });
   const save = async () => {
     try {
@@ -226,6 +290,26 @@ function PageEditor({ page, onClose, onSaved }: { page: Partial<Page>; onClose: 
             <button className="btn btn-ghost h-7 px-2" onClick={() => setP({ ...p, components: comps.filter((_, k) => k !== i) })}><Trash2 size={13} /></button>
           </div>
         ))}
+        {extra.length > 0 && (
+          <div className="mt-2 flex flex-col gap-1.5">
+            <div className="text-[12px] font-semibold flex items-center gap-1.5"><Sparkles size={13} className="text-brand" />Suggested from your applications</div>
+            <div className="text-mute text-[11.5px]">From the last 24 hours of traffic. Nothing is added to a page until you add it here.</div>
+            <div className="flex flex-col">
+              {extra.map((x) => (
+                <div key={x.key} className="flex items-center justify-between gap-3 py-1.5 border-b border-[#1d1d26] last:border-0">
+                  <div className="min-w-0 flex items-baseline gap-2">
+                    <span className="font-medium">{x.name}</span>
+                    <span className="text-mute text-[11.5px] mono truncate">{x.service}{x.operation ? ` · ${x.operation}` : ' · whole application'}</span>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0 text-mute text-[11.5px] tabular-nums">
+                    <span>{x.calls ? `${fmtCalls(x.calls)} req` : 'no requests'}{x.latencyMs ? ` · p95 limit ${x.latencyMs}ms` : ''}</span>
+                    <button className="btn h-6 px-2" onClick={() => add(x)}><Plus size={12} />Add</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
       {err && <div className="text-[#ff8a8a] mt-3">{err}</div>}
       <div className="flex justify-end gap-2 mt-4"><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={save}>Save page</button></div>

@@ -2,6 +2,15 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.32.15
+
+Status pages that don't start empty.
+
+### Added
+- **A new status page starts with a component for each application** that served requests in the last 24 hours, named readably (`shop-api` → Shop API) and degraded above twice its usual p95.
+- **Suggested from your applications** in the page editor: each application's busiest routes, and applications not on the page yet, each with Add. A published page never changes by itself; new applications only show up here.
+- **Add from my applications** on a page with no components.
+
 ## v0.32.14
 
 Releases named by your version.
