@@ -2,6 +2,7 @@
 // burn rates, and multi-window burn-rate alerts (Google SRE workbook style).
 import type { Db, Row } from './db.js';
 import type { Channel } from './alerts.js';
+import { openChannels, sealChannels } from './vault.js';
 
 export interface Slo {
   id: number;
@@ -64,7 +65,7 @@ const round = (v: number | null, d = 3): number | null => (v == null || !Number.
 export function toSlo(r: Row): Slo {
   return {
     id: r.id, name: r.name, description: r.description, kind: r.kind === 'job' || r.kind === 'llm' ? r.kind : 'http', service: r.service, operation: r.operation, model: r.model ?? null,
-    target: r.target, latencyMs: r.latency_ms, windowDays: r.window_days, channels: parse<Channel[]>(r.channels, [{ type: 'inapp' }]), created: r.created, updated: r.updated,
+    target: r.target, latencyMs: r.latency_ms, windowDays: r.window_days, channels: parse<Channel[]>(openChannels(r.channels, 'slos'), [{ type: 'inapp' }]), created: r.created, updated: r.updated,
   };
 }
 
@@ -196,8 +197,8 @@ export function syncBurnRules(db: Db, slo: Slo): void {
     const params = JSON.stringify({ sloId: slo.id, speed, threshold: cfg.factor, op: '>', minRequests: 10 });
     const name = `SLO ${slo.name}: ${cfg.label}`;
     const row = existing.find((r) => parse<{ speed?: string }>(r.params, {}).speed === speed);
-    if (row) db.run('UPDATE alert_rules SET name = ?, params = ?, channels = ? WHERE id = ?', name, params, JSON.stringify(slo.channels), row.id);
-    else db.run('INSERT INTO alert_rules(name, type, params, channels, created, builtin) VALUES(?, ?, ?, ?, ?, 1)', name, 'slo_burn', params, JSON.stringify(slo.channels), Date.now());
+    if (row) db.run('UPDATE alert_rules SET name = ?, params = ?, channels = ? WHERE id = ?', name, params, sealChannels(slo.channels, 'alert_rules', db), row.id);
+    else db.run('INSERT INTO alert_rules(name, type, params, channels, created, builtin) VALUES(?, ?, ?, ?, ?, 1)', name, 'slo_burn', params, sealChannels(slo.channels, 'alert_rules', db), Date.now());
   }
 }
 
@@ -209,7 +210,7 @@ export function saveSlo(db: Db, b: SloInput, id?: number): number {
   const now = Date.now();
   const vals = [
     String(b.name).trim(), b.description ?? null, b.kind === 'job' || b.kind === 'llm' ? b.kind : 'http', b.service || null, b.operation || null,
-    Number(b.target), b.latencyMs ? Number(b.latencyMs) : null, Number(b.windowDays ?? 7), JSON.stringify(b.channels?.length ? b.channels : [{ type: 'inapp' }]),
+    Number(b.target), b.latencyMs ? Number(b.latencyMs) : null, Number(b.windowDays ?? 7), sealChannels(b.channels?.length ? b.channels : [{ type: 'inapp' }], 'slos', db),
     b.kind === 'llm' ? (b.model || null) : null,
   ];
   let sloId = id;

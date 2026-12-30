@@ -4,6 +4,7 @@ import { maxOf, minOf } from './mathutil.js';
 import { baseline, type Baseline } from './history.js';
 import { describeLeak, type SecretGroupEvent } from './secrets.js';
 import type { Db, Row } from './db.js';
+import { openChannels } from './vault.js';
 import type { NewErrorGroup } from './ingest.js';
 import { view as anomalyView, type Transition as AnomalyTransition } from './anomalies.js';
 import { LIKELY, view as forecastView, type ForecastTransition } from './forecasts.js';
@@ -100,7 +101,7 @@ export interface Delivery { type: string; ok: boolean; status?: number; error?: 
 const parse = <T>(s: unknown, fb: T): T => { try { return typeof s === 'string' ? (JSON.parse(s) as T) : fb; } catch { return fb; } };
 
 export const toRule = (r: Row): Rule => ({
-  id: r.id, name: r.name, type: r.type, params: parse<RuleParams>(r.params, {}), channels: parse<Channel[]>(r.channels, []),
+  id: r.id, name: r.name, type: r.type, params: parse<RuleParams>(r.params, {}), channels: parse<Channel[]>(openChannels(r.channels, 'alert_rules'), []),
   enabled: !!r.enabled, state: r.state === 'firing' ? 'firing' : 'ok', create_issue: !!r.create_issue,
 });
 

@@ -51,4 +51,9 @@ export function scryptSync(pw: Data, salt: Data, len: number, o: { N?: number; r
   return Buffer.from(scrypt(bytes(pw), bytes(salt), { N: o.N ?? 16384, r: o.r ?? 8, p: o.p ?? 1, dkLen: len }));
 }
 
-export default { randomBytes, randomUUID, randomInt, createHash, createHmac, timingSafeEqual, scryptSync };
+/** Stored credentials are only encrypted when OBZERVER_ENCRYPTION_KEY is set (0.33.0), which a browser never has. */
+const noCipher = (): never => { throw new Error('The demo stores nothing encrypted'); };
+export const createCipheriv = noCipher;
+export const createDecipheriv = noCipher;
+
+export default { randomBytes, randomUUID, randomInt, createHash, createHmac, timingSafeEqual, scryptSync, createCipheriv, createDecipheriv };

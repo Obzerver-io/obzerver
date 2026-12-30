@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { checkpointInBackground, stopCheckpointing } from './checkpoint.js';
 import { FEATURE_FACTS } from './features/catalog.js';
+import { SECRET_SETTINGS, open, readFileKey, seal, type Key } from './vault.js';
 
 /** A raw database row. Columns are read by name in the query layer. */
 export type Row = Record<string, any>;
@@ -322,7 +323,11 @@ export class Db {
     return new Db(file, true);
   }
 
+  /** 0.33.0: the server's own encryption key for stored credentials, from its key file (vault.ts). */
+  readonly fileKey: Key | null;
+
   constructor(file: string, attached = false) {
+    this.fileKey = readFileKey(file);
     if (attached) {
       this.raw = new DatabaseSync(file);
       this.raw.exec('PRAGMA busy_timeout = 10000; PRAGMA cache_size = -65536; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 0;');
@@ -527,12 +532,14 @@ export class Db {
   close(): void { if (this.file) stopCheckpointing(this.file); this.raw.close(); }
 }
 
+/** Settings that hold credentials are encrypted when there is a key (0.33.0, vault.ts). */
 export function getSetting(db: Db, k: string): string | null {
-  return db.get<{ v: string }>('SELECT v FROM settings WHERE k = ?', k)?.v ?? null;
+  const v = db.get<{ v: string }>('SELECT v FROM settings WHERE k = ?', k)?.v ?? null;
+  return v && SECRET_SETTINGS.has(k) ? open(v, `settings.${k}`, db) : v;
 }
 
 export function setSetting(db: Db, k: string, v: string): void {
-  db.run('INSERT INTO settings(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v', k, v);
+  db.run('INSERT INTO settings(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v', k, SECRET_SETTINGS.has(k) ? seal(v, `settings.${k}`, db) : v);
 }
 
 export const randomKey = (prefix: string): string => `${prefix}_${crypto.randomBytes(18).toString('base64url')}`;

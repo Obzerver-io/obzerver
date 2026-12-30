@@ -14,6 +14,8 @@ import { baseline, history, historyInfo, historyTick, typical, type HistoryKind,
 import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, batchStored, noteBatch, type Row } from './db.js';
 import { createKey, listKeys, revokeKey, rotateKey, KeyError, type NewKey, type KeyMatch } from './keys.js';
 import { RateLimiter } from './ratelimit.js';
+import { securityHeaders } from './headers.js';
+import { addSecretColumns, sealChannels } from './vault.js';
 import { Projects, ProjectError, DEFAULT_PROJECT, currentProjectSlug } from './projects.js';
 import { aiConfig, publicAiConfig, saveAiConfig, configFromInput, testAi, listAiModels, ask, AiError, type AiInput, type AiEvent, type ChatTurn } from './ai.js';
 import { createIngest, type Ingest } from './ingest.js';
@@ -62,6 +64,8 @@ export interface ServerOptions {
   plus?: PlusModule | null;
   /** 0.27.3: other endpoints for the sign-in providers (tests). */
   ssoEndpoints?: EndpointOverrides;
+  /** 0.33.0: clear stored credentials that the encryption key doesn't open (`obzerver encryption forget`). */
+  forgetSecrets?: boolean;
   port?: number | string;
   host?: string;
   dbFile?: string;
@@ -224,13 +228,14 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   config.historyHourlyDays = Math.min(config.historyHourlyDays, config.historyDays);
 
   // One SQLite file per project; `db` resolves to the current request's project (see projects.ts).
-  const projects = new Projects(config.dbFile, { defaultKey: config.defaultKey });
+  const projects = new Projects(config.dbFile, { defaultKey: config.defaultKey, forgetSecrets: opts.forgetSecrets });
   const root = projects.root;
   // 0.28.0: Free's limits, lifted by Obzerver Plus (plus.ts).
   const plan = new Plan(root, opts.plus !== undefined ? opts.plus : await loadPlusModule(env), env);
   // 0.28.1: Plus's own features, with their permissions, before any route is registered.
   const plusFeatures = addFeatures((await plan.features()) as ServerFeature[]);
-  for (const f of plusFeatures) { f.plus = true; if (f.permissions) addRoutes(f.permissions); }
+  for (const f of plusFeatures) { f.plus = true; if (f.permissions) addRoutes(f.permissions); if (f.secretColumns) addSecretColumns(f.secretColumns); }
+  projects.sealAll();
   addTools(plusFeatures.flatMap((f) => f.tools ?? []), true, () => plan.isPlus());
   const live = (f: ServerFeature) => !f.plus || plan.isPlus();
   const limitFail = (reply: FastifyReply, e: unknown) => {
@@ -322,6 +327,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const secret = getSetting(root, 'session_secret') ?? crypto.randomBytes(32).toString('hex');
 
   const app = Fastify({ logger: config.logger, bodyLimit: 25 * 1024 * 1024, trustProxy: config.trustProxy });
+  securityHeaders(app, { https: !!config.publicUrl?.startsWith('https:') });
   // 0.24.0: what features (SQL Server, LLM calls) get from the server. The read path joins it further down.
   const featureCtx = {
     app, projects, config, root,
@@ -1305,7 +1311,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.post('/api/alerts/events/read', async () => { db.run('UPDATE alert_events SET read = 1 WHERE read = 0'); return { ok: true }; });
   const saveRule = (b: RuleBody = {}, id?: number): number => {
     if (!isRuleType(b.type)) throw badRequest('unknown rule type');
-    const vals = [String(b.name || RULE_TYPES[b.type].label), b.type, JSON.stringify(b.params || {}), JSON.stringify(b.channels || [{ type: 'inapp' }]), b.enabled === false ? 0 : 1, b.create_issue ? 1 : 0];
+    const vals = [String(b.name || RULE_TYPES[b.type].label), b.type, JSON.stringify(b.params || {}), sealChannels(b.channels || [{ type: 'inapp' }], 'alert_rules', db), b.enabled === false ? 0 : 1, b.create_issue ? 1 : 0];
     if (id) { db.run('UPDATE alert_rules SET name = ?, type = ?, params = ?, channels = ?, enabled = ?, create_issue = ? WHERE id = ?', ...vals, id); return id; }
     return db.run('INSERT INTO alert_rules(name, type, params, channels, enabled, create_issue, created) VALUES(?, ?, ?, ?, ?, ?, ?)', ...vals, Date.now()).lastId;
   };

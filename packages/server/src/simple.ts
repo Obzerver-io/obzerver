@@ -1,6 +1,7 @@
 // Simple mode: the dashboard in plain language. Five questions — is my app healthy, what broke, what changed,
 // what should I do, and Ask Obzeri — answered from the same data the Advanced views use.
 import type { Db, Row } from './db.js';
+import { openChannels, sealChannels } from './vault.js';
 import * as Q from './queries.js';
 import { anomalyGroups } from './correlate.js';
 import { forecasts as formingForecasts, llmBudgetSetting } from './forecasts.js';
@@ -323,7 +324,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
         why: f.plain, steps: f.action.split(/(?<=\.) /).slice(0, 3), link: `/anomalies?tab=forming&forecast=${f.id}`, linkLabel: 'See the forecast', ask: 'Is anything about to run out?' });
     }
   }
-  const notified = db.all<{ channels: string }>('SELECT channels FROM alert_rules WHERE enabled = 1').some((r) => /"type":"(email|slack|webhook)"/.test(r.channels || ''));
+  const notified = db.all<{ channels: string }>('SELECT channels FROM alert_rules WHERE enabled = 1').some((r) => /"type":"(email|slack|webhook)"/.test(openChannels(r.channels, 'alert_rules')));
   if (!notified) {
     todo.push({ id: 'notify', urgency: 'later', title: 'Get told when something breaks', why: 'Alerts only show up in this dashboard right now. Add your email or Slack so you hear about problems first.', steps: ['Pick what you want to hear about', 'Add your email or a Slack webhook', 'Send a test'], link: '/alerts', linkLabel: 'Set up alerts' });
   }
@@ -480,12 +481,12 @@ export function saveSimpleAlerts(db: Db, body: { presets?: Record<string, boolea
       const on = body.presets?.[p.id];
       if (on === true && !rules.length) {
         const shared = want ? channels([{ type: 'inapp' }]) : currentChannels(db);
-        db.run('INSERT INTO alert_rules(name, type, params, channels, enabled, created) VALUES(?, ?, ?, ?, 1, ?)', p.label, p.type, JSON.stringify({ ...p.params, preset: p.id }), JSON.stringify(shared), Date.now());
+        db.run('INSERT INTO alert_rules(name, type, params, channels, enabled, created) VALUES(?, ?, ?, ?, 1, ?)', p.label, p.type, JSON.stringify({ ...p.params, preset: p.id }), sealChannels(shared, 'alert_rules', db), Date.now());
         continue;
       }
       for (const r of rules) {
         const enabled = on === undefined ? r.enabled : on ? (r === rules[0] ? true : r.enabled) : false;
-        db.run('UPDATE alert_rules SET enabled = ?, channels = ? WHERE id = ?', enabled ? 1 : 0, JSON.stringify(channels(r.channels)), r.id);
+        db.run('UPDATE alert_rules SET enabled = ?, channels = ? WHERE id = ?', enabled ? 1 : 0, sealChannels(channels(r.channels), 'alert_rules', db), r.id);
       }
     }
   });

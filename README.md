@@ -64,7 +64,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 | **Projects** | Separate products, clients or teams in one server. Each project has its own apps, ingest keys, alerts, SLOs, issues, status pages, integrations and MCP token, stored in its own database file. Switch from the sidebar.<br><img src="docs/brand/plus.svg" alt="Plus" align="absmiddle"> Free: 3 projects; Plus: unlimited. |
 | **Breadcrumbs** | Every detail page shows the path you took to it (*Requests › GET /orders/:id › NotFoundError › Trace*), and each crumb returns to that page with its tab, filters and time range. A menu item starts a new path; a page opened from a link starts from its section. |
 | **Environments** | Apps report their environment (`OBZERVER_ENV` or `NODE_ENV`), and a picker next to the app picker narrows every view to one: overview, requests, jobs, traces, errors, logs, queries, profiler, metrics, service map, Simple mode and the assistant's tools (`environment` argument). The same app can report from several environments. Shown once apps report from more than one; the choice is part of the URL. Baselines (*usual*), long-term history, releases, alerts, SLOs and secret leaks still cover all of an app's environments, so with an environment picked the *vs usual* comparisons are hidden rather than mixed. |
-| **Security** | No open dashboard by default (a password is generated and printed once). Keys and tokens are stored as hashes and shown once. **Ingest keys** can be limited to one environment, **read keys** give scripts and CI read-only API access to one project, and any key can expire, be rotated or revoked. Rate limits on password guesses, wrong keys and requests per key. |
+| **Security** | No open dashboard by default (a password is generated and printed once). Keys and tokens are stored as hashes and shown once. **Ingest keys** can be limited to one environment, **read keys** give scripts and CI read-only API access to one project, and any key can expire, be rotated or revoked. Rate limits on password guesses, wrong keys and requests per key. The tokens and passwords you give Obzerver (GitHub, Slack, SMTP, your AI key…) are encrypted in its database. |
 | **Requests** | Every HTTP route by **route template** (`GET /orders/:id`); a request no route matched is `(unmatched)`, while a 404 the app answers itself from a middleware mounted on a path (a CMS) keeps its path, **429s** called out per route and in a *Rate limited* card (over time with releases, who is limited, and whether it looks like a few heavy callers or a limit too tight), throughput by status, avg/p50/p95/p99, failure rate (5xx only), latency histogram, release markers on charts. Analytics → Operation → Execution drill-down. A route's page has tabs: **Overview** (the charts, where the time goes, errors), **Executions**, **Who called**, and **Paths**: the real requests behind the route, by the value of each param (`/products/[id]` by `id`; `/orgs/:org/projects/:id` by `org` and by `id`) or by path on a catch-all, with calls, p95, failures, time in the database and, on Next.js, the page cache. One value that takes far more of the time or the failures than its share of the calls is called out ("one id stands out: `329` is 4% of the calls but 44% of the time"), and Overview points to it. [docs/paths.md](docs/paths.md) **tRPC** has its own tab: each procedure by name (`QUERY user.byId`, `MUTATION post.create`) on Express, Fastify, the standalone server or a Next.js route handler, a batch split into its procedures, and what a procedure throws in Errors with its code, with no setup. [docs/trpc.md](docs/trpc.md) Each tab (server actions, tRPC, GraphQL, gRPC) shows only for apps that use it. |
 | **OpenTelemetry** | Apps instrumented with the official OpenTelemetry SDKs (any language, Next.js included) report over OTLP/HTTP (`/v1/traces`, `/v1/logs`, `/v1/metrics`), as protobuf or JSON. Requests, jobs, queries, outbound calls, errors, logs and custom metrics are shown like Node SDK apps, with their framework (FastAPI, Next.js, ASP.NET Core…). SQL from these SDKs has its values taken out on the server (T-SQL included). .NET apps get the Runtime page too, with the thread pool in place of the event loop. |
 | **GraphQL** | A second tab under Requests. Each GraphQL request is named after its **operation** (`QUERY GetOrders`, `MUTATION PlaceOrder`; anonymous ones by their root fields) instead of `POST /graphql`, with a span for the operation and one per resolver, nested by field, so a field resolver that runs once per item shows up as `Order.items ×19`. A resolver that throws **fails the request even though HTTP says 200**; client errors (bad input, unauthenticated, not found) are recorded as handled. Works with Apollo Server, Mercurius, graphql-yoga and graphql-http, with no setup. |
@@ -295,6 +295,7 @@ OBZERVER_PASSWORD=change-me docker compose up -d
 **Running it for real:**
 - **One container per data volume.** The database is SQLite.
 - **Back up the volume.** Nothing does this for you.
+- **Keep the encryption key apart:** set your own `OBZERVER_ENCRYPTION_KEY` (`openssl rand -base64 32`), so a copy of the volume doesn't hold both the stored credentials and the key that opens them.
 - **TLS:** put a reverse proxy (Caddy, nginx, Traefik) in front for HTTPS, and set `OBZERVER_PUBLIC_URL` so alert links point at it.
 - **Windows and IIS:** the server runs as a Windows service with IIS in front (URL Rewrite and ARR), with a ready `web.config` and service file: [docs/windows.md](docs/windows.md).
 
@@ -368,6 +369,8 @@ GraphQL: every GraphQL server for Express and Fastify runs operations through gr
 | `OBZERVER_DB` | `./.obzerver/obzerver.db` (`/data/obzerver.db` in Docker) | SQLite file |
 | `HOST` | `0.0.0.0` | Listen address. On `127.0.0.1`/`localhost` the dashboard needs no password |
 | `OBZERVER_PASSWORD` | generated | The dashboard password **until the first account exists**: it signs people in, and proves who may create the owner account. Unset: `obzerver start` generates one, prints it once and keeps its hash; `obzerver password` sets a new one. `off` leaves the dashboard open until someone creates an account. Once accounts exist, it signs nobody in |
+| `OBZERVER_ENCRYPTION_KEY` | generated | Encrypts the credentials Obzerver stores: tracker tokens, Slack and webhook URLs, SMTP, AI and sign-in secrets. A new server generates a key in `encryption.key`, next to the database. Set your own (at least 16 characters: `openssl rand -base64 32`), `auto` to generate one on a server that has none, or `off`. See [Encrypting stored credentials](#encrypting-stored-credentials) |
+| `OBZERVER_ENCRYPTION_KEY_PREVIOUS` | — | The old key, for one start, when changing the key |
 | `OBZERVER_INGEST_RATE` | `20` | Telemetry requests per second per ingest key (bursts up to 10× that); `0` turns it off. An SDK that hits it waits for `Retry-After` and keeps its data |
 | `OBZERVER_INGEST_QUEUE` | `100` | Batches waiting to be written before new ones get *busy, retry later* (`429` + `Retry-After`, sent before the body is read). The SDK keeps the batch and sends it again, so nothing is lost and the server doesn't run out of memory. A batch sent again after a timeout keeps its id, so it's stored and counted once |
 | `OBZERVER_SHED_LAG_MS` | `500` | Same, when the event loop falls this far behind (p99 over the last half second) |
@@ -380,7 +383,7 @@ GraphQL: every GraphQL server for Express and Fastify runs operations through gr
 | `OBZERVER_PLAN` | `self-hosted` | Usage plan on first start: `self-hosted`, `free`, `pro`, `scale` or `enterprise`. After that it's changed in **Usage**, and the stored plan wins |
 | `OBZERVER_HISTORY_DAYS` | `400` | Long-term roll-ups for baselines and history (13 months, so a date can be compared with the same date last year) |
 | `OBZERVER_HISTORY_HOURLY_DAYS` | `90` | Hourly roll-ups older than this are merged into daily ones |
-| `OBZERVER_PUBLIC_URL` | — | Used in alert links |
+| `OBZERVER_PUBLIC_URL` | — | Used in alert links. An `https://` address also makes the session cookie HTTPS-only and tells browsers to always use HTTPS |
 | `OBZERVER_DASHBOARD_MODE` | `simple` | Mode for visitors who haven't picked one: `simple` or `advanced`. Each browser remembers its own choice; `?mode=advanced` in a link switches it. |
 | `OBZERVER_OPEN_INGEST` | `false` | Accept telemetry without a key |
 | `OBZERVER_DEFAULT_KEY` | random | Fixed ingest key on first run (stored as a hash like any other) |
@@ -395,7 +398,7 @@ GraphQL: every GraphQL server for Express and Fastify runs operations through gr
 | `OBZERVER_TICKET_SYNC_SECONDS` | `120` | How often linked tickets are polled for status |
 | `OBZERVER_MSSQL` | — | SQL Server servers to collect blocking and wait stats from, in the default project: `mssql://login:password@host:1433/master?trustServerCertificate=true&name=sql-prod-1` or an ADO.NET string, several one per line or separated by ` \| `. More can be added in the dashboard. See [docs/sqlserver.md](docs/sqlserver.md) |
 
-CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys [--project]`, `obzerver keys create [--kind ingest|read] [--name] [--env production] [--days 90] [--project]`, `obzerver keys revoke <id>`, `obzerver mcp-token [--project]`, `obzerver password [--set <password>]`, `obzerver users`, `obzerver users reset <email>`, `obzerver projects`, `obzerver version`.
+CLI (`packages/server/dist/cli.js`, the `obzerver` bin): `obzerver [start] [--port] [--db] [--seed]`, `obzerver seed [--hours 24] [--rpm 40]`, `obzerver keys [--project]`, `obzerver keys create [--kind ingest|read] [--name] [--env production] [--days 90] [--project]`, `obzerver keys revoke <id>`, `obzerver mcp-token [--project]`, `obzerver password [--set <password>]`, `obzerver users`, `obzerver users reset <email>`, `obzerver encryption`, `obzerver encryption forget`, `obzerver projects`, `obzerver version`.
 
 ### Accounts, the team and roles
 
@@ -437,6 +440,21 @@ Details: [docs/accounts.md](docs/accounts.md).
   - Any key can **expire** (30 days, 90 days, a year, or never), be **rotated** (a new key with the same settings, and the old one stops) or **revoked**. Last use is recorded.
 - **Rate limits**, per address: 10 wrong passwords per 15 minutes; 30 wrong keys or MCP tokens per 10 minutes. Per key: `OBZERVER_INGEST_RATE` telemetry requests per second, and 10 requests per second for read keys (bursts of 120). Over the limit: `429` with `Retry-After`.
 - **The MCP token** is per project, read-only, and also stored as a hash. Make a new one in **Integrations → MCP server** or with `obzerver mcp-token`.
+- **Browser protections.** The dashboard runs only its own scripts and talks only to its own server (a content security policy), can't be shown inside another site, and never passes its addresses on to other sites. Public status pages run no scripts at all, and can be embedded in your site.
+- **Found a vulnerability?** Report it privately: [SECURITY.md](SECURITY.md).
+
+#### Encrypting stored credentials
+
+Obzerver's own keys are stored as hashes, but it has to be able to use the credentials you give it: issue tracker tokens, Slack and webhook URLs, the SMTP address, the AI key, sign-in client secrets and SQL Server passwords. They are encrypted in the database (AES-256-GCM), so a copy or a backup of it doesn't give them away. Credentials set with environment variables aren't stored at all.
+
+- **On a new server it just works:** the first start generates a key in `encryption.key`, next to the database, readable only by the server's user. **Back it up with the database.** Whoever copies the whole folder has both.
+- **Safer in production:** your own key, kept somewhere else. Set `OBZERVER_ENCRYPTION_KEY` (`openssl rand -base64 32`) and restart: everything is encrypted again with it, and `encryption.key` can be deleted.
+- **On a server that has no key yet** nothing changes until you set a key, or `OBZERVER_ENCRYPTION_KEY=auto` to generate one. What is already stored is then encrypted at the next start; backups made before that still hold plain text.
+- **Changing your own key:** set the new one as `OBZERVER_ENCRYPTION_KEY` and the old one as `OBZERVER_ENCRYPTION_KEY_PREVIOUS`, start once, then remove the old one.
+- **Turning it off:** `OBZERVER_ENCRYPTION_KEY=off` (with your own key in `OBZERVER_ENCRYPTION_KEY_PREVIOUS` for the first start, if you had one). Do this before going back to a version without encryption.
+- **Which key is in use:** `obzerver encryption`.
+- **Without the right key the server doesn't start**, and says which key it needs, rather than losing the credentials. If the key is lost, stop the server and run `obzerver encryption forget`: it clears those credentials, to be entered again, and touches nothing else.
+- **What isn't encrypted:** telemetry (requests, logs, errors). Use disk encryption for that.
 
 ### Issue trackers: GitHub, Linear, ClickUp, Trello
 

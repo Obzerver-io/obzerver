@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Db, bootstrap, getSetting, hashSecret } from './db.js';
 import { keyRows, type KeyMatch } from './keys.js';
+import { ensureKeyFile, sealStored } from './vault.js';
 
 export interface Project { slug: string; name: string; created: number; isDefault: boolean }
 /** Keys created on first use of a project database. Only their hashes are stored, so this is the one chance to show them. */
@@ -49,9 +50,16 @@ export class Projects {
   private keyCache: Map<string, KeyMatch> | null = null;
   private readonly fresh = new Map<string, FirstSecrets>();
   private readonly defaultKey: string | null;
+  private readonly forgetSecrets: boolean;
+  /** Credentials cleared because their key is lost (`obzerver encryption forget`). */
+  readonly forgotten: string[] = [];
 
-  constructor(rootFile: string, opts: { defaultKey?: string | null } = {}) {
+  constructor(rootFile: string, opts: { defaultKey?: string | null; forgetSecrets?: boolean } = {}) {
+    ensureKeyFile(rootFile);
     this.root = new Db(rootFile);
+    this.forgetSecrets = !!opts.forgetSecrets;
+    // 0.33.0: before anything reads a credential, so a missing encryption key stops the start instead of losing them.
+    this.sealSecrets(this.root);
     this.dir = rootFile === ':memory:' ? null : path.join(path.dirname(path.resolve(rootFile)), 'projects');
     this.defaultKey = opts.defaultKey ?? null;
     this.root.exec(`CREATE TABLE IF NOT EXISTS projects (slug TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL)`);
@@ -97,10 +105,17 @@ export class Projects {
     if (hit) return hit;
     if (!this.has(slug)) throw new ProjectError(`Unknown project "${slug}"`, 404);
     const d = new Db(this.dir ? path.join(this.dir, `${slug}.db`) : ':memory:');
+    this.sealSecrets(d);
     this.fresh.set(slug, bootstrap(d));
     this.open.set(slug, d);
     return d;
   }
+
+  /** Bring the credentials stored in every project to the current encryption key (vault.ts). */
+  sealAll(): void {
+    for (const p of this.list()) this.sealSecrets(this.db(p.slug));
+  }
+  private sealSecrets(d: Db): void { this.forgotten.push(...sealStored(d, { forget: this.forgetSecrets }).forgotten); }
 
   /** The ingest key and MCP token a project got when its database was created in this process, if any. */
   firstSecrets(slug: string): FirstSecrets {

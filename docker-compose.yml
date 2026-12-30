@@ -24,6 +24,11 @@ services:
       # Protect the dashboard and API. Strongly recommended outside localhost.
       # Unset: a password is generated on first start and printed once (docker compose logs obzerver)
       OBZERVER_PASSWORD: ${OBZERVER_PASSWORD:-}
+      # Encrypts the tokens and passwords Obzerver stores (GitHub, Linear, Slack, SMTP, AI...). Unset: a new server makes a
+      # key in the volume (encryption.key). Your own, kept apart from the volume, is safer: openssl rand -base64 32
+      # To change it, put the old one in _PREVIOUS for one start. "auto" makes a key on an older server; "off" turns it off.
+      OBZERVER_ENCRYPTION_KEY: ${OBZERVER_ENCRYPTION_KEY:-}
+      OBZERVER_ENCRYPTION_KEY_PREVIOUS: ${OBZERVER_ENCRYPTION_KEY_PREVIOUS:-}
       # Public URL used in alert links and emails, e.g. https://observe.example.com
       OBZERVER_PUBLIC_URL: ${OBZERVER_PUBLIC_URL:-}
       OBZERVER_RETENTION_DAYS: ${OBZERVER_RETENTION_DAYS:-7}

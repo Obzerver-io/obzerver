@@ -2,6 +2,25 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.33.0
+
+Hardening Obzerver itself.
+
+### Added
+- **Stored credentials are encrypted.** Issue tracker tokens, Slack and webhook URLs, the SMTP address, the AI key, sign-in client secrets, provider billing keys and SQL Server passwords (Plus) are encrypted in the database with AES-256-GCM. A new server generates its key on first start (`encryption.key`, next to the database: back it up too); set `OBZERVER_ENCRYPTION_KEY` to use your own and keep it elsewhere.
+- **Servers from before 0.33.0 don't change** until you set a key or `OBZERVER_ENCRYPTION_KEY=auto`; what is already stored is then encrypted too. Until then the server says at start that they are plain text.
+- **The key can be changed:** every value stores the id of its key, and `OBZERVER_ENCRYPTION_KEY_PREVIOUS` opens the old values for one start while they are rewritten. `OBZERVER_ENCRYPTION_KEY=off` turns encryption off.
+- **`obzerver encryption`** says whether credentials are encrypted and with which key; `obzerver encryption forget` clears the ones whose key is lost.
+- **A content security policy and security headers.** The dashboard runs only its own scripts, talks only to its own server and can't be framed. Public status pages run no scripts and can still be embedded. HTTPS is enforced when `OBZERVER_PUBLIC_URL` is `https://`.
+- **SECURITY.md**: how to report a vulnerability.
+
+### Changed
+- **With encrypted credentials and a missing or wrong key, the server doesn't start** and says which key it needs, so nothing is overwritten.
+- **The dashboard can no longer be shown inside a frame** on another site.
+
+### Security
+- `minimatch` updated (GHSA-p9q2-3w37-w9wr, a moderate denial of service in a dependency of the server).
+
 ## v0.32.15
 
 Status pages that don't start empty.

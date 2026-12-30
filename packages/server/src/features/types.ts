@@ -8,6 +8,7 @@ import type { IngestCounts } from '../ingest.js';
 import type { Need } from '../permissions.js';
 import type { VerificationChange } from '../issues.js';
 import type { Activity } from '../activity.js';
+import type { SecretColumn } from '../vault.js';
 
 export type WQ = { Querystring: Q.WindowQuery & Record<string, string | undefined> };
 export type IdParam = { Params: { id: string } };
@@ -44,6 +45,8 @@ export interface ServerFeature extends FeatureFacts {
   plus?: boolean;
   /** The permission each of its API routes needs (see permissions.ts), added before its routes are. */
   permissions?: Record<string, Need>;
+  /** 0.33.0: columns of its own that hold credentials, encrypted with the rest (vault.ts). */
+  secretColumns?: SecretColumn[];
   /** Modules its reads run in (the read worker, or inline): name → where. */
   workerModules?: Record<string, WorkerModule>;
   /** Sign-in additions (Obzerver Plus): see IdentityPlus in sso.ts. */

@@ -13,6 +13,7 @@ const { generate, seedConfig } = await import('./seed.js');
 const { rebuild, seedHistory } = await import('./history.js');
 const { backfillUsage } = await import('./db.js');
 const { VERSION } = await import('./version.js');
+const { VaultError, encryptionKeyId, encryptionSource, KEY_FILE } = await import('./vault.js');
 
 const args = process.argv.slice(2);
 const cmd = args[0] && !args[0].startsWith('-') ? args[0] : 'start';
@@ -38,6 +39,8 @@ Usage:
   obzerver password [--set <password>]      set a new dashboard password (a generated one by default; before the first account)
   obzerver users                            list the accounts
   obzerver users reset <email>              print a link to set a new password (when someone is locked out)
+  obzerver encryption                       are stored credentials encrypted, and with which key
+  obzerver encryption forget                clear stored credentials whose key is lost, to enter them again (stop the server first)
   obzerver projects                         list projects
   obzerver version
 
@@ -45,7 +48,8 @@ Environment:
   PORT, HOST, OBZERVER_DB, OBZERVER_PASSWORD (the dashboard password; unset: one is generated and printed
   on first start unless HOST is localhost; "off" leaves the dashboard open), OBZERVER_RETENTION_DAYS (7, raw data),
   OBZERVER_HISTORY_DAYS (400, long-term roll-ups), OBZERVER_HISTORY_HOURLY_DAYS (90, then daily),
-  OBZERVER_PUBLIC_URL (links in alerts), OBZERVER_OPEN_INGEST=true (accept telemetry without a key),
+  OBZERVER_ENCRYPTION_KEY (encrypts stored tokens and passwords: your own key, auto or off; a new server makes one), OBZERVER_ENCRYPTION_KEY_PREVIOUS
+  (the old key, for one start, when changing it), OBZERVER_PUBLIC_URL (links in alerts), OBZERVER_OPEN_INGEST=true (accept telemetry without a key),
   OBZERVER_DEFAULT_KEY (fixed key on first run), OBZERVER_INGEST_RATE (20 requests/s per key, 0 = no limit),
   OBZERVER_TRUST_PROXY (who may set X-Forwarded-For: private networks by default; true, false or CIDRs),
   OBZERVER_PLAN (usage plan on first start: self-hosted (default, no limits), free, pro, scale or enterprise),
@@ -61,7 +65,8 @@ if (cmd === 'version' || flag('version')) {
   process.exit(0);
 }
 
-const srv = await createServer({ port: flagStr('port'), dbFile: flagStr('db'), alertIntervalMs: Number(flagStr('alert-interval') ?? 30000), requirePassword: cmd === 'start' });
+const srv = await createServer({ port: flagStr('port'), dbFile: flagStr('db'), alertIntervalMs: Number(flagStr('alert-interval') ?? 30000), requirePassword: cmd === 'start', forgetSecrets: cmd === 'encryption' && args[1] === 'forget' })
+  .catch((e: unknown): never => { if (!(e instanceof VaultError)) throw e; console.error(`[obzerver] Not started. ${e.message}`); process.exit(1); });
 const done = async (code = 0): Promise<never> => { await srv.app.close(); process.exit(code); };
 const projectDb = (): ReturnType<typeof srv.projects.db> => {
   const slug = flagStr('project') ?? 'default';
@@ -167,6 +172,17 @@ if (cmd === 'password') {
   await done();
 }
 
+if (cmd === 'encryption') {
+  if (args[1] === 'forget') {
+    const lost = srv.projects.forgotten;
+    console.log(lost.length ? `Cleared ${lost.length} stored credential${lost.length === 1 ? '' : 's'} that could not be opened:\n${lost.map((w) => `  ${w}`).join('\n')}\nEnter them again in the dashboard.` : 'Nothing to clear: every stored credential can be opened.');
+    await done();
+  }
+  const id = encryptionKeyId(srv.db);
+  console.log(id ? `Stored credentials are encrypted (key ${id}, from ${encryptionSource(srv.db) === 'env' ? 'OBZERVER_ENCRYPTION_KEY' : `${KEY_FILE} next to the database: back it up`}).` : 'Stored credentials are plain text. Set OBZERVER_ENCRYPTION_KEY to a key (openssl rand -base64 32), or to `auto` to have one made, to encrypt them.');
+  await done();
+}
+
 if (cmd === 'projects') {
   for (const p of srv.projects.list()) {
     const n = srv.projects.db(p.slug).get<{ n: number }>('SELECT COUNT(*) n FROM services')!.n;
@@ -200,6 +216,7 @@ console.log(`
   Ingest      ${url}/v1/ingest
   MCP         ${url}/mcp
   Database    ${srv.config.dbFile}
+  Credentials ${encryptionKeyId(srv.db) ? `encrypted (${encryptionSource(srv.db) === 'env' ? 'OBZERVER_ENCRYPTION_KEY' : `${KEY_FILE} next to the database: back it up too`})` : 'stored as plain text; set OBZERVER_ENCRYPTION_KEY=auto to encrypt them'}
 
   ${pw}
 ${first.ingestKey ? `
