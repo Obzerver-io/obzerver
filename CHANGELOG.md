@@ -18,6 +18,9 @@ Hardening Obzerver itself.
 - **With encrypted credentials and a missing or wrong key, the server doesn't start** and says which key it needs, so nothing is overwritten.
 - **The dashboard can no longer be shown inside a frame** on another site.
 
+### Fixed
+- **The empty dashboard suggested `npx obzerver seed`**, a package name that isn't ours on npm. It now says `npx @obzerver/server seed`.
+
 ### Security
 - `minimatch` updated (GHSA-p9q2-3w37-w9wr, a moderate denial of service in a dependency of the server).
 

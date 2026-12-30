@@ -143,7 +143,7 @@ export function Onboarding({ simple }: { simple?: boolean }) {
           : 'Add the SDK to an Express or Fastify app and send it some traffic. Requests, errors, logs and traces show up here within seconds. No spans to wire by hand.'}</p>
       </div>
       <SetupSnippets initialFramework={simple ? 'zero' : undefined} />
-      <div className="text-mute text-[12.5px]">Just exploring? Run <span className="mono text-ink2">npx obzerver seed</span> to load 24 hours of demo telemetry.</div>
+      <div className="text-mute text-[12.5px]">Just exploring? Run <span className="mono text-ink2">npx @obzerver/server seed</span> to load 24 hours of demo telemetry.</div>
     </div>
   );
 }
