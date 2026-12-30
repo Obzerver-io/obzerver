@@ -44,7 +44,7 @@ export default function Overview() {
       <PageHeader title="Overview" sub={`${apps.length} application${apps.length === 1 ? '' : 's'} reporting${win.env ? ` in ${win.env}` : ''} · ${ref === k.usual && ref ? `changes vs ${k.usual.description}` : ref ? 'changes vs the previous window' : 'drag across any chart to zoom'}`} />
       {data.fromHistory && <HistoryNote note={data.fromHistory.note} />}
       {data.secrets?.open > 0 && (
-        <button className="text-left rounded-xl border px-4 py-3 flex items-center gap-3 hover:brightness-110" style={{ borderColor: '#6b2330', background: 'rgba(208,59,59,.12)' }} onClick={() => nav(link('/secrets'))}>
+        <button className="text-left rounded-xl border px-4 py-3 flex items-center gap-3 hover:brightness-110" style={{ borderColor: '#6b2330', background: 'rgba(208,59,59,.12)' }} onClick={() => nav(link('/security?tab=secrets'))}>
           <ShieldAlert size={20} className="shrink-0" style={{ color: '#ff6b6b' }} />
           <div className="min-w-0 flex-1 text-[13px]">
             <div><b style={{ color: '#ffb0b0' }}>Secrets are leaking</b> <span className="text-ink2">· {data.secrets.open} place{data.secrets.open === 1 ? '' : 's'} to fix{data.secrets.inWindow ? ` · ${num(data.secrets.inWindow)} in this window` : ''} · redacted before storage</span></div>

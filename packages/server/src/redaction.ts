@@ -135,6 +135,10 @@ export class Redaction {
       if (tr.tags) tr.tags = val('traces', tr.tags);
       if (tr.capture) tr.capture = val('traces', tr.capture);
       if (tr.request) tr.request = val('traces', tr.request);
+      // 0.33.1: the text of a security event; its address is what the event is about, and stays.
+      const sec = tr.security as { query?: string | null; injection?: { sample: string } } | undefined;
+      if (sec?.query) sec.query = t('traces', sec.query) ?? null;
+      if (sec?.injection) sec.injection.sample = t('traces', sec.injection.sample) ?? '';
       for (const s of (tr.spans ?? []) as WireSpan[]) {
         const signal: RedactionSignal = s.kind === 'db' || s.kind === 'orm' || s.kind === 'pool' ? 'sql' : s.kind === 'llm' ? 'llm' : 'traces';
         s.name = t(signal === 'llm' ? 'traces' : signal, s.name) ?? s.name;

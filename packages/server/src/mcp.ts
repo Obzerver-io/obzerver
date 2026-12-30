@@ -9,6 +9,7 @@ import { VERSION } from './version.js';
 import { listSlos } from './slos.js';
 import { pageView, toPage } from './status.js';
 import { secretGroups } from './secrets.js';
+import { attacks } from './attacks.js';
 import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 import { anomalyGroups } from './correlate.js';
@@ -190,6 +191,12 @@ const CORE_TOOLS: Tool[] = [
     description: 'Places where a secret (password, token, API key, private key, card number, connection-string password) reached a log line or an error message. The secret itself is never stored: each place has the rule that matched, the service, route/job and logger, a redacted example, how often it happened in the window and overall, and status (open = still to fix, resolved, ignored). Detected by the SDK before the data left the process, or by the server as a safety net.',
     inputSchema: schema({ minutes: common.minutes, service: common.service, status: { type: 'string', enum: ['open', 'resolved', 'ignored'] } }),
     run: (db, a) => { const ww = win(a); return secretGroups(db, { from: ww.from, to: ww.to, service: ww.service, status: (a.status as string) || null }); },
+  },
+  {
+    name: 'list_attacks',
+    description: 'Attacks seen in the app\'s own traffic (0.33.1). kind signin = many failed sign-ins from one address or on one account; scan = a scanner probing for private files or other software (/.env, /wp-admin); injection = input written to be run (SQL, script, path traversal), which is SUSPICIOUS, not proof. severity: critical = it got somewhere (a sign-in succeeded, broken SQL reached the database, a private file was served), warning = a sign-in attack under way, info = nothing came of it (every public server sees scanners). actor is an address or an account pseudonym.',
+    inputSchema: schema({ minutes: common.minutes, service: common.service, kind: { type: 'string', enum: ['signin', 'scan', 'injection'] } }),
+    run: (db, a) => { const ww = win(a); return attacks(db, { from: ww.from, to: ww.to, service: ww.service, kind: (a.kind as string) || null, limit: 50 }); },
   },
   {
     name: 'get_baseline',

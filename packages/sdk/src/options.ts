@@ -54,7 +54,20 @@ export interface TailSamplingOptions {
   keep?: (run: TailRun) => boolean;
 }
 
+/** 0.33.1: what is sent for the Security page. */
+export interface SecurityOptions {
+  /** The caller's address on failed sign-ins, probes and suspicious input (never on other requests). Default true. */
+  clientAddress?: boolean;
+  /** Whose X-Forwarded-For to believe. Default: proxies on private networks. A list adds addresses or CIDRs (a CDN's);
+   *  true believes any; false uses the connection's address only. */
+  trustProxy?: boolean | string[];
+  /** Sign-in routes with names of their own, as `POST /enter` or `/enter`. The usual ones are recognized. */
+  signInRoutes?: string[];
+}
+
 export interface ObzerverOptions {
+  /** 0.33.1: the Security page's addresses, trusted proxies and sign-in routes. */
+  security?: SecurityOptions;
   /** Ingest key from the dashboard. Default: OBZERVER_KEY */
   appKey?: string;
   /** Collector URL. Default: OBZERVER_ENDPOINT or http://localhost:4319 */
@@ -167,6 +180,7 @@ export interface ResolvedOptions {
   tailSampling: false | { slowMs: number; slowJobMs: number; expensiveTokens: number; keep: TailSamplingOptions['keep'] | null };
   sourceContext: false | SourceContextOptions;
   http: { ignore: IgnoreRule[]; getUserId: HttpOptions['getUserId']; getTenantId: HttpOptions['getTenantId']; requestDetails: boolean; queryValues: boolean; capture: false | Required<Pick<CaptureOptions, 'headers' | 'slowerThanMs'>> & { body: CaptureOptions['body'] } };
+  security: { clientAddress: boolean; trustProxy: boolean | string[] | undefined; signInRoutes: string[] };
   graphql: Required<GraphqlOptions>;
   instrument: Record<InstrumentationName, boolean>;
   llm: { captureContent: boolean; maxContentChars: number; detectSecrets: boolean; scrub: import('./scrub').ScrubOptions | false };

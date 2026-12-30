@@ -111,7 +111,24 @@ export interface WireTrace {
   graphql?: GraphqlInfo;
   /** Set when the request was a gRPC call: its method is GRPC and its status the HTTP equivalent of `rpc.code`. */
   rpc?: RpcInfo;
+  /** 0.33.1: only on a sign-in, a probe or suspicious input. Taken off before the request is stored. */
+  security?: WireSecurity;
 }
+
+/** What the SDK sends with a request that matched one of the rules in attacks.ts (never with any other request). */
+export interface WireSecurity {
+  /** The caller's address, for the security event only: the server never stores it with the request. */
+  client?: string | null;
+  /** The account a sign-in was for, as a pseudonym. */
+  account?: string | null;
+  signIn?: 'failed' | 'ok';
+  /** What was probed for ("Environment file"). */
+  probe?: string;
+  /** A private file was asked for and something other than a web page came back. */
+  served?: boolean;
+  injection?: Injection;
+}
+export interface Injection { rule: string; where: string; sample: string }
 
 export interface WireError {
   ts: number;

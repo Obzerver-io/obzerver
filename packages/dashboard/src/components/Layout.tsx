@@ -3,7 +3,7 @@ import { AskPanel, type AskRequest } from './AskPanel';
 import { ProjectSwitcher } from './ProjectSwitcher';
 import { RangePicker } from './RangePicker';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
-import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, ShieldAlert, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut, Eye, Menu, X, Bot } from 'lucide-react';
+import { Radar, LayoutDashboard, Activity, Workflow, GitBranch, Network, Bug, ScrollText, Boxes, Database, Users, Cpu, Gauge, Rocket, Bell, ClipboardList, Settings, Plug, RefreshCw, Search, Target, Radio, Sparkles, Shield, HeartPulse, LineChart, Smile, SlidersHorizontal, ArrowRight, Lock, ChartColumn, LogOut, Eye, Menu, X, Bot } from 'lucide-react';
 import { RANGES, useWin, useLinkQS } from '../lib/ctx';
 import { useMode, type Mode } from '../lib/mode';
 import { Spinner } from './ui';
@@ -31,7 +31,7 @@ const BASE_NAV: Array<{ title?: string; items: Array<{ to: string; label: string
   { title: 'Diagnose', items: [
     { to: '/anomalies', label: 'Anomalies', Icon: Radar, badge: 'anomalies' },
     { to: '/errors', label: 'Errors', Icon: Bug },
-    { to: '/secrets', label: 'Secret leaks', Icon: ShieldAlert, badge: 'secrets' },
+    { to: '/security', label: 'Security', Icon: Shield, badge: 'security' },
     { to: '/logs', label: 'Logs', Icon: ScrollText },
     { to: '/services', label: 'Services', Icon: Boxes },
     { to: '/queries', label: 'Queries', Icon: Database },
@@ -228,7 +228,7 @@ function SimpleLayout() {
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
   const narrow = useNarrow();
   const drawer = useDrawer(narrow);
-  const badge = (win.meta?.unreadAlerts || 0) + (win.meta?.openSecrets || 0);
+  const badge = (win.meta?.unreadAlerts || 0) + (win.meta?.openSecrets || 0) + (win.meta?.openAttacks || 0);
   const here = useLocation().pathname;
   const ranges = narrow || askOpen;
   return (
@@ -336,7 +336,7 @@ function AdvancedLayout() {
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
   const narrow = useNarrow();
   const drawer = useDrawer(narrow);
-  const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, secrets: win.meta?.openSecrets || 0, anomalies: win.meta?.openAnomalies || 0 };
+  const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, security: (win.meta?.openAttacks || 0) + (win.meta?.openSecrets || 0), anomalies: win.meta?.openAnomalies || 0 };
   // Features (LLM calls, SQL Server) appear once the project uses them, and while you are on their page.
   const here = useLocation().pathname;
   // 0.28.1: a Plus feature only when this server has it (Plus installed and licensed).
@@ -376,7 +376,7 @@ function AdvancedLayout() {
                     <span className="flex-1">{it.label}</span>
                     {isPlusFeature(it.uses) && <PlusTag />}
                     <NavLock to={it.to} />
-                    {it.badge && <NavBadge to={it.to} n={badges[it.badge]} red={it.badge === 'alerts' || it.badge === 'secrets'} />}
+                    {it.badge && <NavBadge to={it.to} n={badges[it.badge]} red={it.badge === 'alerts' || it.badge === 'security'} />}
                   </>)}
                 </NavLink>
               ))}

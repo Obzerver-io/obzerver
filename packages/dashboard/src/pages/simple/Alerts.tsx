@@ -55,12 +55,20 @@ function RightNow({ firing }: { firing: SimpleAlerts['firing'] }) {
   const link = useLinkQS();
   const openAdvanced = useOpenAdvanced();
   const secrets = win.meta?.openSecrets || 0;
-  if (!firing.length && !secrets) return <AllGood title="All quiet right now">No alert is firing. The switches below decide what wakes you up.</AllGood>;
+  const attacks = win.meta?.openAttacks || 0;
+  if (!firing.length && !secrets && !attacks) return <AllGood title="All quiet right now">No alert is firing. The switches below decide what wakes you up.</AllGood>;
   return (
     <section className="card tone-bad p-5 flex flex-col gap-2" style={{ borderColor: 'var(--tone-line)', background: 'linear-gradient(135deg, var(--tone-bg), transparent 60%), var(--color-panel)' }}>
       <div className="flex items-center gap-2 font-semibold text-[15px]"><BellRing size={17} style={{ color: 'var(--tone)' }} />Happening right now</div>
+      {attacks > 0 && (
+        <button className="flex items-center gap-3 text-left rounded-lg px-2 py-2 hover:bg-[#1c1c25]" onClick={() => nav(link('/security'))}>
+          <ShieldAlert size={16} style={{ color: 'var(--tone)' }} />
+          <span className="flex-1 text-[13.5px]">{attacks === 1 ? 'Someone is attacking your app' : `${attacks} attacks on your app need a look`}</span>
+          <ChevronRight size={15} className="text-mute" />
+        </button>
+      )}
       {secrets > 0 && (
-        <button className="flex items-center gap-3 text-left rounded-lg px-2 py-2 hover:bg-[#1c1c25]" onClick={() => nav(link('/secrets'))}>
+        <button className="flex items-center gap-3 text-left rounded-lg px-2 py-2 hover:bg-[#1c1c25]" onClick={() => nav(link('/security?tab=secrets'))}>
           <ShieldAlert size={16} style={{ color: 'var(--tone)' }} />
           <span className="flex-1 text-[13.5px]">{secrets === 1 ? 'A secret is' : `${secrets} secrets are`} being written to your logs</span>
           <ChevronRight size={15} className="text-mute" />

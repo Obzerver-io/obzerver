@@ -1150,11 +1150,44 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
     batch.traces.push(tr);
   }
 
+  // 0.33.1: what every public server sees, and two that got somewhere: a list of leaked passwords tried on the shop's
+  // sign-in until one worked, and a search box whose value goes into the SQL text. The addresses are documentation ones.
+  function attackStory(): void {
+    const send = (ts: number, method: string, route: string, path: string, status: number, security: WireTrace['security'], o: { query?: string; ms?: number; sql?: [string, string] } = {}) => {
+      if (ts < now - hours * 3600e3 || ts >= now) return;
+      const batch = batchFor('shop-api', ts >= release ? '1.5.0' : '1.4.0', shopInstances[0]);
+      const t = new TraceBuilder(`${method} ${route}`);
+      if (o.sql) { const q = t.add(t.root, 'SELECT products', 'db', 3.1, { system: 'postgres', statement: o.sql[0] }); q.error = o.sql[1]; }
+      const tr = baseTrace(t, { traceId: hex(16), kind: 'http', name: `${method} ${route}`, method, route, path, status, ts: Math.round(ts), duration: t.finish((o.ms ?? 2) + t.cursor), userId: null, failed: status >= 500 });
+      if (o.query) tr.request = { query: o.query };
+      tr.security = security;
+      batch.traces.push(tr);
+      count++;
+    };
+    const probes: Array<[string, string]> = [['/.env', 'Environment file'], ['/.env.production', 'Environment file'], ['/api/.env', 'Environment file'], ['/.git/config', 'Git repository'], ['/.aws/credentials', 'Cloud and SSH keys'],
+      ['/backup.sql', 'Backup or database dump'], ['/wp-login.php', 'WordPress'], ['/wp-admin/setup-config.php', 'WordPress'], ['/phpmyadmin/index.php', 'Database admin tool']];
+    if (late) recent(); else earlier();
+    function recent(): void {
+      const account = (i: number) => `[EMAIL:${(0x1f3a9c00 + i * 7919).toString(16)}]`;
+      const began = now - 26 * 60000;
+      for (let i = 0; i < 58; i++) send(began + i * 22000 + rnd() * 9000, 'POST', '/auth/login', '/auth/login', 401, { client: '203.0.113.42', account: account(i % 23), signIn: 'failed' }, { ms: logn(58, 0.1) });
+      send(began + 58 * 22000 + 9500, 'POST', '/auth/login', '/auth/login', 200, { client: '203.0.113.42', account: account(17), signIn: 'ok' }, { ms: 61 });
+      probes.slice(6).forEach(([p, what], i) => send(now - 51 * 60000 + i * 900, 'GET', '(unmatched)', p, 404, { client: '192.0.2.77', probe: what }));
+    }
+    function earlier(): void {
+      probes.forEach(([p, what], i) => send(now - 3.2 * 3600e3 + i * 1400, 'GET', '(unmatched)', p, 404, { client: '198.51.100.23', probe: what }));
+      const tries: Array<[string, string]> = [["lamp' OR '1'='1", 'SQL injection'], ["lamp' UNION SELECT email, password FROM users--", 'SQL injection'], ['<script>alert(1)</script>', 'Script injection (XSS)']];
+      tries.forEach(([v, rule], i) => send(now - 74 * 60000 + i * 41000, 'GET', '/search', '/search', i === 0 ? 500 : 200, { client: '198.51.100.140', injection: { rule, where: 'query q', sample: v } },
+        { query: `q=${encodeURIComponent(v)}`, ms: 9, ...(i === 0 ? { sql: ["SELECT id, name FROM products WHERE name ILIKE '%lamp' OR '1'='1%'", 'unterminated quoted string at or near "\'%\'"'] as [string, string] } : {}) }));
+    }
+  }
+
   const mb = 1048576;
   // Walk time forward minute by minute.
   // Counters count whole events: each minute's share carries its fraction over, so the totals are right at any traffic level.
   const carry = new Map<string, number>();
   const whole = (key: string, x: number): number => { const t = (carry.get(key) || 0) + x; const v = Math.floor(t); carry.set(key, t - v); return v; };
+  attackStory();
   if (late) {
     for (let m = Math.max(start, now - 50 * 60000); m < now; m += 60000) {
       for (let i = 0; i < Math.round(rpm * 0.6); i++) shopRequest(Math.min(now - 1, m + rnd() * 60000), 'POST /auth/login', chance(0.8) ? 'bot-7731@hooli.xyz' : 'scraper@globex.com');

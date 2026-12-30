@@ -150,6 +150,6 @@ export function leakFixPrompt(g: SecretGroupRow, base = ''): string | null {
   L.push('3. If the same object is written the same way elsewhere, list those places; change only this one.');
   L.push('4. Add a test that the output no longer contains the value, where the code is testable.');
   L.push(`5. Summarize the change, and remind me to rotate this ${g.label.toLowerCase()}: it has already been written ${g.count} time${g.count === 1 ? '' : 's'}${g.source === 'log' ? ', and may be in other log sinks than Obzerver' : ''}.`);
-  L.push('', `More: ${base}/secrets?fp=${g.fingerprint}${g.traceId ? ` · a request where it happened: ${base}/traces/${g.traceId}` : ''}.`);
+  L.push('', `More: ${base}/security?tab=secrets&fp=${g.fingerprint}${g.traceId ? ` · a request where it happened: ${base}/traces/${g.traceId}` : ''}.`);
   return L.join('\n');
 }

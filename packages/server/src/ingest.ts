@@ -3,6 +3,7 @@ import { profileKey, micros, MINUTE, SLOT_MS, type Db } from './db.js';
 import { recordFinding, scanText, leakFrame, frameFromAttrs, type SecretGroupEvent } from './secrets.js';
 import { entryOf, entryOfSpan, insertLlm, priceSpan, contentSetting, type LlmEntry, type ContentKeep } from './llm.js';
 import { overridesOf } from './pricing.js';
+import { observe, type AttackEvent } from './attacks.js';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown, max = 2000): string | null => (v == null ? null : String(v).slice(0, max));
@@ -46,7 +47,7 @@ function httpStatus(v: unknown): number | null {
   return Number.isInteger(n) && n >= 100 && n <= 599 ? n : null;
 }
 
-export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewErrorGroup?: (g: NewErrorGroup) => void; onSecret?: (e: SecretGroupEvent) => void } = {}): Ingest {
+export function createIngest(db: Db, { onNewErrorGroup, onSecret, onAttack }: { onNewErrorGroup?: (g: NewErrorGroup) => void; onSecret?: (e: SecretGroupEvent) => void; onAttack?: (e: AttackEvent) => void } = {}): Ingest {
   const st = {
     dbServer: db.prepare(`INSERT INTO db_servers(service, system, host, db, version, product, detail, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(service, system, host, db, version) DO UPDATE SET last_seen = MAX(db_servers.last_seen, excluded.last_seen),
@@ -99,6 +100,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
     const counts: IngestCounts = { traces: 0, spans: 0, errors: 0, logs: 0, runtime: 0, metrics: 0 };
     const list = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v : []);
     const secretEvents: SecretGroupEvent[] = [];
+    const attackEvents: AttackEvent[] = [];
     // Which route or job a log line belongs to: from this batch, else from what is already stored.
     const traceNames = new Map<string, string>();
     for (const t of list(payload.traces)) if (t && typeof t.traceId === 'string' && t.name) traceNames.set(t.traceId, String(t.name).slice(0, 300));
@@ -194,6 +196,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
           rpcCode(t.rpc && typeof t.rpc === 'object' ? (t.rpc as { code?: unknown }).code : null),
         );
         counts.traces++;
+        // 0.33.1: is this request part of an attack? Its address goes to the security event, never into the request above.
+        if (t.kind !== 'job') { const e = observe(db, t, { service, env, ts }); if (e) attackEvents.push(e); }
         for (const s of list(t.spans)) {
           if (!s || !s.parentId) continue; // the root span is the trace row itself
           const a = (s.attrs || {}) as Record<string, unknown>;
@@ -312,6 +316,7 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret }: { onNewError
       }
     });
     if (onNewErrorGroup) for (const g of newGroups) { try { onNewErrorGroup(g); } catch { /* alerting must not break ingest */ } }
+    if (onAttack) for (const e of attackEvents) { try { onAttack(e); } catch { /* alerting must not break ingest */ } }
     if (onSecret) for (const e of secretEvents) { try { onSecret(e); } catch { /* alerting must not break ingest */ } }
     return counts;
   };

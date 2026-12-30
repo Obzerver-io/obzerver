@@ -555,7 +555,11 @@ function buildExecution(entry: OtelSpan, byParent: Map<string, OtelSpan[]>, used
     }
   }
   const main = failed ? errors[errors.length - 1] : undefined;
+  // 0.33.1: what the attack rules need (attacks.ts); neither is stored with the request.
+  const queryText = str(a['url.query']) ?? str(first(a, 'http.target', 'url.full', 'http.url'))?.split('?')[1] ?? null;
+  const security = job || rpc ? undefined : { client: str(first(a, 'client.address', 'http.client_ip')), query: queryText?.replace(/^\?/, '').slice(0, 8000) ?? null } as WireTrace['security'];
   const trace: WireTrace = {
+    ...(security ? { security } : {}),
     traceId: entry.traceId, spanId: entry.spanId, parentSpanId: entry.parentId, kind: job ? 'job' : 'http', name,
     method, route: route ?? urlPath, path: urlPath, status, ts: entry.start, duration: us(Math.max(0, entry.end - entry.start)), userId, tenantId, failed,
     errorClass: main?.class ?? (failed && entry.statusMessage ? 'Error' : null), fingerprint: main?.fingerprint ?? null, errorMessage: main?.message ?? (failed ? entry.statusMessage || null : null),

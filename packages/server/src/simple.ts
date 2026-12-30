@@ -130,10 +130,10 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
       id: `secret:${g.fingerprint}`, kind: 'secret', tone: 'bad', ts: g.lastSeen, count: g.count,
       title: `${cap(article(g.label))} is being written to your ${g.source === 'error' ? 'error messages' : 'logs'}`,
       detail: `${g.service}${where} · ${times(g.count)} so far. Obzerver hid it before saving, but your code still prints it.`,
-      link: `/secrets?fp=${g.fingerprint}`, ask: `Where is ${article(g.label)} leaking into the logs of ${g.service}, and how do I stop it?`,
+      link: `/security?tab=secrets&fp=${g.fingerprint}`, ask: `Where is ${article(g.label)} leaking into the logs of ${g.service}, and how do I stop it?`,
     });
   }
-  if (leaks.length > 3) broke.push({ id: 'secret:more', kind: 'secret', tone: 'bad', title: `${leaks.length - 3} more places leak secrets`, detail: 'Each one needs the same fix.', link: '/secrets' });
+  if (leaks.length > 3) broke.push({ id: 'secret:more', kind: 'secret', tone: 'bad', title: `${leaks.length - 3} more places leak secrets`, detail: 'Each one needs the same fix.', link: '/security?tab=secrets' });
 
   for (const s of services) {
     if (now - s.lastSeen >= 15 * 60000 && now - s.lastSeen < 2 * 86400e3) {
@@ -145,7 +145,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
     }
   }
 
-  const alertsFiring = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'new_error_group', 'silence', 'forecast')");
+  const alertsFiring = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'attack', 'new_error_group', 'silence', 'forecast')");
   const slosSeen = new Set<number>();
   for (const a of alertsFiring) {
     if (a.type === 'slo_burn') {
@@ -273,7 +273,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
       id: `secret:${g.fingerprint}`, urgency: 'now', title: `Stop logging ${what}`,
       why: `It shows up in ${g.source === 'error' ? 'error messages' : 'the logs'} of ${g.service}${g.operation ? ` at ${g.operation}` : ''}. Anyone who can read logs could see it.`,
       steps: [`Find the line that logs it${g.operation ? ` (the code behind ${g.operation})` : ''}`, 'Log an id or a masked value instead of the secret', `Change (rotate) the ${g.label.toLowerCase()} — assume it was exposed`, 'Mark it fixed here; we will tell you if it comes back'],
-      link: `/secrets?fp=${g.fingerprint}`, linkLabel: 'See where', ask: `Where is ${what} leaking into the logs of ${g.service}, and how do I stop it?`,
+      link: `/security?tab=secrets&fp=${g.fingerprint}`, linkLabel: 'See where', ask: `Where is ${what} leaking into the logs of ${g.service}, and how do I stop it?`,
     });
   }
   for (const f of broke.filter((b) => b.kind === 'silent')) {
@@ -418,6 +418,7 @@ export const PRESETS: Preset[] = [
   { id: 'slow', type: 'p95_latency', label: 'My app gets slow', description: 'The slowest requests take more than 1.5 seconds', params: { mode: 'threshold', windowMin: 10, threshold: 1500, op: '>', minRequests: 20 } },
   { id: 'new_error', type: 'new_error_group', label: 'A new kind of error shows up', description: 'The first time an error we have never seen happens', params: {} },
   { id: 'secret', type: 'secret_leak', label: 'A password or key leaks', description: 'Passwords, tokens, API keys or card numbers in a log line, or sent to an LLM', params: {} },
+  { id: 'attack', type: 'attack', label: 'Someone attacks my app', description: 'Many failed sign-ins in a row, or a break-in attempt that got somewhere', params: {} },
   { id: 'llm_errors', type: 'llm_error_rate', label: 'AI calls start failing', description: 'More than 5% of LLM calls fail', params: { mode: 'threshold', windowMin: 15, threshold: 5, op: '>', minRequests: 20 }, uses: 'llm' },
   { id: 'llm_cost', type: 'llm_cost', label: 'LLM costs spike', description: 'An hour of LLM calls costs far more than the hours before it', params: { mode: 'anomaly', windowMin: 60, threshold: 1 }, uses: 'llm' },
   { id: 'jobs', type: 'job_failure_rate', label: 'Background jobs start failing', description: 'More than 10% of job runs fail', params: { mode: 'threshold', windowMin: 15, threshold: 10, op: '>', minRequests: 5 } },
@@ -451,7 +452,7 @@ export function simpleAlerts(db: Db, { emailReady }: { emailReady: boolean }) {
   const events = db.all<Row>(`SELECT e.id, e.ts, e.state, e.message, r.name rule, r.type FROM alert_events e LEFT JOIN alert_rules r ON r.id = e.rule_id ORDER BY e.ts DESC LIMIT 30`)
     .map((e) => ({ id: e.id as number, ts: e.ts as number, state: e.state as string, rule: (e.rule as string) || 'Deleted rule', type: e.type as string, message: clip(e.message as string, 220), kindLabel: RULE_TYPES[e.type as RuleType]?.label ?? '' }));
   const sloSeen = new Set<number>();
-  const firing = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type <> 'secret_leak'").flatMap((r) => {
+  const firing = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'attack')").flatMap((r) => {
     if (r.type !== 'slo_burn') return [{ id: r.id as number, name: r.name as string, since: r.last_change as number | null }];
     // Fast and slow burn of one SLO read as one plain line.
     const id = toRule(r).params.sloId;

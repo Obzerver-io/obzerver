@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
+import { attack, attackSummary, attacks, setAttackStatus } from './attacks.js';
 import { openSecretCount, secretFindings, secretGroups, leakFixPrompt, leakFixBlocked } from './secrets.js';
 import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
 import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, batchStored, noteBatch, type Row } from './db.js';
@@ -284,7 +285,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   const ingests = new Map<string, Ingest>();
   const ingestFor = (slug: string): Ingest => {
     let i = ingests.get(slug);
-    if (!i) { i = createIngest(projects.db(slug), { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); }, onSecret: (e) => { void alerts.onSecretLeak(e); } }); ingests.set(slug, i); }
+    if (!i) { i = createIngest(projects.db(slug), { onNewErrorGroup: (g) => { void alerts.onNewErrorGroup(g); }, onSecret: (e) => { void alerts.onSecretLeak(e); }, onAttack: (e) => { void alerts.onAttack(e); } }); ingests.set(slug, i); }
     return i;
   };
   /** Meter a batch, store what the plan keeps, and count it. */
@@ -1136,6 +1137,18 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (status !== 'open' && status !== 'resolved' && status !== 'ignored') return reply.code(400).send({ error: 'status must be open, resolved or ignored' });
     const r = db.run('UPDATE secret_groups SET status = ?, resolved_at = ? WHERE fingerprint = ?', status, status === 'open' ? null : Date.now(), req.params.fp);
     return r.changes ? { ok: true } : reply.code(404).send({ error: 'not found' });
+  });
+  // 0.33.1: attacks seen in the apps' traffic.
+  app.get<WQ>('/api/attacks', async (req) => {
+    const ww = w(req.query);
+    const f = { from: ww.from, to: ww.to, service: ww.service, env: ww.env ?? null };
+    return { attacks: attacks(db, { ...f, kind: req.query.kind || null, status: req.query.status || null }), summary: attackSummary(db, f) };
+  });
+  app.get<IdParam>('/api/attacks/:id', async (req, reply) => attack(db, Number(req.params.id)) ?? notFound(reply));
+  app.post<{ Params: { id: string }; Body: { status?: string } }>('/api/attacks/:id', async (req, reply) => {
+    const status = req.body?.status;
+    if (status !== 'open' && status !== 'resolved' && status !== 'ignored') return reply.code(400).send({ error: 'status must be open, resolved or ignored' });
+    return setAttackStatus(db, Number(req.params.id), status) ? { ok: true } : notFound(reply);
   });
   app.get<WQ>('/api/overview', async (req) => await read('queries', 'overview', w(req.query)));
   app.get<WQ>('/api/operations', async (req) => await read('queries', 'operationsBy', w(req.query), req.query.kind || 'http', req.query.protocol));

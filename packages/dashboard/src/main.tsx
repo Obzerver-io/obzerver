@@ -20,7 +20,7 @@ import Operation from './pages/Operation';
 import Execution from './pages/Execution';
 import Traces from './pages/Traces';
 import Errors from './pages/Errors';
-import Secrets from './pages/Secrets';
+import Security from './pages/Security';
 import ErrorGroup from './pages/ErrorGroup';
 import InvestigationPage from './pages/Investigation';
 import ForecastInvestigationPage from './pages/ForecastInvestigation';
@@ -62,6 +62,14 @@ import { Toaster, ConfirmHost } from './components/feedback';
 function ByMode({ simple, advanced }: { simple: ReactNode; advanced: ReactNode }) {
   const { mode } = useMode();
   return <>{mode === 'simple' ? simple : advanced}</>;
+}
+
+/** Secret leaks is a tab of Security since 0.33.1; links sent before that (alerts, issues) still open the right leak. */
+function SecretsMoved() {
+  const [sp] = useSearchParams();
+  const to = new URLSearchParams(sp);
+  to.set('tab', 'secrets');
+  return <Navigate to={`/security?${to}`} replace />;
 }
 
 function TraceRedirect() {
@@ -117,7 +125,8 @@ function App() {
             <Route path="investigations/:id" element={<InvestigationPage />} />
             <Route path="forecasts/:id/investigate" element={<ForecastInvestigationPage />} />
             <Route path="errors" element={<Errors />} />
-            <Route path="secrets" element={<Secrets />} />
+            <Route path="security" element={<Security />} />
+            <Route path="secrets" element={<SecretsMoved />} />
             <Route path="errors/:fp" element={<ErrorGroup />} />
             <Route path="logs" element={<FeatureGate feature="logs"><ByMode simple={<SimpleLogs />} advanced={<Logs />} /></FeatureGate>} />
             <Route path="services" element={<Services />} />

@@ -2,6 +2,25 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.33.1
+
+Attacks seen in your traffic.
+
+### Added
+- **A Security page** (Diagnose → Security) with attacks found in the requests apps already report, one row per attacker, with what they tried, whether it worked and what to do:
+  - **Sign-in attacks:** 10 failed sign-ins in 10 minutes from one address, or on one account from several; critical when one of the accounts that were tried then signs in.
+  - **Scanners** probing for private files (`/.env`, `/.git/config`) or other software (`/wp-login.php`); critical only when a private file was really served.
+  - **Suspicious input:** SQL, script, path traversal, shell commands and more in query strings and paths (bodies when they are recorded); critical when it broke a query in the database, shown with the query.
+- **The "Attack on an app" alert**, in every project: sign-in attacks and anything that got somewhere, once per attack and again if it gets worse. Scanners and stray input stay on the page unless you ask for every attack. In Simple mode: "Someone attacks my app".
+- **`security` option in `@obzerver/node`:** `signInRoutes`, `trustProxy` and `clientAddress`.
+- **`list_attacks`** in the MCP server and Ask Obzeri.
+
+### Changed
+- **Secret leaks moved into Security**, as its own tab, so the sidebar has one security item with one badge. Old `/secrets` links still work.
+- **The SDK sends the caller's address** with sign-ins, probes and suspicious input only. It is stored with failed sign-ins and attacks, never with the request, and goes with your raw data. `security: { clientAddress: false }` turns it off.
+
+Apps need `@obzerver/node` 0.33.1 for addresses and accounts; apps on OpenTelemetry and older SDKs get what their data allows.
+
 ## v0.33.0
 
 Hardening Obzerver itself.

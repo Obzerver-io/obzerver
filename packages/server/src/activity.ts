@@ -35,6 +35,7 @@ const statusWord: Record<string, string> = { resolved: 'resolved', ignored: 'ign
 /** Route (as in permissions.ts) → what it did. A route not listed is recorded by its method and path. */
 export const DESCRIBE: Record<string, Describe> = {
   'PATCH /api/errors/:fp': (p, b) => ({ text: `${statusWord[String(b.status)] ?? 'changed'} an error`, target: `error:${p.fp}` }),
+  'POST /api/attacks/:id': (p, b) => ({ text: `${statusWord[String(b.status)] ?? 'changed'} an attack`, target: `attack:${p.id}` }),
   'POST /api/secrets/:fp': (p, b) => ({ text: `${statusWord[String(b.status)] ?? 'changed'} a secret leak`, target: `secret:${p.fp}` }),
   'POST /api/anomalies/detect': () => ({ text: 'ran anomaly detection' }),
   'POST /api/forecasts/:id/dismiss': (p) => ({ text: 'dismissed a forecast', target: `forecast:${p.id}` }),

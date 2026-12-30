@@ -228,6 +228,24 @@ CREATE TABLE IF NOT EXISTS secret_findings (
 CREATE INDEX IF NOT EXISTS secret_findings_ts ON secret_findings(ts);
 CREATE INDEX IF NOT EXISTS secret_findings_fp ON secret_findings(fingerprint, ts);
 
+-- 0.33.1: attacks seen in traffic (attacks.ts). An event is one request that was part of one; the caller's address is
+-- kept here only, never with the request.
+CREATE TABLE IF NOT EXISTS attacks (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, service TEXT NOT NULL, env TEXT, by TEXT NOT NULL, actor TEXT,
+  severity TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS attacks_actor ON attacks(kind, service, actor, last_seen);
+CREATE INDEX IF NOT EXISTS attacks_last ON attacks(last_seen);
+CREATE TABLE IF NOT EXISTS security_events (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, attack_id INTEGER, kind TEXT NOT NULL, service TEXT NOT NULL, env TEXT,
+  client TEXT, account TEXT, method TEXT, path TEXT, status INTEGER, trace_id TEXT, what TEXT, sample TEXT
+);
+CREATE INDEX IF NOT EXISTS security_events_ts ON security_events(ts);
+CREATE INDEX IF NOT EXISTS security_events_attack ON security_events(attack_id, ts);
+CREATE INDEX IF NOT EXISTS security_events_client ON security_events(kind, client, ts);
+CREATE INDEX IF NOT EXISTS security_events_account ON security_events(kind, account, ts);
+
 -- Long-term roll-ups (see history.ts): hourly rows ('h'), merged into daily rows ('d') as they age.
 CREATE TABLE IF NOT EXISTS history (
   res TEXT NOT NULL, series TEXT NOT NULL, t INTEGER NOT NULL, service TEXT NOT NULL, kind TEXT NOT NULL,
@@ -593,6 +611,13 @@ export function bootstrap(db: Db, { defaultKey }: { defaultKey?: string | null }
     }
     setSetting(db, 'forecast_alert', '1');
   }
+  // 0.33.1: every project gets the attack alert once.
+  if (!getSetting(db, 'attack_alert')) {
+    if (!db.get("SELECT 1 FROM alert_rules WHERE type = 'attack'")) {
+      db.run('INSERT INTO alert_rules(name, type, params, channels, created, builtin, create_issue) VALUES(?, ?, ?, ?, ?, 1, 0)', 'Attack on an app', 'attack', '{}', '[{"type":"inapp"}]', Date.now());
+    }
+    setSetting(db, 'attack_alert', '1');
+  }
   // Every project, including ones created before 0.8.8, gets the secret-leak alert once (it can be edited or disabled).
   if (!getSetting(db, 'secret_alert')) {
     if (!db.get("SELECT 1 FROM alert_rules WHERE type = 'secret_leak'")) {
@@ -627,6 +652,10 @@ export function retention(db: Db, days: number, now = Date.now()): void {
   db.run('DELETE FROM mssql_blocking WHERE ts < ? AND ended IS NOT NULL', cutoff);
   // Secret findings are evidence for a security fix: kept for at least 90 days whatever the raw retention.
   slice('secret_findings', Math.min(cutoff, now - 90 * 86400000));
+  // Security events hold addresses: they go with the raw data, and failed sign-ins that never became an attack after a day.
+  slice('security_events', cutoff);
+  db.run('DELETE FROM security_events WHERE attack_id IS NULL AND ts < ?', now - 86400000);
+  db.run('DELETE FROM attacks WHERE last_seen < ?', Math.min(cutoff, now - 30 * 86400000));
   db.run('DELETE FROM ingest_batches WHERE ts < ?', now - BATCH_IDS_KEPT_MS);
   db.tx(() => {
     db.run('DELETE FROM slot_marks WHERE slot < ?', cutoff - 86400000);

@@ -6,13 +6,13 @@ import { ChangedBy } from '../components/Activity';
 import { Can } from '../lib/auth';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time } from '../lib/format';
-import { Card, Spinner, ErrorBox, PageHeader, DataTable, Empty, Seg, StateTag, OpName, HoverTip, Ago } from '../components/ui';
+import { Card, Spinner, ErrorBox, DataTable, Empty, Seg, StateTag, OpName, HoverTip, Ago } from '../components/ui';
 import { FixWithAi } from '../components/FixWithAi';
 
 const exact = (t: number) => new Date(t).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZoneName: 'short' });
 
-/** Where secrets reached logs or error messages: each place to fix, how often, and a redacted example. */
-export default function Secrets() {
+/** The Secret leaks tab of Security. Where secrets reached logs or error messages: each place to fix, how often, and a redacted example. */
+export function SecretLeaks() {
   const win = useWin();
   const link = useLinkQS();
   const nav = useNavigate();
@@ -28,10 +28,7 @@ export default function Secrets() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <PageHeader icon={<ShieldAlert size={18} style={{ color: '#ff6b6b' }} />} title="Secret leaks"
-        sub="Passwords, tokens, API keys, private keys and card numbers that reached a log line or an error message, or were sent to an LLM in a prompt (or came back in its response). They are redacted before storage (the value is never kept); each row is a place in your code." />
-
+    <>
       {data && data.open > 0 && (
         <div className="rounded-xl border px-4 py-3 flex items-start gap-3" style={{ borderColor: '#6b2330', background: 'rgba(208,59,59,.10)' }}>
           <ShieldAlert size={18} className="shrink-0 mt-0.5" style={{ color: '#ff6b6b' }} />
@@ -109,7 +106,7 @@ export default function Secrets() {
           )}
         </div>
       </Card>
-    </div>
+    </>
   );
 }
 

@@ -1,5 +1,7 @@
-import { type Scrubber, type ScrubFound } from './scrub';
+import { normalizePii, type Scrubber, type ScrubFound } from './scrub';
 import { pseudonymSecret, pseudonymToken } from './pseudonym';
+import { injectionOf, isSignIn, probeOf, signInFailed, signInOk, type WireSecurity } from './attacks';
+import { clientAddressReader } from './client-address';
 import { signalScrubbers, RedactionCounts, type SignalScrubbers, type RedactionSignal } from './redaction';
 import { subscribePostgresJs, patchPostgresJs, patchBetterSqlite3, patchLibsql, patchPlanetscale } from './instrument/drivers';
 import { installPrisma } from './instrument/prisma';
@@ -181,6 +183,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
       queryValues: options.http?.queryValues ?? true,
       capture: capture === false ? false : { headers: capture?.headers ?? [], body: capture?.body ?? false, slowerThanMs: capture?.slowerThanMs ?? 2000 },
     },
+    security: { clientAddress: options.security?.clientAddress ?? true, trustProxy: options.security?.trustProxy, signInRoutes: options.security?.signInRoutes ?? [] },
     graphql: { captureDocument: options.graphql?.captureDocument ?? true, resolverSpans: options.graphql?.resolverSpans ?? true },
     instrument: { http: true, fetch: true, express: true, fastify: true, pg: true, mysql2: true, ioredis: true, console: true, bullmq: true, nodeCron: true, cron: true, graphql: true, pino: true, winston: true, grpc: true, mongodb: true, prisma: true, postgres: true, betterSqlite3: true, libsql: true, neon: true, planetscale: true, mssql: true, pools: true, llm: true, trpc: true, supabase: true, ...(options.instrument || {}) },
     llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000), detectSecrets: options.llm?.detectSecrets ?? true,
@@ -203,6 +206,7 @@ interface EmitFields {
   request?: import('./protocol').RequestInfo;
   errorEvents: WireError[];
   slow: boolean;
+  security?: WireSecurity;
   queue?: string | null;
   queueWait?: number | null;
   attempt?: number | null;
@@ -661,10 +665,11 @@ export class Agent implements AgentHooks {
         }
         if (!Object.keys(request).length) request = undefined;
       }
+      const security = this.securityOf(req, res, trace, route, status, fwReq.body ?? (req as { body?: unknown }).body);
       // A batch (httpBatchLink) runs several procedures in one request: each is kept as its own request.
       if (trpcCalls.length > 1 && !trace.operationId) {
         this.emitTrpcBatch(trace, trpcCalls, { request, userId: userId != null ? String(userId) : null, tenantId: tenantId != null ? String(tenantId) : null, status, capture,
-          query: String(req.url || '').split('?')[1] || '', body: fwReq.body ?? (req as { body?: unknown }).body });
+          query: String(req.url || '').split('?')[1] || '', body: fwReq.body ?? (req as { body?: unknown }).body, security });
         return;
       }
       this.emitTrace(trace, {
@@ -673,9 +678,51 @@ export class Agent implements AgentHooks {
         failMessage: gqlFailed ? `${gql!.errors} GraphQL error${gql!.errors === 1 ? '' : 's'} in the response` : null,
         method, route: route ? this.trs(route) : '(unmatched)', path: this.trs(trace.path), status,
         userId: userId != null ? String(userId) : null, tenantId: tenantId != null ? String(tenantId) : null, unhandled, capture, errorEvents,
-        slow: !!cap && duration >= cap.slowerThanMs,
+        slow: !!cap && duration >= cap.slowerThanMs, security,
       });
     } catch (e) { this.debug('finishHttp failed', e); }
+  }
+
+  /**
+   * 0.33.1: a sign-in, a probe for a private file, or input written to be run: what the Security page needs, with the
+   * caller's address. Undefined for every other request, so addresses of ordinary callers never leave the process.
+   */
+  private securityOf(req: IncomingMessage, res: ServerResponse, trace: Trace, route: string | null, status: number, body: unknown): WireSecurity | undefined {
+    try {
+      const o = this.options.security;
+      const query = String(req.url || '').split('?')[1] ?? null;
+      const out: WireSecurity = {};
+      const signIn = isSignIn(trace.method, trace.path, o.signInRoutes) || (!!route && !!trace.trpc && isSignIn('TRPC', route, o.signInRoutes));
+      if (signIn && signInFailed(status)) out.signIn = 'failed'; else if (signIn && signInOk(status)) out.signIn = 'ok';
+      const probe = probeOf(trace.path, status);
+      if (probe) {
+        out.probe = probe.what;
+        // An app that answers every path with its own page (a single-page app) hasn't given the file away.
+        const type = String(res.getHeader('content-type') ?? '');
+        if (probe.file && status >= 200 && status < 300 && !/text\/html/i.test(type)) out.served = true;
+      }
+      // The body only when the app chose to record bodies: what is matched is shown.
+      const cap = this.options.http.capture;
+      const text = cap && cap.body && body !== undefined && body !== null && !Buffer.isBuffer(body) ? (typeof body === 'string' ? body : JSON.stringify(body)).slice(0, 8192) : null;
+      const inj = injectionOf({ path: trace.path, query, body: text });
+      if (inj) out.injection = { ...inj, where: this.trs(inj.where), sample: this.options.http.queryValues || !inj.where.startsWith('query') ? this.trs(inj.sample) : '' };
+      if (!out.signIn && !out.probe && !out.injection) return undefined;
+      if (out.signIn) out.account = this.accountOf(body);
+      if (o.clientAddress) out.client = (this.readClient ??= clientAddressReader(o.trustProxy))(req);
+      return out;
+    } catch (e) { this.debug('security check failed', e); return undefined; }
+  }
+  private readClient: ((req: IncomingMessage) => string | null) | null = null;
+
+  /** The account a sign-in names, as the same pseudonym its email has everywhere else; never the name itself. */
+  private accountOf(body: unknown): string | null {
+    if (!body || typeof body !== 'object' || !this.options.appKey) return null;
+    const b = body as Record<string, unknown>;
+    const v = [b.email, b.username, b.userName, b.login, b.identifier, b.user, b.phone].find((x) => typeof x === 'string' && x.trim());
+    if (typeof v !== 'string') return null;
+    const name = v.trim().slice(0, 320);
+    const email = name.includes('@');
+    return `${email ? '[EMAIL' : '[USER'}:${pseudonymToken(pseudonymSecret(this.options.appKey), 'email', normalizePii('email', name))}]`;
   }
 
   makeErrorEvent(err: unknown, trace: Trace | null, { status, unhandled, route }: { status?: number | null; unhandled: boolean; route?: string | null }): WireError {
@@ -790,7 +837,7 @@ export class Agent implements AgentHooks {
    * did (what the client waits for with httpBatchStreamLink), carries the request's shared spans (middleware, context)
    * and its own procedure's, and fails only on its own error. The first keeps the request's trace id.
    */
-  private emitTrpcBatch(trace: Trace, calls: TrpcCall[], f: { request?: import('./protocol').RequestInfo; userId: string | null; tenantId: string | null; status: number; capture?: CaptureData; query: string; body: unknown }): void {
+  private emitTrpcBatch(trace: Trace, calls: TrpcCall[], f: { request?: import('./protocol').RequestInfo; userId: string | null; tenantId: string | null; status: number; capture?: CaptureData; query: string; body: unknown; security?: WireSecurity }): void {
     // Each procedure's own input: a batch sends them keyed by position, in ?input= (queries) or the body (mutations).
     let queryInputs: Record<string, unknown> | null = null;
     try { const raw = new URLSearchParams(f.query).get('input'); if (raw) queryInputs = JSON.parse(raw) as Record<string, unknown>; } catch { /* not JSON */ }
@@ -844,7 +891,7 @@ export class Agent implements AgentHooks {
       this.emitTrace(t, {
         request: requestOf(i), method: 'TRPC', route: this.trs(c.path), path: this.trs(t.path), status,
         userId: f.userId, tenantId: f.tenantId, unhandled, errorEvents, capture: unhandled || errorEvents.length ? f.capture : undefined,
-        failMessage: null, slow: false,
+        failMessage: null, slow: false, security: i === 0 ? f.security : undefined,
       });
     });
   }
@@ -887,6 +934,7 @@ export class Agent implements AgentHooks {
       spans: keepSpans ? this.serializeSpans(trace) : undefined,
       ...(f.graphql ? { graphql: f.graphql } : {}),
       ...(f.rpc ? { rpc: f.rpc } : {}),
+      ...(f.security ? { security: f.security } : {}),
     });
   }
 

@@ -3,6 +3,7 @@ import { percentile, readColumns } from './queries.js';
 import { maxOf, minOf } from './mathutil.js';
 import { baseline, type Baseline } from './history.js';
 import { describeLeak, type SecretGroupEvent } from './secrets.js';
+import { describeAttack, type AttackEvent } from './attacks.js';
 import type { Db, Row } from './db.js';
 import { openChannels } from './vault.js';
 import type { NewErrorGroup } from './ingest.js';
@@ -15,7 +16,7 @@ import { BURN_ALERTS, burnRate, toSlo, type BurnSpeed } from './slos.js';
 export type RuleType =
   | 'error_rate' | 'p95_latency' | 'avg_latency' | 'throughput' | 'job_failure_rate' | 'job_queue_wait'
   | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric' | 'slo_burn'
-  | 'secret_leak' | 'anomaly' | 'rate_limited' | 'rate_limited_users'
+  | 'secret_leak' | 'attack' | 'anomaly' | 'rate_limited' | 'rate_limited_users'
   // 0.30.0: forecasts.
   | 'forecast'
   // 0.23.3: LLM calls.
@@ -38,6 +39,7 @@ export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family:
   custom_metric: { label: 'Custom metric', unit: '', family: 'Custom' },
   slo_burn: { label: 'SLO burn rate', unit: '×', family: 'SLO' },
   secret_leak: { label: 'Secret leaked (logs, errors, LLM prompts)', unit: '', family: 'Security' },
+  attack: { label: 'Attack on an app', unit: '', family: 'Security' },
   anomaly: { label: 'Anomaly detected', unit: '', family: 'Anomalies' },
   forecast: { label: 'Forecast: something will run out', unit: '', family: 'Anomalies' },
   rate_limited: { label: 'Rate-limited requests (429 %)', unit: '%', family: 'Request' },
@@ -79,6 +81,8 @@ export interface RuleParams {
   horizonHours?: number;
   /** LLM rules: only calls to this model (as asked for). */
   model?: string;
+  /** attack rules: `serious` (default) or `every`, scanners that found nothing included. */
+  attacks?: 'serious' | 'every';
   /** Rules created from Simple mode's "Tell me when…" switches. */
   preset?: string;
 }
@@ -242,6 +246,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
       return { value: Math.min(long.rate, short.rate), n: long.total };
     }
     case 'new_error_group':
+    case 'attack':
     case 'secret_leak':
     case 'anomaly':
     case 'forecast':
@@ -274,6 +279,8 @@ export interface Alerts {
   onForecast(t: ForecastTransition): Promise<void>;
   onNewErrorGroup(g: NewErrorGroup): Promise<void>;
   onSecretLeak(e: SecretGroupEvent): Promise<void>;
+  /** 0.33.1: an attack began, or got worse (it got in, reached the database, found a file). */
+  onAttack(e: AttackEvent): Promise<void>;
   test(rule: Rule): Promise<Delivery[]>;
 }
 
@@ -339,7 +346,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
 
   async function evaluate(now = Date.now()): Promise<void> {
     for (const rule of loadRules()) {
-      if (rule.type === 'new_error_group' || rule.type === 'secret_leak' || rule.type === 'anomaly' || rule.type === 'forecast') continue;
+      if (rule.type === 'new_error_group' || rule.type === 'secret_leak' || rule.type === 'attack' || rule.type === 'anomaly' || rule.type === 'forecast') continue;
       try {
         const p = rule.params;
         const m = measure(db, rule.type, p, now);
@@ -403,7 +410,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
         : e.source === 'llm-response'
           ? `The LLM returned it in a response (Obzerver stored it redacted): find where the model got it (a document, a tool result, an earlier prompt), and rotate it.`
           : `It was redacted ${e.detectedBy === 'sdk' ? 'by the SDK before leaving the process' : 'by the server before being stored'}; fix the code that logs it, and rotate the secret if it may have been exposed elsewhere.`);
-    const link = publicUrl ? withProject(`${publicUrl}/secrets?fp=${e.fingerprint}`) : null;
+    const link = publicUrl ? withProject(`${publicUrl}/security?tab=secrets&fp=${e.fingerprint}`) : null;
     const now = Date.now();
     const g = db.get<{ issue_id: number | null }>('SELECT issue_id FROM secret_groups WHERE fingerprint = ?', e.fingerprint);
     const issue = g?.issue_id ? db.get<{ id: number; status: string; timeline: string }>('SELECT id, status, timeline FROM issues WHERE id = ?', g.issue_id) : null;
@@ -425,6 +432,22 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
       db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
     }
     log?.(`secret leak: ${what}`);
+  }
+
+  /** Scanners that found nothing and suspicious input that did nothing wait on the Security page, unless a rule asks for every attack. */
+  async function onAttack(e: AttackEvent): Promise<void> {
+    const now = Date.now();
+    const d = describeAttack(e.attack);
+    const msg = `${d.title} (${e.attack.service}). ${d.advice}`;
+    const link = publicUrl ? withProject(`${publicUrl}/security?id=${e.attack.id}`) : null;
+    for (const rule of loadRules().filter((r) => r.type === 'attack')) {
+      if ((rule.params.service && rule.params.service !== e.attack.service) || inMute(rule)) continue;
+      if (e.attack.severity === 'info' && rule.params.attacks !== 'every') continue;
+      const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, 'firing', e.attack.count, msg, '[]');
+      db.run('UPDATE alert_rules SET last_change = ?, last_eval = ?, last_value = ? WHERE id = ?', now, now, e.attack.count, rule.id);
+      const deliveries = await deliver(rule, 'firing', e.attack.count, msg, link);
+      db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
+    }
   }
 
   /**
@@ -511,6 +534,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
     onForecast,
     onNewErrorGroup,
     onSecretLeak,
+    onAttack,
     test: (rule) => deliver(rule, 'test', 0, `Test notification for "${rule.name}"`, publicUrl ?? null),
   };
 }
