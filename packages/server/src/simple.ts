@@ -9,6 +9,7 @@ import * as LLM from './llm.js';
 import type { AnomalyRow } from './anomalies.js';
 import { anomalyStandsOut, errorStandsOut, latestFix } from './investigate.js';
 import { secretGroups } from './secrets.js';
+import { openVulnerabilityCount } from './vulnerabilities.js';
 import { RULE_TYPES, toRule, type Channel, type RuleParams, type RuleType } from './alerts.js';
 
 export type Tone = 'good' | 'warn' | 'bad' | 'neutral';
@@ -145,7 +146,7 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
     }
   }
 
-  const alertsFiring = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'attack', 'new_error_group', 'silence', 'forecast')");
+  const alertsFiring = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'attack', 'vulnerability', 'new_error_group', 'silence', 'forecast')");
   const slosSeen = new Set<number>();
   for (const a of alertsFiring) {
     if (a.type === 'slo_burn') {
@@ -295,6 +296,14 @@ export function simpleHome(db: Db, w: Q.Window, now = Date.now()): SimpleHome {
   for (const f of broke.filter((b) => b.kind === 'endpoint' || b.kind === 'jobs').slice(0, 1)) {
     todo.push({ id: f.id, urgency: 'soon', title: `Find out why ${f.kind === 'jobs' ? 'jobs fail' : f.title.replace(/ is failing$/, ' fails')}`, why: f.detail, steps: ['Open it and look at a failed request', 'Read the logs written during that request', 'Ask Obzeri if the cause is not obvious'], link: f.link, linkLabel: 'Open it', ask: f.ask });
   }
+  const holes = openVulnerabilityCount(db);
+  if (holes) {
+    todo.push({
+      id: 'vulnerabilities', urgency: 'soon', title: `Upgrade ${holes === 1 ? 'a package' : `${holes} packages`} with a known security hole`, why: 'Your app loads a version that others know how to attack. A newer version fixes it.',
+      steps: ['Open the list: it says which version to move to', 'Copy the command, or hand it to your AI editor with Fix with AI', 'Run your app\'s tests and deploy; the row goes away by itself'],
+      link: '/security?tab=vulnerabilities', linkLabel: 'Open the list',
+    });
+  }
   const speed = vitals.find((v) => v.id === 'speed')!;
   if (speed.tone !== 'good' && ov.slowest[0]) {
     const o = ov.slowest[0];
@@ -409,7 +418,7 @@ function serverLoad(db: Db, w: Q.Window, services: string[]): { cpu: number | nu
 
 // ---------------------------------------------------------------- alerts, in plain words
 
-export interface Preset { id: string; type: RuleType; label: string; description: string; params: RuleParams; /** Offered only once the project uses this (0.23.3). */ uses?: 'llm' }
+export interface Preset { id: string; type: RuleType; label: string; description: string; params: RuleParams; /** Offered only once the project uses this (0.23.3). */ uses?: 'llm' | 'vulnerabilities' }
 
 /** What a newcomer wants to hear about. Each maps to one alert type; Advanced mode shows the rules themselves. */
 export const PRESETS: Preset[] = [
@@ -419,6 +428,8 @@ export const PRESETS: Preset[] = [
   { id: 'new_error', type: 'new_error_group', label: 'A new kind of error shows up', description: 'The first time an error we have never seen happens', params: {} },
   { id: 'secret', type: 'secret_leak', label: 'A password or key leaks', description: 'Passwords, tokens, API keys or card numbers in a log line, or sent to an LLM', params: {} },
   { id: 'attack', type: 'attack', label: 'Someone attacks my app', description: 'Many failed sign-ins in a row, or a break-in attempt that got somewhere', params: {} },
+  // 0.33.2: offered once the check is on (Security → Vulnerabilities).
+  { id: 'vulnerability', type: 'vulnerability', label: 'A package I use has a known hole', description: 'A critical or high vulnerability in something your app loads', params: {}, uses: 'vulnerabilities' },
   { id: 'llm_errors', type: 'llm_error_rate', label: 'AI calls start failing', description: 'More than 5% of LLM calls fail', params: { mode: 'threshold', windowMin: 15, threshold: 5, op: '>', minRequests: 20 }, uses: 'llm' },
   { id: 'llm_cost', type: 'llm_cost', label: 'LLM costs spike', description: 'An hour of LLM calls costs far more than the hours before it', params: { mode: 'anomaly', windowMin: 60, threshold: 1 }, uses: 'llm' },
   { id: 'jobs', type: 'job_failure_rate', label: 'Background jobs start failing', description: 'More than 10% of job runs fail', params: { mode: 'threshold', windowMin: 15, threshold: 10, op: '>', minRequests: 5 } },
@@ -433,7 +444,8 @@ export interface SimpleChannels { email: string; slack: string }
 /** The presets this project is offered: the LLM one once it makes LLM calls (or has the rule already). */
 const presetsFor = (db: Db) => {
   const llm = !!db.get<{ x: number }>("SELECT EXISTS(SELECT 1 FROM llm_calls) OR EXISTS(SELECT 1 FROM alert_rules WHERE type IN ('llm_cost', 'llm_error_rate')) x")!.x;
-  return PRESETS.filter((p) => p.uses !== 'llm' || llm);
+  const vulns = !!db.get("SELECT 1 FROM alert_rules WHERE type = 'vulnerability'");
+  return PRESETS.filter((p) => !p.uses || (p.uses === 'llm' ? llm : vulns));
 };
 
 export function simpleAlerts(db: Db, { emailReady }: { emailReady: boolean }) {
@@ -452,7 +464,7 @@ export function simpleAlerts(db: Db, { emailReady }: { emailReady: boolean }) {
   const events = db.all<Row>(`SELECT e.id, e.ts, e.state, e.message, r.name rule, r.type FROM alert_events e LEFT JOIN alert_rules r ON r.id = e.rule_id ORDER BY e.ts DESC LIMIT 30`)
     .map((e) => ({ id: e.id as number, ts: e.ts as number, state: e.state as string, rule: (e.rule as string) || 'Deleted rule', type: e.type as string, message: clip(e.message as string, 220), kindLabel: RULE_TYPES[e.type as RuleType]?.label ?? '' }));
   const sloSeen = new Set<number>();
-  const firing = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'attack')").flatMap((r) => {
+  const firing = db.all<Row>("SELECT id, name, type, params, last_change FROM alert_rules WHERE state = 'firing' AND enabled = 1 AND type NOT IN ('secret_leak', 'attack', 'vulnerability')").flatMap((r) => {
     if (r.type !== 'slo_burn') return [{ id: r.id as number, name: r.name as string, since: r.last_change as number | null }];
     // Fast and slow burn of one SLO read as one plain line.
     const id = toRule(r).params.sloId;

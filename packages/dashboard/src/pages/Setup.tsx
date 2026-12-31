@@ -5,6 +5,7 @@ import { FEATURES, available } from '../features';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Plug, KeyRound, CircleCheck, Loader2, BookOpen, Sparkles } from 'lucide-react';
+import { SetupCheckQuestion } from './Vulnerabilities';
 import { NewKeyBanner, type KeyInfo } from '../components/Keys';
 import { api, useApi, serverOrigin } from '../lib/api';
 import { Can } from '../lib/auth';
@@ -357,6 +358,7 @@ export default function SetupPage() {
       <PageHeader icon={<Plug size={18} className="text-brand" />} title="Connect an app"
         sub={<>Apps send to <span className="mono">{serverOrigin(data.endpoint)}</span>{!data.endpoint ? <> (the address this page is open at; set <span className="mono">OBZERVER_PUBLIC_URL</span> if apps reach it at another one)</> : null}</>} />
       <FirstData />
+      <SetupCheckQuestion />
       <SetupSnippets title="Your language and framework" inUrl />
       {/* Features (0.24.0): how to start with each, used or not. */}
       {FEATURES.filter((f) => available(win.meta, f)).map((f) => f.setupCard).filter(Boolean).map((C, i) => { const Card = C!; return <Card key={i} />; })}

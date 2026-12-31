@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { attack, attackSummary, attacks, setAttackStatus } from './attacks.js';
+import { checkVulnerabilities, prunePackages, saveVulnSettings, setVulnStatus, vulnConfig, vulnerabilitiesView, vulnerablePackages, type VulnConfig } from './vulnerabilities.js';
 import { openSecretCount, secretFindings, secretGroups, leakFixPrompt, leakFixBlocked } from './secrets.js';
 import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
 import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, batchStored, noteBatch, type Row } from './db.js';
@@ -120,6 +121,8 @@ export interface ServerOptions {
   /** Tests: how often LLM budgets are checked, and where the providers' cost APIs are. */
   llmBudgetCheckMs?: number;
   llmBillingUrls?: Partial<Record<'anthropic' | 'openai', string>>;
+  /** 0.33.2: the check for known vulnerabilities: OBZERVER_VULNERABILITIES (on, off, or each project decides) and where it asks. */
+  vulnerabilities?: Partial<VulnConfig>;
 }
 
 export interface ServerConfig {
@@ -131,6 +134,7 @@ export interface ServerConfig {
   llmBudgetCheckMs?: number;
   /** Where the providers' cost APIs are (tests point them at a fake). */
   llmBillingUrls?: Partial<Record<'anthropic' | 'openai', string>>;
+  vulnerabilities: VulnConfig;
 }
 
 export interface ObzerverServer {
@@ -224,6 +228,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       return v === true || v === 'true' ? true : v === false || v === 'false' ? false : String(v);
     })(),
     llmBudgetCheckMs: opts.llmBudgetCheckMs, llmBillingUrls: opts.llmBillingUrls,
+    vulnerabilities: vulnConfig(env, opts.vulnerabilities),
   };
 
   config.historyHourlyDays = Math.min(config.historyHourlyDays, config.historyDays);
@@ -1150,6 +1155,35 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (status !== 'open' && status !== 'resolved' && status !== 'ignored') return reply.code(400).send({ error: 'status must be open, resolved or ignored' });
     return setAttackStatus(db, Number(req.params.id), status) ? { ok: true } : notFound(reply);
   });
+  // 0.33.2: known vulnerabilities in the packages the apps load, one row per package to upgrade.
+  const vulns = config.vulnerabilities;
+  const projectDb = () => projects.db(currentProjectSlug());
+  const checkVulns = async (force = false) => {
+    const r = await checkVulnerabilities(db, vulns, { force, key: projectDb() });
+    if (r.event) await alerts.onVulnerability(r.event);
+    return r;
+  };
+  app.get<WQ>('/api/vulnerabilities', async (req) => { const ww = w(req.query); return vulnerabilitiesView(db, vulns, { service: ww.service, env: ww.env ?? null, status: req.query.status || null }, projectDb()); });
+  app.put<{ Body: { on?: boolean; exclude?: string[] } }>('/api/vulnerabilities/settings', async (req, reply) => {
+    if (vulns.mode !== 'ask' && typeof req.body?.on === 'boolean') return reply.code(400).send({ error: `OBZERVER_VULNERABILITIES=${vulns.mode} on the server decides this` });
+    const s = saveVulnSettings(db, vulns, req.body ?? {});
+    // The page shows the first answer as soon as it is in.
+    if (s.on && req.body?.on) await checkVulns(true);
+    return vulnerabilitiesView(db, vulns, {}, projectDb());
+  });
+  app.post('/api/vulnerabilities/check', async () => { await checkVulns(true); return vulnerabilitiesView(db, vulns, {}, projectDb()); });
+  app.post<{ Body: { name?: string; advisories?: string[]; status?: string } }>('/api/vulnerabilities/status', async (req, reply) => {
+    const { name, advisories, status } = req.body ?? {};
+    if (status !== 'open' && status !== 'ignored') return reply.code(400).send({ error: 'status must be open or ignored' });
+    return setVulnStatus(db, vulns, String(name ?? ''), Array.isArray(advisories) ? advisories.map(String) : null, status) ? { ok: true } : notFound(reply);
+  });
+  app.post<{ Body: { name?: string } }>('/api/vulnerabilities/issue', async (req, reply) => {
+    const p = vulnerablePackages(db).find((x) => x.name === req.body?.name);
+    if (!p) return notFound(reply);
+    if (p.issueId) return { id: p.issueId };
+    const open = p.findings.filter((x) => x.status === 'open');
+    return { id: alerts.vulnerabilityIssue(p, open.length ? open : p.findings, 'Opened from Security → Vulnerabilities') };
+  });
   app.get<WQ>('/api/overview', async (req) => await read('queries', 'overview', w(req.query)));
   app.get<WQ>('/api/operations', async (req) => await read('queries', 'operationsBy', w(req.query), req.query.kind || 'http', req.query.protocol));
   app.get<WQ>('/api/operations/series', async (req) => await read('queries', 'protocolSeries', w(req.query), req.query.protocol || 'http'));
@@ -1671,6 +1705,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     await read('history', 'historyTick', historyCfg());
     const days = usage.retentionDays(config.retentionDays);
     await read('maintenance', 'retention', days);
+    prunePackages(db);
     if (days > SPAN_TREE_DAYS && usage.plan().retentionDays != null) await read('maintenance', 'pruneSpanTrees');
   };
   // Background passes run once per project, each against its own database.
@@ -1689,6 +1724,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
         // 0.28.1: Plus reports the result on the linked ticket.
         if (changes.length) for (const f of FEATURES) if (live(f)) await f.verified?.(featureCtx, db, changes);
       }), 'verify');
+      every(60000, perProject('vulnerabilities', () => checkVulns()), 'vulnerabilities');
       every(60000, perProject('status', () => runAutoIncidents(db, Date.now(), log)), 'status');
       // Roll-ups first, so raw data is summarised before retention removes it.
       every(5 * 60000, perProject('history', () => read('history', 'historyTick', historyCfg())), 'history');

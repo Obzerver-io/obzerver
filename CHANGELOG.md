@@ -2,6 +2,25 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.33.2
+
+Known vulnerabilities in what your apps run.
+
+### Added
+- **A Vulnerabilities tab in Security:** the packages running instances have loaded that have a known vulnerability, one row per package to upgrade, with the version that fixes every advisory about it, the apps it runs in and how it got in (`shop-api › express › path-to-regexp`). Grouped by severity, public exploits first, with CVE, CWE and CVSS score. A row goes away when no running instance loads the old version.
+- **The Node.js version too:** Node.js's own advisories for the platform it runs on, and lines past their end of life. Skipped on Bun, whose Node.js version is only for compatibility.
+- **Off until you turn it on,** in Security or on the Connect page once an app reports: the server then asks OSV.dev about names and versions of public packages, and nothing else. `OBZERVER_VULNERABILITIES=off` keeps it off for good, `on` turns it on in every project, and `OBZERVER_OSV_URL` points it at a mirror.
+- **When OSV.dev can't be reached,** the page says so and why, and keeps what it knew.
+- **The "Known vulnerability" alert and an issue** for each new critical or high one. The first check is a single alert with a summary, and opens no issues.
+- **Fix with AI** on a package, and the command to run.
+- **`packages` option in `@obzerver/node`** (on by default; `OBZERVER_PACKAGES=off`): names and versions of the packages the process has loaded. Nothing is added to a request. Private packages are left out.
+- **`list_vulnerabilities`** in the MCP server and Ask Obzeri.
+
+### Changed
+- An issue opened for a secret leak links back to the leak.
+
+Apps need `@obzerver/node` 0.33.2. Packages bundled into a build (Next.js, esbuild) don't show. Apps on OpenTelemetry or an older SDK aren't covered, and the page names them.
+
 ## v0.33.1
 
 Attacks seen in your traffic.

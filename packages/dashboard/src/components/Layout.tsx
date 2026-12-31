@@ -228,7 +228,7 @@ function SimpleLayout() {
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
   const narrow = useNarrow();
   const drawer = useDrawer(narrow);
-  const badge = (win.meta?.unreadAlerts || 0) + (win.meta?.openSecrets || 0) + (win.meta?.openAttacks || 0);
+  const badge = (win.meta?.unreadAlerts || 0) + (win.meta?.openSecrets || 0) + (win.meta?.openAttacks || 0) + (win.meta?.openVulnerabilities || 0);
   const here = useLocation().pathname;
   const ranges = narrow || askOpen;
   return (
@@ -336,7 +336,7 @@ function AdvancedLayout() {
   const { askOpen, setAskOpen, pending, clearPending } = useAsk();
   const narrow = useNarrow();
   const drawer = useDrawer(narrow);
-  const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, security: (win.meta?.openAttacks || 0) + (win.meta?.openSecrets || 0), anomalies: win.meta?.openAnomalies || 0 };
+  const badges: Record<string, number> = { alerts: win.meta?.unreadAlerts || 0, issues: win.meta?.openIssues || 0, security: (win.meta?.openAttacks || 0) + (win.meta?.openVulnerabilities || 0) + (win.meta?.openSecrets || 0), anomalies: win.meta?.openAnomalies || 0 };
   // Features (LLM calls, SQL Server) appear once the project uses them, and while you are on their page.
   const here = useLocation().pathname;
   // 0.28.1: a Plus feature only when this server has it (Plus installed and licensed).

@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Ban, KeyRound, LayoutDashboard, Radar, RotateCcw, Shield, ShieldAlert, ShieldCheck, TextCursorInput } from 'lucide-react';
+import { Ban, KeyRound, LayoutDashboard, PackageSearch, Radar, RotateCcw, Shield, ShieldAlert, ShieldCheck, TextCursorInput } from 'lucide-react';
 import { api, useApi } from '../lib/api';
 import { ChangedBy } from '../components/Activity';
 import { Can } from '../lib/auth';
 import { useWin, useLinkQS } from '../lib/ctx';
 import { num, time } from '../lib/format';
 import { SecretLeaks } from './Secrets';
+import { Vulnerabilities } from './Vulnerabilities';
 import { Ago, Card, DataTable, Empty, ErrorBox, HoverTip, PageHeader, Seg, Spinner, Stat, StateTag, StatusBadge } from '../components/ui';
 
 type Kind = 'signin' | 'scan' | 'injection';
@@ -39,24 +40,28 @@ function Outcome({ a }: { a: Attack }) {
   return <span className="text-mute">nothing came of it</span>;
 }
 
-type Tab = 'overview' | 'secrets';
+type Tab = 'overview' | 'secrets' | 'vulnerabilities';
+const SUB: Record<Tab, string> = {
+  overview: 'Attacks seen in the traffic your apps already report. Obzerver doesn\'t block anything: it shows who, what they tried, and whether it worked.',
+  secrets: 'Passwords, tokens, keys and card numbers your code wrote to logs, errors or LLM prompts. Redacted before storage; each row is a place to fix.',
+  vulnerabilities: 'Packages your running apps have loaded that have a known vulnerability, and the version that fixes each one.',
+};
 
-/** 0.33.1: everything about security in one place. Overview: attacks in the traffic. Secret leaks: secrets the apps write. */
+/** 0.33.1: everything about security in one place. Overview: attacks in the traffic. Secret leaks: secrets the apps write. Vulnerabilities (0.33.2): packages to upgrade. */
 export default function Security() {
   const win = useWin();
   const link = useLinkQS();
   const nav = useNavigate();
   const [sp] = useSearchParams();
-  const tab: Tab = sp.get('tab') === 'secrets' ? 'secrets' : 'overview';
+  const asked = sp.get('tab');
+  const tab: Tab = asked === 'secrets' || asked === 'vulnerabilities' ? asked : 'overview';
   const go = (t: Tab) => { if (t !== tab) nav(link(t === 'overview' ? '/security' : `/security?tab=${t}`)); };
   return (
     <div className="flex flex-col gap-4">
       <PageHeader icon={<Shield size={18} className="text-brand" />} title="Security"
-        sub={tab === 'secrets'
-          ? 'Passwords, tokens, keys and card numbers your code wrote to logs, errors or LLM prompts. Redacted before storage; each row is a place to fix.'
-          : 'Attacks seen in the traffic your apps already report. Obzerver doesn\'t block anything: it shows who, what they tried, and whether it worked.'} />
+        sub={SUB[tab]} />
       <div className="flex flex-wrap gap-2 -mt-1" role="tablist" aria-label="Security">
-        {([['overview', 'Overview', LayoutDashboard, win.meta?.openAttacks || null], ['secrets', 'Secret leaks', ShieldAlert, win.meta?.openSecrets || null]] as const).map(([k, label, Icon, n]) => (
+        {([['overview', 'Overview', LayoutDashboard, win.meta?.openAttacks || null], ['secrets', 'Secret leaks', ShieldAlert, win.meta?.openSecrets || null], ['vulnerabilities', 'Vulnerabilities', PackageSearch, win.meta?.openVulnerabilities || null]] as const).map(([k, label, Icon, n]) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => go(k)}
             className={`group flex items-center gap-2 h-9 px-3 rounded-lg border text-[13px] font-semibold transition-colors ${tab === k ? 'border-brand/60 bg-[rgba(255,61,127,.08)] text-ink cursor-default' : 'border-line text-ink2 cursor-pointer hover:bg-[#1b1b25] hover:border-line2 hover:text-ink'}`}>
             <Icon size={14} className={tab === k ? 'text-brand' : 'text-mute'} />{label}
@@ -64,7 +69,7 @@ export default function Security() {
           </button>
         ))}
       </div>
-      {tab === 'secrets' ? <SecretLeaks /> : <Attacks />}
+      {tab === 'secrets' ? <SecretLeaks /> : tab === 'vulnerabilities' ? <Vulnerabilities /> : <Attacks />}
     </div>
   );
 }

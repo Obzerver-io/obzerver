@@ -88,7 +88,7 @@ export const ROUTES: Record<string, Need> = {
   'PUT /api/usage': A('settings.manage'), 'POST /api/usage/pause': A('settings.manage'), 'POST /api/usage/resume': A('settings.manage'),
 
   // triage
-  'PATCH /api/errors/:fp': P('data.triage'), 'POST /api/secrets/:fp': P('data.triage'), 'POST /api/attacks/:id': P('data.triage'), 'POST /api/anomalies/detect': P('data.triage'),
+  'PATCH /api/errors/:fp': P('data.triage'), 'POST /api/secrets/:fp': P('data.triage'), 'POST /api/attacks/:id': P('data.triage'), 'POST /api/vulnerabilities/status': P('data.triage'), 'POST /api/vulnerabilities/issue': P('data.triage'), 'POST /api/vulnerabilities/check': P('data.triage'), 'POST /api/anomalies/detect': P('data.triage'),
   'POST /api/forecasts/:id/dismiss': P('data.triage'), 'POST /api/forecasts/run': P('data.triage'),
   'POST /api/alerts/events/read': P('data.triage'),
   'POST /api/issues': P('data.triage'), 'PATCH /api/issues/:id': P('data.triage'), 'DELETE /api/issues/:id': P('data.triage'),
@@ -114,7 +114,7 @@ export const ROUTES: Record<string, Need> = {
   'POST /api/settings/mcp-token': P('keys.manage'),
 
   // the project's settings
-  'PUT /api/redaction': P('settings.manage'),
+  'PUT /api/redaction': P('settings.manage'), 'PUT /api/vulnerabilities/settings': P('settings.manage'),
   'PUT /api/settings/trackers': P('settings.manage'), 'POST /api/settings/trackers/:provider/test': P('settings.manage'),
   'PUT /api/llm/content': P('settings.manage'), 'PUT /api/llm/prices': P('settings.manage'),
 };

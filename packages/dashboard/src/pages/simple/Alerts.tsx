@@ -56,7 +56,8 @@ function RightNow({ firing }: { firing: SimpleAlerts['firing'] }) {
   const openAdvanced = useOpenAdvanced();
   const secrets = win.meta?.openSecrets || 0;
   const attacks = win.meta?.openAttacks || 0;
-  if (!firing.length && !secrets && !attacks) return <AllGood title="All quiet right now">No alert is firing. The switches below decide what wakes you up.</AllGood>;
+  const holes = win.meta?.openVulnerabilities || 0;
+  if (!firing.length && !secrets && !attacks && !holes) return <AllGood title="All quiet right now">No alert is firing. The switches below decide what wakes you up.</AllGood>;
   return (
     <section className="card tone-bad p-5 flex flex-col gap-2" style={{ borderColor: 'var(--tone-line)', background: 'linear-gradient(135deg, var(--tone-bg), transparent 60%), var(--color-panel)' }}>
       <div className="flex items-center gap-2 font-semibold text-[15px]"><BellRing size={17} style={{ color: 'var(--tone)' }} />Happening right now</div>
@@ -64,6 +65,13 @@ function RightNow({ firing }: { firing: SimpleAlerts['firing'] }) {
         <button className="flex items-center gap-3 text-left rounded-lg px-2 py-2 hover:bg-[#1c1c25]" onClick={() => nav(link('/security'))}>
           <ShieldAlert size={16} style={{ color: 'var(--tone)' }} />
           <span className="flex-1 text-[13.5px]">{attacks === 1 ? 'Someone is attacking your app' : `${attacks} attacks on your app need a look`}</span>
+          <ChevronRight size={15} className="text-mute" />
+        </button>
+      )}
+      {holes > 0 && (
+        <button className="flex items-center gap-3 text-left rounded-lg px-2 py-2 hover:bg-[#1c1c25]" onClick={() => nav(link('/security?tab=vulnerabilities'))}>
+          <ShieldAlert size={16} style={{ color: 'var(--tone)' }} />
+          <span className="flex-1 text-[13.5px]">{holes === 1 ? 'A package you use has' : `${holes} packages you use have`} a known security hole</span>
           <ChevronRight size={15} className="text-mute" />
         </button>
       )}

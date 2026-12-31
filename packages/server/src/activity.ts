@@ -36,6 +36,10 @@ const statusWord: Record<string, string> = { resolved: 'resolved', ignored: 'ign
 export const DESCRIBE: Record<string, Describe> = {
   'PATCH /api/errors/:fp': (p, b) => ({ text: `${statusWord[String(b.status)] ?? 'changed'} an error`, target: `error:${p.fp}` }),
   'POST /api/attacks/:id': (p, b) => ({ text: `${statusWord[String(b.status)] ?? 'changed'} an attack`, target: `attack:${p.id}` }),
+  'POST /api/vulnerabilities/status': (_p, b) => ({ text: `${b.status === 'ignored' ? 'ignored' : 'reopened'} ${Array.isArray(b.advisories) && b.advisories.length === 1 ? `${str(b.advisories[0])} in` : 'the vulnerabilities of'} ${str(b.name)}`, target: `vulnerability:${str(b.name, 214)}` }),
+  'POST /api/vulnerabilities/issue': (_p, b) => ({ text: `opened an issue for ${str(b.name)}`, target: `vulnerability:${str(b.name, 214)}` }),
+  'POST /api/vulnerabilities/check': () => null,
+  'PUT /api/vulnerabilities/settings': (_p, b) => ({ text: typeof b.on === 'boolean' ? `turned the check for known vulnerabilities ${b.on ? 'on' : 'off'}` : 'changed which packages are checked for known vulnerabilities' }),
   'POST /api/secrets/:fp': (p, b) => ({ text: `${statusWord[String(b.status)] ?? 'changed'} a secret leak`, target: `secret:${p.fp}` }),
   'POST /api/anomalies/detect': () => ({ text: 'ran anomaly detection' }),
   'POST /api/forecasts/:id/dismiss': (p) => ({ text: 'dismissed a forecast', target: `forecast:${p.id}` }),

@@ -31,6 +31,7 @@ import { patchBullmq, patchNodeCron, patchCron } from './instrument/jobs';
 import { patchGraphql, operationFromBody, operationLabel, CLIENT_ERRORS } from './instrument/graphql';
 import { patchTrpc, trpcStatus, type TrpcCall } from './instrument/trpc';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { PackageReporter } from './packages';
 import { RuntimeSampler, Metrics } from './runtime';
 import type { AgentHooks } from './agent-types';
 import type { CaptureData, QueueKind, WireError, WireSpan, RpcInfo, StackFrame } from './protocol';
@@ -189,6 +190,7 @@ function resolveOptions(options: ObzerverOptions, cwd: string): ResolvedOptions 
     llm: { captureContent: options.llm?.captureContent ?? (process.env.OBZERVER_LLM_CONTENT ? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_CONTENT) : true), maxContentChars: Math.max(1000, options.llm?.maxContentChars ?? 32000), detectSecrets: options.llm?.detectSecrets ?? true,
       scrub: options.llm?.scrub ?? (process.env.OBZERVER_LLM_SCRUB && /^(0|false|off|no)$/i.test(process.env.OBZERVER_LLM_SCRUB) ? false : {}) },
     plugins: options.plugins,
+    packages: options.packages ?? !/^(0|false|off|no)$/i.test(process.env.OBZERVER_PACKAGES ?? ''),
   };
 }
 
@@ -282,6 +284,8 @@ export class Agent implements AgentHooks {
   transport: Transport | null = null;
   runtime: RuntimeSampler | null = null;
   metrics: Metrics | null = null;
+  /** 0.33.2: the packages this process has loaded, for the known-vulnerability check. */
+  packages: PackageReporter | null = null;
   inflight = 0;
   inLog = false;
   /** Plugins loaded at start, as name@version. */
@@ -308,7 +312,11 @@ export class Agent implements AgentHooks {
     const o = this.options;
     if (!o.enabled) { this.debug('disabled'); return this; }
     this.transport = new Transport(o, (m) => this.log(m));
-    this.transport.beforeFlush = () => { const now = Date.now(); for (const r of this.redacted.take()) this.transport!.push('redactions', { ts: now, ...r }); };
+    this.transport.beforeFlush = () => {
+      const now = Date.now();
+      for (const r of this.redacted.take()) this.transport!.push('redactions', { ts: now, ...r });
+      this.packages?.tick((r) => this.transport?.push('packages', r));
+    };
     const frameworks = this.frameworks;
     this.transport.meta = {
       sdk: { name: '@obzerver/node', version: SDK_VERSION },
@@ -319,6 +327,12 @@ export class Agent implements AgentHooks {
       },
     };
     this.loadSpool();
+    if (o.packages) {
+      const app = readPackage(this.cwd);
+      this.packages = new PackageReporter(Date.now(), new Set([...Object.keys(app.dependencies || {}), ...Object.keys(app.devDependencies || {})]));
+      // With a CommonJS entry nothing can have been imported before this line.
+      if (!require.main) this.packages.importedBefore();
+    }
     if (o.instrument.http) { patchServers(this); patchClients(this); }
     // Plugins, given in options or installed (@obzerver/plugin-*), before the patches they hook into. 0.25.0: LLM capture
     // lives only in @obzerver/plugin-llm; an app with an LLM SDK but without the plugin is told once.
@@ -520,8 +534,18 @@ export class Agent implements AgentHooks {
         return suffix ? { ...result, source: source + suffix } : result;
       };
     }
+    // 0.33.2: imports don't show in Node's module cache, so they are noted as they resolve.
+    const packages = this.packages;
+    if (packages) {
+      const inner = hooks.resolve;
+      hooks.resolve = (specifier, context, nextResolve) => {
+        const r = inner ? inner(specifier, context, nextResolve) : nextResolve(specifier, context);
+        if (context.conditions?.includes('import')) packages.imported((r as { url: string }).url, context.parentURL);
+        return r;
+      };
+    }
     if (!hooks.resolve && !hooks.load) return;
-    try { mod.registerHooks(hooks); } catch (e) { this.debug('registerHooks failed', e); }
+    try { mod.registerHooks(hooks); if (packages) packages.seesImports = true; } catch (e) { this.debug('registerHooks failed', e); }
   }
 
   /** 0.32.7: patch the copy of @trpc/server a module (or the app, with no parent) would load. */
@@ -1154,6 +1178,7 @@ export class Agent implements AgentHooks {
     if (!this.transport) return;
     this.runtime?.sample();
     this.metrics?.flush();
+    this.packages?.last((r) => this.transport?.push('packages', r));
     await this.transport.flush();
   }
 }

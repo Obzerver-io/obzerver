@@ -4,6 +4,7 @@ import { maxOf, minOf } from './mathutil.js';
 import { baseline, type Baseline } from './history.js';
 import { describeLeak, type SecretGroupEvent } from './secrets.js';
 import { describeAttack, type AttackEvent } from './attacks.js';
+import { describeVulnerability, linkVulnIssue, packageTitle, type Finding, type VulnEvent, type VulnPackage } from './vulnerabilities.js';
 import type { Db, Row } from './db.js';
 import { openChannels } from './vault.js';
 import type { NewErrorGroup } from './ingest.js';
@@ -16,7 +17,7 @@ import { BURN_ALERTS, burnRate, toSlo, type BurnSpeed } from './slos.js';
 export type RuleType =
   | 'error_rate' | 'p95_latency' | 'avg_latency' | 'throughput' | 'job_failure_rate' | 'job_queue_wait'
   | 'silence' | 'job_silence' | 'log_pattern' | 'new_error_group' | 'event_loop_delay' | 'memory' | 'cpu' | 'custom_metric' | 'slo_burn'
-  | 'secret_leak' | 'attack' | 'anomaly' | 'rate_limited' | 'rate_limited_users'
+  | 'secret_leak' | 'attack' | 'vulnerability' | 'anomaly' | 'rate_limited' | 'rate_limited_users'
   // 0.30.0: forecasts.
   | 'forecast'
   // 0.23.3: LLM calls.
@@ -40,6 +41,7 @@ export const RULE_TYPES: Record<RuleType, { label: string; unit: string; family:
   slo_burn: { label: 'SLO burn rate', unit: '×', family: 'SLO' },
   secret_leak: { label: 'Secret leaked (logs, errors, LLM prompts)', unit: '', family: 'Security' },
   attack: { label: 'Attack on an app', unit: '', family: 'Security' },
+  vulnerability: { label: 'Known vulnerability in a package', unit: '', family: 'Security' },
   anomaly: { label: 'Anomaly detected', unit: '', family: 'Anomalies' },
   forecast: { label: 'Forecast: something will run out', unit: '', family: 'Anomalies' },
   rate_limited: { label: 'Rate-limited requests (429 %)', unit: '%', family: 'Request' },
@@ -247,6 +249,7 @@ function measure(db: Db, type: RuleType, p: RuleParams, to: number): Measurement
     }
     case 'new_error_group':
     case 'attack':
+    case 'vulnerability':
     case 'secret_leak':
     case 'anomaly':
     case 'forecast':
@@ -281,6 +284,10 @@ export interface Alerts {
   onSecretLeak(e: SecretGroupEvent): Promise<void>;
   /** 0.33.1: an attack began, or got worse (it got in, reached the database, found a file). */
   onAttack(e: AttackEvent): Promise<void>;
+  /** 0.33.2: a check for known vulnerabilities found something new. */
+  onVulnerability(e: VulnEvent): Promise<void>;
+  /** Opens an issue for a package to upgrade (or adds to the one it has); returns its number. */
+  vulnerabilityIssue(p: VulnPackage, news: Finding[], note: string): number;
   test(rule: Rule): Promise<Delivery[]>;
 }
 
@@ -346,7 +353,7 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
 
   async function evaluate(now = Date.now()): Promise<void> {
     for (const rule of loadRules()) {
-      if (rule.type === 'new_error_group' || rule.type === 'secret_leak' || rule.type === 'attack' || rule.type === 'anomaly' || rule.type === 'forecast') continue;
+      if (rule.type === 'new_error_group' || rule.type === 'secret_leak' || rule.type === 'attack' || rule.type === 'vulnerability' || rule.type === 'anomaly' || rule.type === 'forecast') continue;
       try {
         const p = rule.params;
         const m = measure(db, rule.type, p, now);
@@ -450,6 +457,53 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
     }
   }
 
+  function vulnerabilityIssue(p: VulnPackage, news: Finding[], note: string): number {
+    const now = Date.now();
+    const msg = describeVulnerability(p, news);
+    const had = p.issueId ? db.get<{ id: number; timeline: string }>('SELECT id, timeline FROM issues WHERE id = ?', p.issueId) : null;
+    if (had) {
+      const tl = parse<Array<{ ts: number; text: string }>>(had.timeline, []);
+      tl.push({ ts: now, text: msg });
+      db.run("UPDATE issues SET status = CASE WHEN status IN ('resolved', 'closed') THEN 'open' ELSE status END, updated = ?, timeline = ? WHERE id = ?", now, JSON.stringify(tl), had.id);
+      return had.id;
+    }
+    const lines = news.slice(0, 20).map((x) => `- ${x.cve ?? x.id} (${x.severity}): ${x.summary}${x.fixedIn.length ? `. Fixed in ${x.fixedIn.join(' and ')}` : ''}. ${x.url}`);
+    const services = [...new Set(p.apps.map((a) => a.service))];
+    const r = db.run(`INSERT INTO issues(title, status, severity, description, source_type, source_ref, service, created, updated, timeline) VALUES(?, 'open', ?, ?, 'vulnerability', ?, ?, ?, ?, ?)`,
+      (p.malicious ? `Remove ${packageTitle(p)}` : p.upgrade ? `Upgrade ${packageTitle(p)} to ${p.upgrade}` : `Known vulnerability in ${packageTitle(p)}`).slice(0, 200), p.severity === 'critical' ? 'critical' : p.severity === 'high' ? 'high' : 'medium',
+      `${p.advice}\n\nRunning now in ${p.apps.map((a) => `${a.service}${a.env ? ` (${a.env})` : ''} ${a.version}`).slice(0, 20).join(', ')}.\n\n${lines.join('\n')}`, p.name, services.length === 1 ? services[0] : null, now, now, JSON.stringify([{ ts: now, text: note }]));
+    linkVulnIssue(db, p.name, Number(r.lastId));
+    onIssueOpened?.(Number(r.lastId));
+    return Number(r.lastId);
+  }
+
+  async function onVulnerability(e: VulnEvent): Promise<void> {
+    const now = Date.now();
+    const tell: Array<{ msg: string; apps: string[]; n: number; path: string }> = [];
+    if (e.kind === 'first') {
+      const names = e.packages.slice(0, 4).map(packageTitle);
+      tell.push({ msg: `First check of what your apps load: ${e.packages.length} package${e.packages.length === 1 ? ' has' : 's have'} a critical or high known vulnerability (${names.join(', ')}${e.packages.length > 4 ? ` and ${e.packages.length - 4} more` : ''}). From now on each new one gets its own alert and issue.`,
+        apps: e.packages.flatMap((p) => p.apps.map((a) => a.service)), n: e.packages.length, path: '/security?tab=vulnerabilities' });
+    } else {
+      for (const { pkg, news } of e.found) {
+        const open = news.filter((x) => x.status === 'open');
+        if (!open.length) continue;
+        vulnerabilityIssue(pkg, open, 'Opened automatically: a package your apps load has a known vulnerability');
+        tell.push({ msg: describeVulnerability(pkg, open), apps: pkg.apps.map((a) => a.service), n: open.length, path: `/security?tab=vulnerabilities&package=${encodeURIComponent(pkg.name)}` });
+      }
+    }
+    for (const t of tell) {
+      for (const rule of loadRules().filter((r) => r.type === 'vulnerability')) {
+        if ((rule.params.service && !t.apps.includes(rule.params.service)) || inMute(rule)) continue;
+        const ev = db.run('INSERT INTO alert_events(rule_id, ts, state, value, message, deliveries) VALUES(?, ?, ?, ?, ?, ?)', rule.id, now, 'firing', t.n, t.msg, '[]');
+        db.run('UPDATE alert_rules SET last_change = ?, last_eval = ?, last_value = ? WHERE id = ?', now, now, t.n, rule.id);
+        const deliveries = await deliver(rule, 'firing', t.n, t.msg, publicUrl ? withProject(`${publicUrl}${t.path}`) : null);
+        db.run('UPDATE alert_events SET deliveries = ? WHERE id = ?', JSON.stringify(deliveries), ev.lastId);
+      }
+      log?.(`vulnerability: ${t.msg}`);
+    }
+  }
+
   /**
    * An anomaly opened or closed: every matching "anomaly" rule fires on open and resolves when none is left open.
    * Grouped (the default), a rule notifies once per group of anomalies that happen together: not again when
@@ -535,6 +589,8 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
     onNewErrorGroup,
     onSecretLeak,
     onAttack,
+    onVulnerability,
+    vulnerabilityIssue,
     test: (rule) => deliver(rule, 'test', 0, `Test notification for "${rule.name}"`, publicUrl ?? null),
   };
 }

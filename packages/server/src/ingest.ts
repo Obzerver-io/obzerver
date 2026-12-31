@@ -4,6 +4,7 @@ import { recordFinding, scanText, leakFrame, frameFromAttrs, type SecretGroupEve
 import { entryOf, entryOfSpan, insertLlm, priceSpan, contentSetting, type LlmEntry, type ContentKeep } from './llm.js';
 import { overridesOf } from './pricing.js';
 import { observe, type AttackEvent } from './attacks.js';
+import { recordPackages } from './vulnerabilities.js';
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown, max = 2000): string | null => (v == null ? null : String(v).slice(0, max));
@@ -298,6 +299,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret, onAttack }: { 
           count: Math.max(1, Math.min(1e6, num(x.count) || 1)), detectedBy: 'sdk', frame: leakFrame(x.frame),
         });
       }
+
+      if (Array.isArray(payload.packages) && payload.packages.length) recordPackages(db, payload.packages, { service, env, instance });
 
       for (const p of list(payload.runtime)) {
         if (!p) continue;

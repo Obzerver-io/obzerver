@@ -32,7 +32,8 @@ export function startEngine(onProgress: (fraction: number, label: string) => voi
     // The Free demo runs without Plus (its limits apply, its features don't appear); the Plus demo runs the real Plus
     // features with a demo license.
     const plus = plusFeatures ? { name: 'live-demo', version: 'demo', features: plusFeatures, activate: () => ({ tier: 'plus', licensee: 'Live demo', expires: null, limits: { accounts: null, projects: null, slosPerProject: null, statusPagesPerProject: null, historyDays: 400, statusBranding: true } }) } : undefined;
-    const srv = await createServer({ dbFile: ':memory:', host: '127.0.0.1', port: 0, logger: false, alertIntervalMs: 30000, defaultKey: 'obz_live_demo', plus } as never);
+    const srv = await createServer({ dbFile: ':memory:', host: '127.0.0.1', port: 0, logger: false, alertIntervalMs: 30000, defaultKey: 'obz_live_demo', plus,
+      vulnerabilities: { fetch: async () => { throw new Error('the live demo calls nothing outside your browser'); } } } as never);
     const now = Date.now();
     const { release } = await generate(srv.ingest, { hours: DEMO.hours, rpm: DEMO.rpm, now, onProgress: (f) => onProgress(0.05 + f * 0.8, 'Generating 24 hours of telemetry') });
     mark('generate');

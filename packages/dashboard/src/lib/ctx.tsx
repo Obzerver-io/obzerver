@@ -27,6 +27,8 @@ export interface Meta {
   openSecrets?: number;
   /** 0.33.1: attacks that need a look. */
   openAttacks?: number;
+  /** 0.33.2: packages with a critical or high known vulnerability. */
+  openVulnerabilities?: number;
   openAnomalies?: number;
   /** Which mode visitors start in (OBZERVER_DASHBOARD_MODE). */
   defaultMode?: "simple" | "advanced";

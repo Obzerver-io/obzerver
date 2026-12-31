@@ -276,6 +276,23 @@ export interface IngestPayload {
   llm?: WireLlmCall[];
   /** 0.25.4: what the SDK took out before sending, by signal and kind (counts only). */
   redactions?: WireRedaction[];
+  /** 0.33.2: the packages this process has loaded: after it started, when it loads more, and once an hour. */
+  packages?: WirePackages[];
+}
+
+/** What a process runs on and has loaded: names and versions only. */
+export interface WirePackages {
+  ts: number;
+  /** Of the list: the same for every instance that loaded the same packages. */
+  hash: string;
+  node: string;
+  platform: string;
+  /** On Bun, its version: `node` is then only the version Bun claims for compatibility. */
+  bun?: string;
+  /** False when this Node.js version doesn't show the packages loaded with import (before 22.15). */
+  imports?: false;
+  /** Name, version, and the package that loaded it ('' = the app itself). */
+  list: Array<[string, string, string]>;
 }
 
 /** One LLM call's usage. The server prices it. */
@@ -295,7 +312,7 @@ export interface WireLlmCall {
   serviceTier?: string | null; cacheWrite1hTokens?: number | null;
 }
 
-export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets' | 'llm' | 'redactions';
+export type QueueKind = 'traces' | 'errors' | 'logs' | 'runtime' | 'metrics' | 'secrets' | 'llm' | 'redactions' | 'packages';
 
 export interface QueueItems {
   traces: WireTrace;
@@ -306,6 +323,7 @@ export interface QueueItems {
   secrets: WireSecret;
   llm: WireLlmCall;
   redactions: WireRedaction;
+  packages: WirePackages;
 }
 
 /** 0.25.4: how many values were taken out of a signal, by kind (email, secret…), since the last batch. Never values. */

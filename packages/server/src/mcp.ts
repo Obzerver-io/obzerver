@@ -10,6 +10,7 @@ import { listSlos } from './slos.js';
 import { pageView, toPage } from './status.js';
 import { secretGroups } from './secrets.js';
 import { attacks } from './attacks.js';
+import { vulnerabilitiesFor } from './vulnerabilities.js';
 import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
 import { anomalyGroups } from './correlate.js';
@@ -197,6 +198,12 @@ const CORE_TOOLS: Tool[] = [
     description: 'Attacks seen in the app\'s own traffic (0.33.1). kind signin = many failed sign-ins from one address or on one account; scan = a scanner probing for private files or other software (/.env, /wp-admin); injection = input written to be run (SQL, script, path traversal), which is SUSPICIOUS, not proof. severity: critical = it got somewhere (a sign-in succeeded, broken SQL reached the database, a private file was served), warning = a sign-in attack under way, info = nothing came of it (every public server sees scanners). actor is an address or an account pseudonym.',
     inputSchema: schema({ minutes: common.minutes, service: common.service, kind: { type: 'string', enum: ['signin', 'scan', 'injection'] } }),
     run: (db, a) => { const ww = win(a); return attacks(db, { from: ww.from, to: ww.to, service: ww.service, kind: (a.kind as string) || null, limit: 50 }); },
+  },
+  {
+    name: 'list_vulnerabilities',
+    description: 'Known vulnerabilities (0.33.2) in the packages, and the Node.js version, that running instances have really LOADED (not just installed). One entry per package to upgrade: versions running now, severity, the version that fixes them (upgrade), the apps and environments it runs in and which package loads it (via; empty = the app itself), each advisory (CVE, summary, fixed version, link), what to do, and the issue if one is open. lastCheck null = never checked, and notCovered = apps whose packages are not known: say so rather than calling them safe. Whether the vulnerable part is reached by this app is NOT known.',
+    inputSchema: schema({ service: common.service, status: { type: 'string', enum: ['open', 'ignored'] } }),
+    run: (db, a) => vulnerabilitiesFor(db, { service: (a.service as string) || null, status: (a.status as string) || null }),
   },
   {
     name: 'get_baseline',

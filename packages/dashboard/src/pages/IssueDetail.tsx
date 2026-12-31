@@ -45,7 +45,7 @@ export default function IssueDetail() {
     inc ? `Error: ${inc.error}\nOperation: ${inc.operation}\nStarted: ${new Date(inc.start).toISOString()}${inc.end ? `\nEnded: ${new Date(inc.end).toISOString()}` : ''}\nIntroduced in: ${inc.introducedIn || 'unknown'}${data.fixVersion ? `\nFixed in: ${data.fixVersion}` : ''}\nOccurrences: ${inc.occurrences}\nAffected users: ${inc.users.length}${inc.tenants.length ? `\nTenants: ${inc.tenants.map((t: any) => t.name).join(', ')}` : ''}` : '',
     'Timeline:', ...data.timeline.map((t: any) => `- ${new Date(t.ts).toISOString()} ${t.text}`),
   ].filter(Boolean).join('\n');
-  const sourceLink = data.sourceType === 'error' ? `/errors/${data.sourceRef}` : data.sourceType === 'execution' ? `/executions/${data.sourceRef}` : data.sourceType === 'alert' ? '/alerts' : null;
+  const sourceLink = data.sourceType === 'error' ? `/errors/${data.sourceRef}` : data.sourceType === 'execution' ? `/executions/${data.sourceRef}` : data.sourceType === 'alert' ? '/alerts' : data.sourceType === 'secret' ? `/security?tab=secrets&fp=${data.sourceRef}` : data.sourceType === 'vulnerability' ? `/security?tab=vulnerabilities&package=${encodeURIComponent(data.sourceRef)}` : null;
   return (
     <div className="flex flex-col gap-4">
       <Trail label={`#${data.id} ${data.title}`} fallback={[{ path: link('/issues'), label: 'Issues' }]} />

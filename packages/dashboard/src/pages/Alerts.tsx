@@ -24,6 +24,7 @@ const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'te
   log_pattern: [{ key: 'pattern', label: 'Message contains', type: 'text' }, { key: 'levels', label: 'Levels', type: 'levels' }, { key: 'logger', label: 'Logger / context', type: 'text' }, { key: 'threshold', label: 'Fire above N lines', type: 'number' }, { key: 'windowMin', label: 'Window (minutes)', type: 'number' }],
   new_error_group: [],
   secret_leak: [],
+  vulnerability: [],
   attack: [{ key: 'attacks', label: 'Tell me about', type: 'select', options: ['serious', 'every'], hint: 'Serious: sign-in attacks, and anything that got somewhere. Every: scanners and stray input too; a public server sees them all day.' }],
   anomaly: [{ key: 'signals', label: 'Signals', type: 'signals', hint: 'None ticked: every kind of anomaly' }, { key: 'grouped', label: 'Anomalies that happen together', type: 'grouped' }],
   forecast: [{ key: 'kinds', label: 'Forecasts', type: 'kinds', hint: 'None ticked: every kind' }, { key: 'horizonHours', label: 'Tell me when it is due within (hours)', type: 'number', hint: 'Only likely forecasts are sent (70% sure or more); less certain or further off, they are only shown. Default 24.' }],
@@ -42,7 +43,7 @@ const PARAMS: Record<string, { key: string; label: string; type?: 'number' | 'te
 const FORECAST_KINDS: [string, string][] = [['memory', 'Out of memory'], ['pool', 'Connection pool saturation'], ['slo', 'SLO budget runs out'], ['capacity', 'CPU capacity'], ['backlog', 'Job backlog'], ['llm_budget', 'LLM budget'], ['threadpool', '.NET thread pool'], ['errors', 'Growing error'], ['disk', "Obzerver's disk"]];
 const ANOMALY_SIGNALS: [string, string][] = [['latency', 'Slower'], ['errors', 'More failures'], ['traffic', 'Traffic'], ['rate_limited', '429s'], ['query_latency', 'Query regressions'], ['pool_wait', 'Connection waits'], ['cpu', 'CPU'], ['event_loop', 'Event loop'], ['memory', 'Memory']];
 const LLM_TYPES = new Set(['llm_cost', 'llm_error_rate', 'llm_rate_limited', 'llm_ttft']);
-const SCOPED = new Set(['attack', 'forecast', 'llm_cost', 'llm_error_rate', 'llm_rate_limited', 'llm_ttft', 'rate_limited', 'rate_limited_users', 'anomaly', 'error_rate', 'p95_latency', 'avg_latency', 'throughput', 'job_failure_rate', 'job_queue_wait', 'silence', 'job_silence']);
+const SCOPED = new Set(['attack', 'vulnerability', 'forecast', 'llm_cost', 'llm_error_rate', 'llm_rate_limited', 'llm_ttft', 'rate_limited', 'rate_limited_users', 'anomaly', 'error_rate', 'p95_latency', 'avg_latency', 'throughput', 'job_failure_rate', 'job_queue_wait', 'silence', 'job_silence']);
 
 export default function Alerts() {
   const win = useWin();
@@ -73,7 +74,7 @@ export default function Alerts() {
                 onClick={() => (r.type === 'slo_burn' ? nav(link(`/slos?id=${r.params.sloId}`)) : setEdit(r))}
                 onKeyDown={(e) => { if (e.key === 'Enter') (r.type === 'slo_burn' ? nav(link(`/slos?id=${r.params.sloId}`)) : setEdit(r)); }}>
                 <div className="font-medium group-hover:underline underline-offset-4 decoration-[#6a6a80]">{r.name}</div><div className="text-mute text-[11.5px] group-hover:underline underline-offset-4 decoration-[#4a4a5c]">{types[r.type]?.family} · {types[r.type]?.label}{r.params.mode === 'anomaly' ? ' · anomaly' : r.params.threshold != null && r.type !== 'silence' ? ` ${r.params.op || '>'} ${r.params.threshold}${unit(r.type)}` : ''}{r.params.windowMin ? ` over ${r.params.windowMin}m` : ''}{r.params.service ? ` · ${r.params.service}` : ''}{r.params.route ? ` ${r.params.route}` : ''}</div></div> },
-            { key: 'v', label: 'Current', num: true, render: (r) => r.type === 'new_error_group' || r.type === 'secret_leak' || r.type === 'attack' ? <span className="text-mute">event</span> : r.last_value != null ? `${num(Math.round(r.last_value * 100) / 100)}${unit(r.type) ? ` ${unit(r.type)}` : ''}` : '—' },
+            { key: 'v', label: 'Current', num: true, render: (r) => r.type === 'new_error_group' || r.type === 'secret_leak' || r.type === 'attack' || r.type === 'vulnerability' ? <span className="text-mute">event</span> : r.last_value != null ? `${num(Math.round(r.last_value * 100) / 100)}${unit(r.type) ? ` ${unit(r.type)}` : ''}` : '—' },
             { key: 'c', label: 'Channels', render: (r) => <div className="flex gap-1">{r.channels.map((c: any, i: number) => <span key={i} className="pill">{c.type}</span>)}{r.create_issue && <span className="pill">issue</span>}</div> },
             { key: 'ch', label: 'Last change', num: true, render: (r) => <span className="text-mute"><Ago ts={r.last_change} /></span> },
             { key: 'a', label: '', render: (r) => (

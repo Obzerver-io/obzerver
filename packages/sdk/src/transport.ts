@@ -18,7 +18,7 @@ export interface TransportOptions {
 
 export type Queues = { [K in QueueKind]: QueueItems[K][] };
 
-const KINDS: QueueKind[] = ['traces', 'errors', 'logs', 'runtime', 'metrics', 'secrets', 'llm', 'redactions'];
+const KINDS: QueueKind[] = ['traces', 'errors', 'logs', 'runtime', 'metrics', 'secrets', 'llm', 'redactions', 'packages'];
 
 export class Transport {
   readonly endpoint: string;
@@ -27,7 +27,7 @@ export class Transport {
   private readonly maxQueue: number;
   private readonly timer: NodeJS.Timeout;
   meta: Pick<IngestPayload, 'sdk' | 'service'> | null = null;
-  readonly q: Queues = { traces: [], errors: [], logs: [], runtime: [], metrics: [], secrets: [], llm: [], redactions: [] };
+  readonly q: Queues = { traces: [], errors: [], logs: [], runtime: [], metrics: [], secrets: [], llm: [], redactions: [], packages: [] };
   private dropped = 0;
   private sending = false;
   private failures = 0;
@@ -66,6 +66,7 @@ export class Transport {
       secrets: this.q.secrets.splice(0, 500),
       llm: this.q.llm.splice(0, 5000),
       redactions: this.q.redactions.splice(0, 500),
+      packages: this.q.packages.splice(0, 10),
     };
   }
 

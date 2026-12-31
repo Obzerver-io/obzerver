@@ -151,6 +151,11 @@ export interface ObzerverOptions {
    * installed plugin at all.
    */
   plugins?: ObzerverPlugin[] | false;
+  /**
+   * 0.33.2: tell the server which packages (name and version) this process has loaded, so it can list the ones with known
+   * vulnerabilities. Default true; `false` or OBZERVER_PACKAGES=off sends none. Private packages are never sent.
+   */
+  packages?: boolean;
   /** Directory used to resolve the app's package.json and modules. Default process.cwd() */
   cwd?: string;
 }
@@ -185,4 +190,5 @@ export interface ResolvedOptions {
   instrument: Record<InstrumentationName, boolean>;
   llm: { captureContent: boolean; maxContentChars: number; detectSecrets: boolean; scrub: import('./scrub').ScrubOptions | false };
   plugins: ObzerverPlugin[] | false | undefined;
+  packages: boolean;
 }

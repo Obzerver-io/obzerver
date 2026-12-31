@@ -2,13 +2,15 @@
 // every dashboard view has something to show. Payloads use the SDK wire types
 // and go through the same ingest path as live telemetry.
 import crypto from 'node:crypto';
+import { DEMO_ADVISORIES, DEMO_NODE_ADVISORIES, DEMO_NODE_SCHEDULE, DEMO_PACKAGES, demoReport } from './seed-vulnerabilities.js';
+import { seedVulnerabilities, vulnConfig } from './vulnerabilities.js';
 import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData, WireDatabase } from '@obzerver/node/protocol';
 import type { Ingest } from './ingest.js';
 import { VERSION } from './version.js';
 import { pseudonymSecret, pseudonymToken } from '@obzerver/node/pseudonym';
 import { recordRedactions, saveProjectRules, projectRules } from './redaction.js';
 import { weekdayFactor } from './history.js';
-import { setSetting, type Db } from './db.js';
+import { getSetting, setSetting, type Db } from './db.js';
 import { saveSlo } from './slos.js';
 import { savePage, createIncident, updateIncident } from './status.js';
 import { FEATURES } from './features/index.js';
@@ -1188,6 +1190,8 @@ async function generateAll(ingest: Ingest, { hours = 24, rpm = 40, now = Date.no
   const carry = new Map<string, number>();
   const whole = (key: string, x: number): number => { const t = (carry.get(key) || 0) + x; const v = Math.floor(t); carry.set(key, t - v); return v; };
   attackStory();
+  // 0.33.2: what each app has loaded.
+  if (!late) for (const p of DEMO_PACKAGES) for (const inst of p.instances) (batchFor(p.service, p.version, inst) as IngestPayload).packages = [demoReport(p, now)];
   if (late) {
     for (let m = Math.max(start, now - 50 * 60000); m < now; m += 60000) {
       for (let i = 0; i < Math.round(rpm * 0.6); i++) shopRequest(Math.min(now - 1, m + rnd() * 60000), 'POST /auth/login', chance(0.8) ? 'bot-7731@hooli.xyz' : 'scraper@globex.com');
@@ -1420,6 +1424,8 @@ export function seedConfig(db: Db): void {
       recordRedactions(db, 'shop-worker', [], { logs: { email: Math.round(70 * w + r() * 15), ip: Math.round(12 * w) }, traces: { secret: Math.round(8 * w) } }, at);
     }
   }
+  // 0.33.2: known vulnerabilities in the demo's packages. Its data comes with it: a demo calls nobody.
+  if (!getSetting(db, 'vuln_check')) seedVulnerabilities(db, vulnConfig({}), { advisories: DEMO_ADVISORIES, node: DEMO_NODE_ADVISORIES, schedule: DEMO_NODE_SCHEDULE });
   // Features' own demo data (0.28.1: Obzerver Plus's SQL Server, from the blocking and deadlocks generated above).
   for (const f of FEATURES) f.seed?.(db, { now: Date.now(), blocking: blockingScenarios, deadlocks: deadlockScenarios });
   // The shop's database was upgraded from PostgreSQL 15.8 three days ago.

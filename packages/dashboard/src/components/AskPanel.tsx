@@ -70,7 +70,7 @@ const TOOL_LABEL: Record<string, string> = {
   get_runtime: 'Read runtime metrics', list_releases: 'Listed releases', get_release_verdict: 'Compared a release',
   list_alerts: 'Read alerts', list_issues: 'Read issues', verify_fix: 'Checked a fix', list_slos: 'Read SLOs',
   get_status_pages: 'Read status pages', get_service_map: 'Read the service map',
-  get_health: 'Checked overall health', get_baseline: 'Checked what is normal', list_secret_leaks: 'Checked for leaked secrets', list_attacks: 'Checked for attacks', get_history: 'Read long-term history',
+  get_health: 'Checked overall health', get_baseline: 'Checked what is normal', list_secret_leaks: 'Checked for leaked secrets', list_attacks: 'Checked for attacks', list_vulnerabilities: 'Checked for known vulnerabilities', get_history: 'Read long-term history',
 };
 
 const windowLabel = (min: number) =>

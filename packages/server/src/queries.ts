@@ -7,6 +7,7 @@ import { maxOf, minOf } from './mathutil.js';
 import { SLOT_MS } from './db.js';
 import { openSecretCount, secretGroups } from './secrets.js';
 import { openAttackCount } from './attacks.js';
+import { openVulnerabilityCount } from './vulnerabilities.js';
 import { band, baseline, typical, historySplit, hybridOperations, hybridSeries, hybridTotals, historyErrorCount, usualWindow, rawOldest } from './history.js';
 
 // ------------------------------------------------------------------ types
@@ -473,7 +474,7 @@ export function meta(db: Db) {
     id: env, services: envRows.filter((r) => r.env === env).map((r) => r.service), lastSeen: maxOf(envRows.filter((r) => r.env === env).map((r) => r.last_seen)),
   }));
   const openAnomalies = db.get<{ n: number }>("SELECT COUNT(*) n FROM anomalies WHERE state = 'open'")!.n;
-  return { version: VERSION, services, environments, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), openAttacks: openAttackCount(db), openAnomalies, uses: usesOf(db), now: Date.now() };
+  return { version: VERSION, services, environments, versions, counts, unreadAlerts, openIssues, openSecrets: openSecretCount(db), openAttacks: openAttackCount(db), openVulnerabilities: openVulnerabilityCount(db), openAnomalies, uses: usesOf(db), now: Date.now() };
 }
 
 /**
