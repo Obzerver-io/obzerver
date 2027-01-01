@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
-import { attack, attackSummary, attacks, setAttackStatus } from './attacks.js';
+import { attack, attackSummary, attacks, setAttackStatus, unseenSignIns } from './attacks.js';
 import { checkVulnerabilities, prunePackages, saveVulnSettings, setVulnStatus, vulnConfig, vulnerabilitiesView, vulnerablePackages, type VulnConfig } from './vulnerabilities.js';
 import { openSecretCount, secretFindings, secretGroups, leakFixPrompt, leakFixBlocked } from './secrets.js';
 import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
@@ -41,6 +41,7 @@ import {
   type Provider, type TrackerSettingsInput, type TrackerPlus,
 } from './trackers.js';
 import * as Q from './queries.js';
+import { simpleSecurity } from './simple-security.js';
 import { simpleHome, simpleAlerts, saveSimpleAlerts, simpleTestRule, simpleReleases } from './simple.js';
 import { listSlos, sloStatus, sloHistory, saveSlo, deleteSlo, validateSlo, toSlo, burnRulesFor, type SloInput } from './slos.js';
 import { slugify as slugifyPage, toPage, toIncident, validatePage, savePage, deletePage, createIncident, updateIncident, pageView, publicView, renderStatusHtml, runAutoIncidents, type PageInput, type Impact, type IncidentStatus } from './status.js';
@@ -1147,7 +1148,7 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
   app.get<WQ>('/api/attacks', async (req) => {
     const ww = w(req.query);
     const f = { from: ww.from, to: ww.to, service: ww.service, env: ww.env ?? null };
-    return { attacks: attacks(db, { ...f, kind: req.query.kind || null, status: req.query.status || null }), summary: attackSummary(db, f) };
+    return { attacks: attacks(db, { ...f, kind: req.query.kind || null, status: req.query.status || null }), summary: attackSummary(db, f), unseen: unseenSignIns(db, f) };
   });
   app.get<IdParam>('/api/attacks/:id', async (req, reply) => attack(db, Number(req.params.id)) ?? notFound(reply));
   app.post<{ Params: { id: string }; Body: { status?: string } }>('/api/attacks/:id', async (req, reply) => {
@@ -1171,6 +1172,8 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (s.on && req.body?.on) await checkVulns(true);
     return vulnerabilitiesView(db, vulns, {}, projectDb());
   });
+  // Simple mode's page about all three: attacks, leaks and packages.
+  app.get<WQ>('/api/simple/security', async (req) => simpleSecurity(db, vulns, w(req.query), originOf(req, config.publicUrl) ?? '', projectDb()));
   app.post('/api/vulnerabilities/check', async () => { await checkVulns(true); return vulnerabilitiesView(db, vulns, {}, projectDb()); });
   app.post<{ Body: { name?: string; advisories?: string[]; status?: string } }>('/api/vulnerabilities/status', async (req, reply) => {
     const { name, advisories, status } = req.body ?? {};

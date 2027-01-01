@@ -82,7 +82,7 @@ app.listen(3000);` }] };
     const run = fw === 'flask' ? 'opentelemetry-instrument flask run' : fw === 'django' ? '# Django: --noreload, so the instrumented process is the one serving\nDJANGO_SETTINGS_MODULE=mysite.settings opentelemetry-instrument python manage.py runserver --noreload' : 'opentelemetry-instrument uvicorn main:app';
     return { tested: fw === 'fastapi', traced: otelTraced, guide: readme, steps: [
       { title: 'Install', code: 'pip install opentelemetry-distro opentelemetry-exporter-otlp\nopentelemetry-bootstrap -a install   # adds the instrumentation for the libraries you use' },
-      env, { title: 'Run (no code changes)', code: run },
+      env, { title: 'Run (no code changes)', code: `export OTEL_SEMCONV_STABILITY_OPT_IN=http   # sends the visitor's address, so password guessing can be seen\n${run}` },
     ] };
   }
   if (lang === 'dotnet') {

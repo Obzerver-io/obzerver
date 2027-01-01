@@ -115,6 +115,7 @@ function MenuButton({ open, onClick }: { open: boolean; onClick: () => void }) {
 const SIMPLE_NAV = [
   { to: '/', label: 'Home', hint: 'Is my app healthy?', Icon: HeartPulse, end: true },
   { to: '/alerts', label: 'Alerts', hint: 'What broke, and who gets told', Icon: Bell, badge: 'simpleAlerts' },
+  { to: '/security', label: 'Security', hint: 'Is my app safe?', Icon: Shield },
   { to: '/releases', label: 'Releases', hint: 'Did my last deploy make things better or worse?', Icon: Rocket },
   { to: '/metrics', label: 'Metrics', hint: 'Traffic, speed, errors, server', Icon: LineChart },
   { to: '/llm', label: 'AI', hint: 'What your AI calls cost, and whether they work', Icon: Bot, uses: 'llm' as const },

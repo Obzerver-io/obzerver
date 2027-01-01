@@ -13,7 +13,7 @@ import { Ago, Card, DataTable, Empty, ErrorBox, HoverTip, PageHeader, Seg, Spinn
 type Kind = 'signin' | 'scan' | 'injection';
 interface Attack {
   id: number; kind: Kind; service: string; env: string | null; by: 'address' | 'account' | 'unknown'; actor: string | null; severity: 'info' | 'warning' | 'critical'; status: string;
-  firstSeen: number; lastSeen: number; count: number; active: boolean; title: string; advice: string;
+  firstSeen: number; lastSeen: number; count: number; active: boolean; title: string; advice: string; unsure: boolean;
   detail: {
     accounts?: string[]; clients?: string[]; what?: Record<string, number>; paths?: Record<string, { n: number; status: number | null }>;
     gotIn?: { ts: number; account: string | null; traceId: string | null }; served?: Array<{ path: string; traceId: string | null }>;
@@ -36,7 +36,7 @@ function Outcome({ a }: { a: Attack }) {
   if (a.detail.gotIn) return <StateTag kind="crit">got in</StateTag>;
   if (a.detail.reached) return <StateTag kind="crit">reached the database</StateTag>;
   if (a.detail.served?.length) return <StateTag kind="crit">file served</StateTag>;
-  if (a.kind === 'signin') return <StateTag kind="warn">{a.active ? 'under way' : 'no one got in'}</StateTag>;
+  if (a.kind === 'signin') return <StateTag kind="warn">{a.active ? 'under way' : a.unsure ? 'can\'t tell if anyone got in' : 'no one got in'}</StateTag>;
   return <span className="text-mute">nothing came of it</span>;
 }
 
@@ -79,10 +79,10 @@ function Attacks() {
   const [sp, setSp] = useSearchParams();
   const [kind, setKind] = useState<Kind | ''>('');
   const [status, setStatus] = useState<'open' | 'resolved' | 'ignored' | ''>('open');
-  const { data, error, reload } = useApi<{ attacks: Attack[]; summary: Summary }>(`/api/attacks${win.q({ kind, status })}`, [win.tick, kind, status]);
+  const { data, error, reload } = useApi<{ attacks: Attack[]; summary: Summary; unseen: string[] }>(`/api/attacks${win.q({ kind, status })}`, [win.tick, kind, status]);
   const id = sp.get('id');
   const select = (v: number | null) => setSp((cur) => { const n = new URLSearchParams(cur); if (v) n.set('id', String(v)); else n.delete('id'); return n; }, { replace: true });
-  const s = data?.summary;
+  const s = data?.summary, unseen = data?.unseen ?? [];
   return (
     <>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -102,7 +102,7 @@ function Attacks() {
         <div className="pt-2">
           {error ? <ErrorBox error={error} /> : !data ? <Spinner /> : (
             <DataTable rows={data.attacks} rowKey={(a) => String(a.id)} onRow={(a) => select(a.id)} paged={data.attacks.length > 10} noun="attacks" resetKey={`${kind}${status}`}
-              empty={<Empty title="No attacks in this window" icon={<ShieldCheck size={20} className="text-[#3fb68b]" />}>
+              empty={<Empty title={unseen.length ? 'No attacks that we can see' : 'No attacks in this window'} icon={unseen.length ? <Shield size={20} /> : <ShieldCheck size={20} className="text-[#3fb68b]" />}>
                 Ten failed sign-ins in ten minutes from one address or on one account, probes for private files like /.env, and input written to be run as SQL or script show up here.
               </Empty>}
               cols={[
@@ -123,6 +123,7 @@ function Attacks() {
           )}
         </div>
       </Card>
+      {unseen.length > 0 && <div className="text-ink2 text-[12.5px]">Password guessing can't be seen on <b className="font-semibold text-ink">{unseen.join(', ')}</b>: sign-ins there come without the caller's address (<code>client.address</code> in OpenTelemetry). In Python, set <code>OTEL_SEMCONV_STABILITY_OPT_IN=http</code>; <a className="link" href="https://github.com/Obzerver-io/obzerver/blob/main/docs/security.md#apps-on-opentelemetry" target="_blank" rel="noreferrer">how, also behind a proxy</a>.</div>}
       <div className="text-mute text-[12px]">Addresses are kept only for the requests listed here, and go when your raw data does. Accounts are shown as pseudonyms.</div>
     </>
   );

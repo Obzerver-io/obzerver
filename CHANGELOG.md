@@ -2,6 +2,21 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.33.3
+
+Security in Simple mode, and no "all good" about what can't be seen.
+
+### Added
+- **Security in Simple mode:** "Is my app safe?", answered with three questions (is someone attacking me, am I leaking passwords or keys, am I using anything unsafe) and one button for each thing to fix. One prompt updates every package, and **Done** clears what you handled until it happens again.
+- **Apps where password guessing can't be seen are named,** in Security and in Simple mode, with how to fix it. These are apps whose sign-ins come without the visitor's address, as FastAPI and Flask on OpenTelemetry do by default.
+- **`OTEL_SEMCONV_STABILITY_OPT_IN=http`** in the Python steps of Connect an app, so new apps send that address.
+
+### Changed
+- When someone is guessing passwords on an app that doesn't report which account was tried, Security says it can't tell whether anyone got in. It used to say "no one got in".
+- For apps on OpenTelemetry, a sign-in from a private address (10.x, 192.168.x) is taken for the proxy in front of the app and doesn't count as one attacker.
+- Vulnerabilities: what a vulnerability is about takes up to two lines instead of being cut at one, with "exploit" at its end, and long versions (`15.0.0-canary.123`) no longer run over it.
+- `list_attacks` in the MCP server returns `{ attacks, signInsNotSeen }` instead of a list.
+
 ## v0.33.2
 
 Known vulnerabilities in what your apps run.

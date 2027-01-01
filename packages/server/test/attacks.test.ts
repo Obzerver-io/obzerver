@@ -203,6 +203,32 @@ test('OpenTelemetry apps: the same rules, on client.address and url.query', asyn
   await srv.app.close();
 });
 
+test('sign-ins without a caller: the app is named, and nobody is said to be safe', async () => {
+  const srv = await boot();
+  let i = 0;
+  const send = async (service: string, client: string | null, n: number, status = 401) => {
+    const traces = Array.from({ length: n }, () => { i++; return { traceId: (0xe000 + i).toString(16).padStart(32, '0'), spanId: (0xe000 + i).toString(16).padStart(16, '0'), parentSpanId: null, kind: 'http', name: 'POST /login', method: 'POST', route: '/login', path: '/login', status, ts: Date.now(), duration: 5, spans: [], sampled: false, failed: false, security: { client, query: null } }; });
+    const r = await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { authorization: 'Bearer obz_live_test' }, payload: { sdk: { name: 'opentelemetry-python', version: '1.45.0' }, service: { id: service, instance: 'p:1' }, traces } });
+    assert.ok(r.statusCode < 300, r.body);
+  };
+  await send('dark', null, 12);
+  await send('proxied', '10.0.0.5', 12);
+  await send('clear', '203.0.113.30', 12);
+  const l = await list(srv);
+  assert.deepEqual(l.unseen, ['dark', 'proxied'], 'a private address is the proxy, not one attacker');
+  assert.deepEqual(l.attacks.map((a: Json) => [a.service, a.unsure]), [['clear', true]]);
+  assert.match(l.attacks[0].advice, /whether anyone got in isn't known/);
+  assert.deepEqual((await srv.app.inject('/api/attacks?service=clear')).json().unseen, []);
+  const simple = async (service: string) => (await srv.app.inject(`/api/simple/security?service=${service}`)).json() as Json;
+  const dark = (await simple('dark')).answers[0];
+  assert.deepEqual([dark.answer, dark.tone], ['Not that we can see', 'neutral']);
+  assert.match(dark.note, /password guessing on dark/);
+  assert.match(dark.fixPrompt, /OTEL_SEMCONV_STABILITY_OPT_IN=http/);
+  const clear = (await simple('clear')).answers[0];
+  assert.deepEqual([clear.answer, clear.fixPrompt], ['Yes, and we can\'t tell if anyone got in', undefined]);
+  await srv.app.close();
+});
+
 test('the alert: serious ones by default, every one when asked', async () => {
   const srv = await boot();
   const rules = (await srv.app.inject({ url: '/api/alerts' })).json().rules as Json[];

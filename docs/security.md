@@ -6,6 +6,8 @@
 - **Secret leaks:** secrets your own code writes to logs, errors and LLM prompts ([how it works](../README.md#secret-leaks-logs-errors-llm-prompts)).
 - **Vulnerabilities:** [packages you run that have a known one](#known-vulnerabilities).
 
+**In Simple mode**, Security is one page in plain words: three questions, what to do about each, and **Done** for what you handled (it comes back if it happens again). It lists critical and high packages only; the rest is in Advanced. It names the apps whose packages can't be seen (those on OpenTelemetry, for example), and doesn't say "safe" for them.
+
 ## Attacks seen in your traffic
 
 **Overview** lists attacks found in the requests your apps already report. There is nothing to install or turn on. Obzerver doesn't block anything: it shows who, what they tried, and whether it worked.
@@ -50,7 +52,11 @@ obzerver.init({ security: { trustProxy: ['173.245.48.0/20', '103.21.244.0/22'] }
 
 ## Apps on OpenTelemetry
 
-The same rules run on the server, on `url.path`, `url.query`, `client.address` and the status code. Without `client.address`, scanners and input are listed under an unknown address, and sign-in attacks aren't found. A private file that was served isn't recognized, because OpenTelemetry doesn't say what kind of answer it was.
+The same rules run on the server, on `url.path`, `url.query`, `client.address` and the status code. Without `client.address`, scanners and input are listed under an unknown address, and sign-in attacks aren't found. The page then names the app instead of saying there are no attacks. A private file that was served isn't recognized, because OpenTelemetry doesn't say what kind of answer it was.
+
+- **Python:** set `OTEL_SEMCONV_STABILITY_OPT_IN=http`. Without it, FastAPI and Flask don't send `client.address`.
+- **Behind a proxy or a load balancer:** make the app take the address from `X-Forwarded-For`, and only from that proxy (`uvicorn --proxy-headers --forwarded-allow-ips=…`, `ProxyFix` in Flask). For sign-ins, a private address such as `10.0.0.5` is taken for the proxy and ignored: otherwise everyone who mistypes a password would add up to one attacker.
+- **Which account was tried isn't reported,** so when someone is guessing passwords, the page says it can't tell whether anyone got in.
 
 ## API
 

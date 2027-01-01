@@ -1,6 +1,6 @@
 // 0.33.2: the Vulnerabilities tab of Security: packages the apps have loaded, right now, that have a known vulnerability.
 // One row is one package to upgrade. The check calls OSV.dev, so it is asked for here before it is made.
-import { useState } from 'react';
+import { useState, useLayoutEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Ban, ChevronDown, ChevronRight, Copy, ExternalLink, PackageSearch, RefreshCw, RotateCcw, Settings2, ShieldAlert, ShieldCheck, TicketPlus, X } from 'lucide-react';
 import { api, useApi } from '../lib/api';
@@ -160,7 +160,7 @@ function Apps({ p }: { p: Pkg }) {
 }
 
 const PAGE = 25;
-const COLS = 'grid-cols-[14px_minmax(0,1fr)_auto] @3xl:grid-cols-[14px_minmax(130px,170px)_190px_minmax(0,1fr)_170px_64px]';
+const COLS = 'grid-cols-[14px_minmax(0,1fr)_auto] @3xl:grid-cols-[14px_minmax(130px,170px)_186px_minmax(0,1fr)_170px_64px]';
 /** What to do first within a severity: malicious, then a public exploit, then the higher score. */
 const urgency = (p: Pkg) => { const f = p.findings.filter((x) => x.status === 'open'); return (p.malicious ? 1000 : 0) + (f.some((x) => x.exploit === 'attacked') ? 200 : f.some((x) => x.exploit) ? 100 : 0) + Math.max(0, ...f.map((x) => x.cvss ?? 0)); };
 
@@ -201,12 +201,35 @@ function Jump({ p }: { p: Pkg }) {
   return (
     <span className="flex flex-col">
       {p.targets.map((t) => (
-        <span key={t.version} className="whitespace-nowrap leading-5">
-          <span className="mono text-ink2">{t.version}</span><span className="text-mute mx-1.5">→</span>
+        <span key={t.version} className="flex flex-wrap items-baseline leading-5 *:whitespace-nowrap">
+          <span><span className="mono text-ink2">{t.version}</span><span className="text-mute mx-1.5">→</span></span>
           {p.malicious ? <span style={{ color: LOOK.critical.color }}>remove</span> : t.upgrade ? <span className="mono font-medium" style={{ color: '#5fc9a3' }}>{t.upgrade}</span> : <span className="text-mute">no fix yet</span>}
           {t.upgrade && !p.malicious && t.upgrade.split('.')[0] !== t.version.split('.')[0] && <span className="text-mute text-[11.5px] ml-1.5" title="A new major version: it may need changes in your code">major</span>}
         </span>
       ))}
+    </span>
+  );
+}
+
+/** What it is about, in two lines at most. "exploit" comes right after the text, or ends the second line when the text is cut. */
+function About({ text, exploit }: { text?: string; exploit: string | null }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !exploit) return;
+    // Measured with the label after the text: when that doesn't fit in two lines, the label floats at the end of the second.
+    const fit = () => { el.removeAttribute('data-cut'); if (el.scrollHeight > el.clientHeight + 1) el.setAttribute('data-cut', ''); };
+    fit();
+    const seen = new ResizeObserver(fit);
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [text, exploit]);
+  const label = exploit && <span className="whitespace-nowrap text-[11.5px] leading-none" style={{ color: exploit === 'exploit' ? LOOK.moderate.color : LOOK.critical.color }} title={exploit === 'exploit' ? 'Code that uses this vulnerability is public' : 'Attacks that use this vulnerability were reported'}>{exploit}</span>;
+  return (
+    <span ref={ref} className="group/about line-clamp-2 break-words text-ink2 text-[12.5px] leading-5">
+      {label && <><span className="hidden group-data-cut/about:block float-right h-5 w-0" /><span className="hidden group-data-cut/about:block float-right clear-right ml-2 h-5">{label}</span></>}
+      {text}
+      {label && <span className="ml-2 group-data-cut/about:hidden">{label}</span>}
     </span>
   );
 }
@@ -224,10 +247,7 @@ function Row({ p, open, onToggle, onChanged }: { p: Pkg; open: boolean; onToggle
         <span className="min-w-0"><span className="block font-semibold truncate">{title(p)}</span><span className="block mt-1"><Counts findings={list} /></span></span>
         <span className="@3xl:hidden text-[12px] text-mute whitespace-nowrap"><Ago ts={p.firstSeen} /></span>
         <span className="col-start-2 col-span-2 @3xl:col-start-auto @3xl:col-span-1"><Jump p={p} /></span>
-        <span className="col-start-2 col-span-2 @3xl:col-start-auto @3xl:col-span-1 min-w-0 flex items-baseline gap-2">
-          <span className="truncate text-ink2 text-[12.5px]">{list[0]?.summary}</span>
-          {exploit && <span className="shrink-0 text-[11.5px]" style={{ color: exploit === 'exploit' ? LOOK.moderate.color : LOOK.critical.color }} title={exploit === 'exploit' ? 'Code that uses this vulnerability is public' : 'Attacks that use this vulnerability were reported'}>{exploit}</span>}
-        </span>
+        <span className="col-start-2 col-span-2 @3xl:col-start-auto @3xl:col-span-1 min-w-0"><About text={list[0]?.summary} exploit={exploit} /></span>
         <span className="hidden @3xl:block text-right text-[12.5px] text-ink2 truncate"><Apps p={p} /></span>
         <span className="hidden @3xl:block text-right text-[12.5px] text-mute whitespace-nowrap"><Ago ts={p.firstSeen} /></span>
       </button>

@@ -27,6 +27,7 @@ The dashboard has two modes, switched from the top bar. **Simple** (the default)
 |---|---|
 | ![Simple mode releases](docs/screenshots/simple-releases.png) | ![Simple mode alerts](docs/screenshots/simple-alerts.png) |
 | ![Simple mode metrics](docs/screenshots/simple-metrics.png) | ![Simple mode logs](docs/screenshots/simple-logs.png) |
+| ![Simple mode security: is my app safe, and what to do about it](docs/screenshots/simple-security.png) | |
 | ![Advanced overview](docs/screenshots/overview.png) | ![API keys](docs/screenshots/api-keys.png) |
 | ![Requests with normal range, release markers and filters](docs/screenshots/requests.png) | ![Operation with its usual numbers](docs/screenshots/operation.png) |
 | ![Distributed execution](docs/screenshots/execution-distributed.png) | ![Error with source](docs/screenshots/execution-error.png) |
@@ -207,6 +208,7 @@ OTEL_RESOURCE_ATTRIBUTES=service.version=1.4.2,deployment.environment.name=produ
 ```bash
 pip install opentelemetry-distro opentelemetry-exporter-otlp
 opentelemetry-bootstrap -a install
+export OTEL_SEMCONV_STABILITY_OPT_IN=http   # sends the visitor's address, so password guessing can be seen
 opentelemetry-instrument uvicorn main:app
 ```
 

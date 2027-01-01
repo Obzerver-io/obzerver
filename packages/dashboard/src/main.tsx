@@ -54,6 +54,7 @@ import SimpleAlerts from './pages/simple/Alerts';
 import SimpleMetrics from './pages/simple/Metrics';
 import SimpleLogs from './pages/simple/Logs';
 import SimpleSettings from './pages/simple/Settings';
+import SimpleSecurity from './pages/simple/Security';
 import SimpleReleases from './pages/simple/Releases';
 import { Input } from './components/form';
 import { Toaster, ConfirmHost } from './components/feedback';
@@ -62,6 +63,13 @@ import { Toaster, ConfirmHost } from './components/feedback';
 function ByMode({ simple, advanced }: { simple: ReactNode; advanced: ReactNode }) {
   const { mode } = useMode();
   return <>{mode === 'simple' ? simple : advanced}</>;
+}
+
+/** One attack, leak or package (from an alert, an issue, or Simple's own page) opens in full in either mode. */
+function SecurityByMode() {
+  const [sp] = useSearchParams();
+  const one = sp.has('id') || sp.has('fp') || sp.has('package');
+  return <ByMode simple={one ? <Security /> : <SimpleSecurity />} advanced={<Security />} />;
 }
 
 /** Secret leaks is a tab of Security since 0.33.1; links sent before that (alerts, issues) still open the right leak. */
@@ -125,7 +133,7 @@ function App() {
             <Route path="investigations/:id" element={<InvestigationPage />} />
             <Route path="forecasts/:id/investigate" element={<ForecastInvestigationPage />} />
             <Route path="errors" element={<Errors />} />
-            <Route path="security" element={<Security />} />
+            <Route path="security" element={<SecurityByMode />} />
             <Route path="secrets" element={<SecretsMoved />} />
             <Route path="errors/:fp" element={<ErrorGroup />} />
             <Route path="logs" element={<FeatureGate feature="logs"><ByMode simple={<SimpleLogs />} advanced={<Logs />} /></FeatureGate>} />

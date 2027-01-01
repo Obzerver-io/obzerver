@@ -55,6 +55,9 @@ const view = (r: Row, now = Date.now()): Attack => ({
 const text = (v: unknown, max: number): string | null => (typeof v === 'string' && v ? v.slice(0, max) : null);
 const addTo = (list: string[] | undefined, v: string | null): string[] | undefined => (!v || list?.includes(v) || (list?.length ?? 0) >= LISTED ? list : [...(list ?? []), v]);
 
+/** A private address: of a proxy in front of the app, not of who is calling (OpenTelemetry reports the connection's own). */
+const PRIVATE = /^(::ffff:)?(10\.|127\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)|^::1$|^f[cd][0-9a-f]{2}:|^fe80:/i;
+
 /** What the SDK found in the request, or, for apps on OpenTelemetry and older SDKs, what the same rules find here. */
 function signalsOf(t: WireTrace): WireSecurity | null {
   const sent = (t.security && typeof t.security === 'object' ? t.security : {}) as WireSecurity & { query?: string | null };
@@ -73,7 +76,9 @@ function signalsOf(t: WireTrace): WireSecurity | null {
   const probe = path ? probeOf(path, status) : null;
   const injection = injectionOf({ path, query, body: text(t.request?.body, 8192) }) ?? undefined;
   if (injection) injection.sample = scanText(injection.sample).text ?? '';
-  return signIn || probe || injection ? { client, signIn, probe: probe?.what, injection } : null;
+  // Everyone who mistypes a password would add up to one attacker at the proxy's address.
+  const caller = signIn && !probe && !injection && client && PRIVATE.test(client) ? null : client;
+  return signIn || probe || injection ? { client: caller, signIn, probe: probe?.what, injection } : null;
 }
 
 /** The query of this request the database refused because its text was broken. */
@@ -104,8 +109,19 @@ export function observe(db: Db, t: WireTrace, at: { service: string; env: string
     const served = s!.served && base.path ? [{ path: base.path, traceId: base.traceId }] : undefined;
     return record(db, 'scan', served ? 'critical' : 'info', { ...base, what: s!.probe, sample: null }, { served });
   }
+  noteSight(db, base);
   return s!.signIn === 'ok' ? signedIn(db, base) : signInFailure(db, base);
 }
+
+/** Whether this app's sign-ins say who is calling. Written at most once a minute per app. */
+function noteSight(db: Db, e: { service: string; client: string | null; account: string | null; ts: number }): void {
+  const col = e.client || e.account ? 'seen_ts' : 'unseen_ts';
+  db.run(`INSERT INTO sign_in_sight(service, ${col}) VALUES(?, ?) ON CONFLICT(service) DO UPDATE SET ${col} = excluded.${col} WHERE excluded.${col} > ${col} + 60000`, e.service, e.ts);
+}
+
+/** Apps whose sign-ins in the window came without an address or an account: "no attacks" would be a guess there. */
+export const unseenSignIns = (db: Db, f: { from: number; service?: string | null }): string[] =>
+  db.all<{ service: string }>(`SELECT service FROM sign_in_sight WHERE unseen_ts >= ? AND unseen_ts > seen_ts + 60000${f.service ? ' AND service = ?' : ''} ORDER BY service`, f.from, ...(f.service ? [f.service] : [])).map((r) => r.service);
 
 interface Seen { service: string; env: string | null; ts: number; client: string | null; account: string | null; method: string | null; path: string | null; status: number | null; traceId: string | null; what?: string | null; sample?: string | null }
 
@@ -201,8 +217,9 @@ function where(f: AttackFilter): { sql: string; args: Array<string | number> } {
   if (f.status) { cond.push('status = ?'); args.push(f.status); }
   return { sql: cond.join(' AND '), args };
 }
-export interface AttackView extends Attack { title: string; advice: string }
-const full = (a: Attack): AttackView => ({ ...a, ...describeAttack(a) });
+export interface AttackView extends Attack { title: string; advice: string; /** Guessing on an app that doesn't say which account: whether anyone got in isn't known. */ unsure: boolean }
+const unsure = (a: Attack): boolean => a.kind === 'signin' && !a.detail.gotIn && !a.detail.accounts?.length;
+const full = (a: Attack): AttackView => ({ ...a, ...describeAttack(a), unsure: unsure(a) });
 
 /** Attacks in the window, and open ones from before it: what needs a look first, then the newest. */
 export function attacks(db: Db, f: AttackFilter): AttackView[] {
@@ -244,6 +261,7 @@ export function describeAttack(a: Attack): { title: string; advice: string } {
       ? `${n(failed, 'failed sign-in')} on one account${clients ? ` from ${n(clients, 'address', 'addresses')}` : ''}`
       : `${n(failed, 'failed sign-in')} from ${from}${accounts > 1 ? ` on ${accounts >= LISTED ? `${LISTED}+` : accounts} accounts` : accounts === 1 ? ' on one account' : ''}`;
     if (d.gotIn) return { title: `${title}, then a successful one`, advice: 'Treat the account that got in as taken over: end its sessions, reset its password, and check what it did since.' };
+    if (unsure(a)) return { title, advice: 'This app doesn\'t report which account was tried, so whether anyone got in isn\'t known: look for a sign-in that worked from this address around that time. Then rate-limit sign-in by address and by account.' };
     return { title, advice: a.by === 'account' ? 'Limit sign-in tries per account, not only per address, and tell the account\'s owner.' : 'Rate-limit sign-in by address and by account, and block this address in front of the app if it goes on.' };
   }
   if (a.kind === 'scan') {

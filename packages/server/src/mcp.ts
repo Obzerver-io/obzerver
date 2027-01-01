@@ -9,7 +9,7 @@ import { VERSION } from './version.js';
 import { listSlos } from './slos.js';
 import { pageView, toPage } from './status.js';
 import { secretGroups } from './secrets.js';
-import { attacks } from './attacks.js';
+import { attacks, unseenSignIns } from './attacks.js';
 import { vulnerabilitiesFor } from './vulnerabilities.js';
 import { simpleHome } from './simple.js';
 import { baseline, history, typical, type HistoryKind, type Series } from './history.js';
@@ -195,9 +195,9 @@ const CORE_TOOLS: Tool[] = [
   },
   {
     name: 'list_attacks',
-    description: 'Attacks seen in the app\'s own traffic (0.33.1). kind signin = many failed sign-ins from one address or on one account; scan = a scanner probing for private files or other software (/.env, /wp-admin); injection = input written to be run (SQL, script, path traversal), which is SUSPICIOUS, not proof. severity: critical = it got somewhere (a sign-in succeeded, broken SQL reached the database, a private file was served), warning = a sign-in attack under way, info = nothing came of it (every public server sees scanners). actor is an address or an account pseudonym.',
+    description: 'Attacks seen in the app\'s own traffic (0.33.1). kind signin = many failed sign-ins from one address or on one account; scan = a scanner probing for private files or other software (/.env, /wp-admin); injection = input written to be run (SQL, script, path traversal), which is SUSPICIOUS, not proof. severity: critical = it got somewhere (a sign-in succeeded, broken SQL reached the database, a private file was served), warning = a sign-in attack under way, info = nothing came of it (every public server sees scanners). actor is an address or an account pseudonym. unsure = whether anyone got in is NOT known. signInsNotSeen = apps whose sign-ins come without the caller\'s address, where password guessing can\'t be seen: say so rather than calling them safe.',
     inputSchema: schema({ minutes: common.minutes, service: common.service, kind: { type: 'string', enum: ['signin', 'scan', 'injection'] } }),
-    run: (db, a) => { const ww = win(a); return attacks(db, { from: ww.from, to: ww.to, service: ww.service, kind: (a.kind as string) || null, limit: 50 }); },
+    run: (db, a) => { const ww = win(a); return { signInsNotSeen: unseenSignIns(db, ww), attacks: attacks(db, { from: ww.from, to: ww.to, service: ww.service, kind: (a.kind as string) || null, limit: 50 }) }; },
   },
   {
     name: 'list_vulnerabilities',

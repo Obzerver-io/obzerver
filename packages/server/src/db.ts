@@ -246,6 +246,9 @@ CREATE INDEX IF NOT EXISTS security_events_attack ON security_events(attack_id, 
 CREATE INDEX IF NOT EXISTS security_events_client ON security_events(kind, client, ts);
 CREATE INDEX IF NOT EXISTS security_events_account ON security_events(kind, account, ts);
 
+-- 0.33.3: when each app last sent a sign-in with, and without, a caller to tie it to. Without one, guessing can't be seen.
+CREATE TABLE IF NOT EXISTS sign_in_sight (service TEXT PRIMARY KEY, seen_ts INTEGER NOT NULL DEFAULT 0, unseen_ts INTEGER NOT NULL DEFAULT 0);
+
 -- 0.33.2: the packages each instance has loaded (a list is shared by the instances that loaded the same), what the
 -- advisory databases said about each name and version, and the vulnerabilities seen so far with what was decided.
 CREATE TABLE IF NOT EXISTS package_lists (hash TEXT PRIMARY KEY, list TEXT NOT NULL, ts INTEGER NOT NULL);
