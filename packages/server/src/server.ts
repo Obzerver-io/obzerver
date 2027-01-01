@@ -10,7 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IngestPayload } from '@obzerver/node/protocol';
 import { attack, attackSummary, attacks, setAttackStatus, unseenSignIns } from './attacks.js';
-import { checkVulnerabilities, prunePackages, saveVulnSettings, setVulnStatus, vulnConfig, vulnerabilitiesView, vulnerablePackages, type VulnConfig } from './vulnerabilities.js';
+import { readSbom } from './sbom.js';
+import { checkVulnerabilities, prunePackages, recordSbom, saveVulnSettings, setVulnStatus, vulnConfig, vulnerabilitiesView, vulnerablePackages, type VulnConfig } from './vulnerabilities.js';
 import { openSecretCount, secretFindings, secretGroups, leakFixPrompt, leakFixBlocked } from './secrets.js';
 import { baseline, history, historyInfo, historyTick, typical, type HistoryKind, type Series } from './history.js';
 import { Db, getSetting, setSetting, retention, hashSecret, newMcpToken, batchStored, noteBatch, type Row } from './db.js';
@@ -988,6 +989,28 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
       return { ok: true, project: slug, accepted: r.accepted, usage: r.state, ...('duplicate' in r ? { duplicate: true } : {}) };
     });
 
+    // 0.33.4: what is inside an app, from CI: an SBOM for an app and the version being built. For apps whose SDK doesn't
+    // say which packages they load. Any content type: `curl --data-binary @sbom.json` sends a form's.
+    await scope.register(async (sub) => {
+      sub.removeAllContentTypeParsers();
+      sub.addContentTypeParser('*', { parseAs: 'string' }, (_req, body, done) => done(null, body));
+      sub.post<{ Querystring: Record<string, string | undefined> }>('/v1/sbom', async (req, reply) => {
+        const k = (req as IngestReq).ingestKey ?? null;
+        const service = String(req.query.service ?? '').trim(), version = String(req.query.version ?? '').trim();
+        if (!service || service.length > 200) return reply.code(400).send({ error: 'Say which app this is for: /v1/sbom?service=<its OTEL_SERVICE_NAME>&version=<the version you build>' });
+        if (version.length > 100) return reply.code(400).send({ error: 'version is longer than 100 characters' });
+        if (!req.body) return reply.code(400).send({ error: 'The body is empty. Send the SBOM file: --data-binary @sbom.json' });
+        let sbom: ReturnType<typeof readSbom>;
+        try { sbom = readSbom(req.body); } catch (e) { return reply.code(400).send({ error: (e as Error).message }); }
+        // A file with nothing we can check would read as "no vulnerabilities".
+        if (!sbom.items.length) return reply.code(400).send({ error: `No Python, Java, .NET, Go or npm packages in this SBOM${sbom.skipped.system ? ` (only ${sbom.skipped.system} of the system's)` : ''}. Scan the image you deploy, or the folder with the lockfile` });
+        const slug = k?.slug ?? DEFAULT_PROJECT;
+        if (k) markUsed(k);
+        const r = await ingestQueue.submit(slug, () => projects.db(slug).tx(() => recordSbom(projects.db(slug), { service, version }, sbom)));
+        return { ok: true, project: slug, service, version: version || null, format: sbom.format, packages: sbom.items.length, found: sbom.found, skipped: sbom.skipped, ...(r.note ? { note: r.note } : {}) };
+      });
+    });
+
     // ------------------------------------------------------------ OpenTelemetry (OTLP/HTTP)
     // Apps in any language report with the official OpenTelemetry SDKs: set OTEL_EXPORTER_OTLP_ENDPOINT to this
     // server and OTEL_EXPORTER_OTLP_HEADERS to x-obzerver-key=<ingest key>. Protobuf (their default) or JSON.
@@ -1164,24 +1187,24 @@ export async function createServer(opts: ServerOptions = {}): Promise<ObzerverSe
     if (r.event) await alerts.onVulnerability(r.event);
     return r;
   };
-  app.get<WQ>('/api/vulnerabilities', async (req) => { const ww = w(req.query); return vulnerabilitiesView(db, vulns, { service: ww.service, env: ww.env ?? null, status: req.query.status || null }, projectDb()); });
+  app.get<WQ>('/api/vulnerabilities', async (req) => { const ww = w(req.query); return vulnerabilitiesView(db, vulns, { service: ww.service, env: ww.env ?? null, status: req.query.status || null }, projectDb(), originOf(req, config.publicUrl) ?? ''); });
   app.put<{ Body: { on?: boolean; exclude?: string[] } }>('/api/vulnerabilities/settings', async (req, reply) => {
     if (vulns.mode !== 'ask' && typeof req.body?.on === 'boolean') return reply.code(400).send({ error: `OBZERVER_VULNERABILITIES=${vulns.mode} on the server decides this` });
     const s = saveVulnSettings(db, vulns, req.body ?? {});
     // The page shows the first answer as soon as it is in.
     if (s.on && req.body?.on) await checkVulns(true);
-    return vulnerabilitiesView(db, vulns, {}, projectDb());
+    return vulnerabilitiesView(db, vulns, {}, projectDb(), originOf(req, config.publicUrl) ?? '');
   });
   // Simple mode's page about all three: attacks, leaks and packages.
   app.get<WQ>('/api/simple/security', async (req) => simpleSecurity(db, vulns, w(req.query), originOf(req, config.publicUrl) ?? '', projectDb()));
-  app.post('/api/vulnerabilities/check', async () => { await checkVulns(true); return vulnerabilitiesView(db, vulns, {}, projectDb()); });
+  app.post('/api/vulnerabilities/check', async (req) => { await checkVulns(true); return vulnerabilitiesView(db, vulns, {}, projectDb(), originOf(req, config.publicUrl) ?? ''); });
   app.post<{ Body: { name?: string; advisories?: string[]; status?: string } }>('/api/vulnerabilities/status', async (req, reply) => {
     const { name, advisories, status } = req.body ?? {};
     if (status !== 'open' && status !== 'ignored') return reply.code(400).send({ error: 'status must be open or ignored' });
     return setVulnStatus(db, vulns, String(name ?? ''), Array.isArray(advisories) ? advisories.map(String) : null, status) ? { ok: true } : notFound(reply);
   });
   app.post<{ Body: { name?: string } }>('/api/vulnerabilities/issue', async (req, reply) => {
-    const p = vulnerablePackages(db).find((x) => x.name === req.body?.name);
+    const p = vulnerablePackages(db).find((x) => x.id === req.body?.name);
     if (!p) return notFound(reply);
     if (p.issueId) return { id: p.issueId };
     const open = p.findings.filter((x) => x.status === 'open');

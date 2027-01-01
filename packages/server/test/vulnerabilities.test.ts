@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createServer } from '../dist/server.js';
 import { compareVersions, inRange, satisfies } from '../dist/semver.js';
+import { ecosystem, kindOfOsv } from '../dist/ecosystems.js';
+import { parsePurl, readSbom } from '../dist/sbom.js';
 import { cvss3, exploitOf } from '../dist/cvss.js';
 import { newMcpToken } from '../dist/db.js';
 import { prunePackages } from '../dist/vulnerabilities.js';
@@ -13,6 +15,7 @@ type Json = Record<string, any>;
 const read = (f: string): Json => JSON.parse(fs.readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8')) as Json;
 const ADVISORIES = fs.readdirSync(new URL('./fixtures/osv', import.meta.url)).map((f) => read(`osv/${f}`));
 
+const order = (osvName: string) => { const e = ecosystem(kindOfOsv(osvName)!); return [e.compare, e.valid] as const; };
 function osv() {
   const s = { list: structuredClone(ADVISORIES), asked: [] as string[], read: [] as string[], down: false as false | 'network' | number, nodeDown: false, page: 0 };
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -24,8 +27,8 @@ function osv() {
     if (url.endsWith('/v1/querybatch')) {
       const { queries } = JSON.parse(String(init!.body)) as { queries: Json[] };
       return reply({ results: queries.map((q) => {
-        s.asked.push(`${q.package.name}@${q.version}`);
-        const hits = s.list.filter((a) => a.affected.some((x: Json) => x.package.ecosystem === 'npm' && x.package.name === q.package.name && (x.versions?.includes(q.version) || (x.ranges ?? []).some((r: Json) => inRange(q.version, r.events)))));
+        s.asked.push(`${q.package.ecosystem === 'npm' ? '' : `${q.package.ecosystem} `}${q.package.name}@${q.version}`);
+        const hits = s.list.filter((a) => a.affected.some((x: Json) => x.package.ecosystem === q.package.ecosystem && x.package.name === q.package.name && (x.versions?.includes(q.version) || (x.ranges ?? []).some((r: Json) => inRange(q.version, r.events, ...order(q.package.ecosystem))))));
         const from = Number(q.page_token ?? 0), size = s.page || hits.length || 1;
         return { ...(hits.length ? { vulns: hits.slice(from, from + size).map((a) => ({ id: a.id, modified: a.modified })) } : {}), ...(from + size < hits.length ? { next_page_token: String(from + size) } : {}) };
       }) });
@@ -338,5 +341,161 @@ test('the assistant\'s tool lists them', async () => {
   assert.match(await ask(), /"upgrade": ?"4\.17\.21"/);
   await call(srv, 'PUT', '/settings', { on: false });
   assert.match(await ask(), /Not checked/);
+  await srv.app.close();
+});
+
+// ---------------------------------------------------------------- 0.33.4: other languages, from an SBOM
+
+test('versions in each language are ordered as that language orders them', () => {
+  const up = (kind: 'pypi' | 'maven' | 'nuget' | 'go', list: string[]) => { const { compare } = ecosystem(kind); for (let i = 1; i < list.length; i++) assert.ok(compare(list[i - 1], list[i]) < 0 && compare(list[i], list[i - 1]) > 0, `${kind}: ${list[i - 1]} < ${list[i]}`); };
+  // PEP 440's own list, and epochs and local versions.
+  up('pypi', ['1.0.dev456', '1.0a1', '1.0a2.dev456', '1.0a12.dev456', '1.0a12', '1.0b1.dev456', '1.0b2', '1.0b2.post345.dev456', '1.0b2.post345', '1.0rc1.dev456', '1.0rc1', '1.0', '1.0+abc.5', '1.0+abc.7', '1.0+5', '1.0.post456.dev34', '1.0.post456', '1.1.dev1', '1.10', '2024.7.4', '1!0.1']);
+  for (const [a, b] of [['1.0', '1.0.0'], ['1.0-alpha.1', '1.0a1'], ['1.0-1', '1.0.post1'], ['v1.0RC1', '1.0rc1']]) assert.equal(ecosystem('pypi').compare(a, b), 0, `${a} = ${b}`);
+  up('maven', ['1.0-alpha-1', '1.0-beta1', '1.0-milestone-1', '1.0-rc1', '1.0-SNAPSHOT', '1.0', '1.0-sp1', '1.0-jre', '1.0-1', '1.0.1', '1.9', '1.10', '2.0-beta9', '2.3.1', '2.12.2', '2.13.0']);
+  for (const [a, b] of [['1.0', '1'], ['1.0.0.Final', '1.0'], ['1.0-cr1', '1.0-rc1'], ['1.0-GA', '1.0.0'], ['5.3.0.RELEASE', '5.3.0']]) assert.equal(ecosystem('maven').compare(a, b), 0, `${a} = ${b}`);
+  up('nuget', ['1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-RC.1', '1.0.0', '1.0.0.1', '1.0.1', '12.0.3', '13.0.1']);
+  assert.equal(ecosystem('nuget').compare('1.0', '1.0.0.0'), 0);
+  up('go', ['0.0.0-20210226172049-e18ecbb05110', '0.0.0-20220722155237-a158d28d115b', '0.16.0', '0.17.0', '1.20.10']);
+});
+
+test('reading an SBOM: CycloneDX and SPDX, what is skipped, and plain errors', () => {
+  const py = readSbom(fs.readFileSync(new URL('./fixtures/sbom-python.cdx.json', import.meta.url), 'utf8'));
+  assert.match(py.format, /^CycloneDX 1\./);
+  const get = (k: string) => py.items.find((i) => i[0] === k);
+  assert.equal(get('pypi:requests')?.[1], '2.30.0');
+  assert.equal(get('pypi:urllib3')?.[2], 'pypi:requests', 'who brings it in, from the file\'s own graph');
+  assert.ok(get('pypi:typing-extensions'), 'typing_extensions, as PyPI writes it');
+  const java = readSbom(read('sbom-java.spdx.json'));
+  assert.deepEqual(java.items, [['maven:org.apache.logging.log4j:log4j-core', '2.14.1', 'maven:org.springframework.boot:spring-boot'], ['maven:org.springframework.boot:spring-boot', '3.3.1', null]]);
+  assert.deepEqual([java.skipped.system, java.skipped.private, java.found], [1, 1, { maven: 2 }], 'the system\'s packages, and one from a private registry');
+  assert.equal(readSbom({ predicateType: 'https://spdx.dev/Document', predicate: read('sbom-java.spdx.json') }).items.length, 2, 'inside docker buildx\'s attestation');
+  assert.equal(readSbom({ SPDX: read('sbom-java.spdx.json') }).items.length, 2);
+
+  assert.deepEqual(parsePurl('pkg:npm/%40babel/core@7.24.0'), { type: 'npm', name: '@babel/core', version: '7.24.0', private: false });
+  assert.equal(parsePurl('pkg:npm/@babel/core')?.name, '@babel/core');
+  assert.deepEqual(parsePurl('pkg:golang/golang.org/x/net@v0.16.0?type=module#http2'), { type: 'golang', name: 'golang.org/x/net', version: 'v0.16.0', private: false });
+  assert.equal(parsePurl('pkg:maven/a.b/c@1?repository_url=https://repo.maven.apache.org/maven2')?.private, false);
+  for (const x of [null, '', 'pkg:', 'pkg:npm', 'http://x', 'pkg:npm/']) assert.equal(parsePurl(x), null);
+  assert.throws(() => readSbom('<bom xmlns="x"/>'), /XML/);
+  assert.throws(() => readSbom('nope'), /isn't JSON/);
+  assert.throws(() => readSbom('{"artifacts":[]}'), /Syft's own format/);
+  assert.throws(() => readSbom({}), /neither a CycloneDX nor an SPDX/);
+  for (const junk of [{ bomFormat: 'CycloneDX', components: [null, 5, { purl: 5 }, { purl: 'pkg:pypi/x@' }, { purl: 'pkg:golang/me/app@(devel)' }, { purl: 'pkg:pypi/%E0%A4@1' }], dependencies: [null, { ref: 1, dependsOn: [1, null] }] }, { spdxVersion: 'SPDX-2.3', packages: [null, {}, { externalRefs: [null] }], relationships: [null, {}] }]) assert.equal(readSbom(junk).items.length, 0);
+});
+
+const cdx = (purls: string[], more: Json = {}) => ({ bomFormat: 'CycloneDX', specVersion: '1.6', components: purls.map((purl) => ({ type: 'library', 'bom-ref': purl, purl })), ...more });
+const upload = async (srv: Srv, q: string, body: unknown, headers: Json = {}) => { const r = await srv.app.inject({ method: 'POST', url: `/v1/sbom${q}`, headers: { 'x-obzerver-key': 'obz_live_test', 'content-type': 'application/x-www-form-urlencoded', ...headers }, payload: typeof body === 'string' ? body : JSON.stringify(body) }); return { status: r.statusCode, body: r.json() as Json }; };
+const python = async (srv: Srv, service: string, version: string | null, instance = `${service}:1`) => {
+  const r = await srv.app.inject({ method: 'POST', url: '/v1/ingest', headers: { 'x-obzerver-key': 'obz_live_test' }, payload: { sdk: { name: 'opentelemetry-python', version: '1.45.0' }, service: { id: service, instance, environment: 'production', ...(version ? { version } : {}) }, logs: [{ ts: Date.now(), level: 'info', message: 'up' }] } });
+  assert.ok(r.statusCode < 300, r.body);
+};
+
+test('a Python app: its SBOM is checked for the version that runs, and only while it runs', async () => {
+  const { srv, s } = await boot();
+  await python(srv, 'ml', '1.4.0');
+  const real = fs.readFileSync(new URL('./fixtures/sbom-python.cdx.json', import.meta.url), 'utf8');
+  assert.deepEqual((await call(srv, 'GET', '')).body.blind, [{ service: 'ml', why: 'otel' }]);
+  const up = await upload(srv, '?service=ml&version=1.4.0', real);
+  assert.deepEqual([up.status, up.body.service, up.body.version, up.body.note], [200, 'ml', '1.4.0', undefined]);
+  assert.equal(up.body.found.pypi, up.body.packages);
+
+  let b = (await turnOn(srv)).body;
+  assert.deepEqual([b.blind, b.apps, b.installed], [[], 1, b.loaded]);
+  const r = pkg(b, 'requests');
+  assert.deepEqual([r.id, r.kind, r.upgrade, r.severity], ['pypi:requests', 'pypi', '2.31.0', 'moderate']);
+  assert.deepEqual(r.findings.map((f: Json) => f.id), ['GHSA-j8r2-6x86-q33q'], 'PyPI\'s record of the same thing isn\'t a second one');
+  assert.deepEqual([r.apps[0].from, r.command], ['installed', 'pip install "requests>=2.31.0"']);
+  assert.match(r.fixPrompt, /Python package[\s\S]*pyproject\.toml/);
+  assert.match(pkg(b, 'jinja2').advice, /^Upgrade to 3\.1\.6 or later and redeploy\. fastapi brings it in; your code may ask for it too\.$/, 'this file doesn\'t say what the app asks for itself');
+  assert.deepEqual([pkg(b, 'jinja2').upgrade, pkg(b, 'jinja2').findings.length], ['3.1.6', 2]);
+  assert.ok(s.asked.includes('PyPI requests@2.30.0'));
+
+  // 1.5.0 goes live without an SBOM: not "no vulnerabilities".
+  await python(srv, 'ml', '1.5.0');
+  b = (await call(srv, 'GET', '')).body;
+  assert.deepEqual([b.packages.length, b.blind], [0, [{ service: 'ml', why: 'no-sbom', version: '1.5.0' }]]);
+  const simple = async () => ((await srv.app.inject('/api/simple/security')).json() as Json).answers[2] as Json;
+  assert.equal((await simple()).answer, 'We can\'t tell');
+  assert.match((await simple()).note, /1\.5\.0/);
+  assert.match((await simple()).fixPrompt, /\/v1\/sbom\?service=/);
+  // Its SBOM arrives, with the fix in it.
+  await upload(srv, '?service=ml&version=1.5.0', cdx(['pkg:pypi/requests@2.32.3', 'pkg:pypi/Jinja2@3.1.6']));
+  b = await check(srv);
+  assert.deepEqual([b.packages.length, b.blind.length, b.loaded], [0, 0, 2]);
+  assert.equal((await simple()).answer, 'No');
+  await srv.app.close();
+});
+
+test('Java, .NET and Go: names, fixes and commands', async () => {
+  const { srv, s } = await boot();
+  for (const a of ['orders', 'reports', 'gateway']) await python(srv, a, '1');
+  await upload(srv, '?service=orders&version=1', read('sbom-java.spdx.json'));
+  await upload(srv, '?service=reports&version=1', cdx(['pkg:nuget/Newtonsoft.Json@12.0.3', 'pkg:nuget/Serilog@4.0.0']));
+  await upload(srv, '?service=gateway&version=1', cdx(['pkg:golang/golang.org/x/net@v0.16.0', 'pkg:golang/stdlib@1.20.9']));
+  const b = (await turnOn(srv)).body;
+  const log4j = pkg(b, 'org.apache.logging.log4j:log4j-core');
+  assert.deepEqual([log4j.severity, log4j.upgrade, log4j.command, log4j.apps[0].path], ['critical', '2.15.0', null, ['org.springframework.boot:spring-boot@3.3.1', 'org.apache.logging.log4j:log4j-core@2.14.1']]);
+  assert.match(log4j.advice, /^Upgrade to 2\.15\.0 .*spring-boot brings it in/);
+  // A file with the app at its root does say.
+  await upload(srv, '?service=orders&version=1', cdx(['pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1', 'pkg:maven/a.b/web@1'], { metadata: { component: { 'bom-ref': 'app' } }, dependencies: [{ ref: 'app', dependsOn: ['pkg:maven/a.b/web@1'] }, { ref: 'pkg:maven/a.b/web@1', dependsOn: ['pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1'] }] }));
+  assert.match(pkg((await call(srv, 'GET', '')).body, log4j.name).advice, /^Your code doesn't ask for it itself: a\.b:web does\./);
+  assert.equal(pkg(b, 'Newtonsoft.Json').command, 'dotnet add package Newtonsoft.Json --version 13.0.1');
+  const net = pkg(b, 'golang.org/x/net');
+  assert.deepEqual([net.command, net.findings.map((f: Json) => f.id)], ['go get golang.org/x/net@v0.17.0', ['GHSA-4374-p667-p6c8']]);
+  assert.match(pkg(b, 'stdlib').advice, /build the app with Go 1\.20\.10/);
+  assert.ok(s.asked.includes('Maven org.apache.logging.log4j:log4j-core@2.14.1') && s.asked.includes('Go golang.org/x/net@0.16.0'));
+  assert.ok(!s.asked.some((x) => /acme|openssl/.test(x)), 'private and system packages aren\'t asked about');
+  // Ignored and opened as an issue by its id.
+  assert.equal((await call(srv, 'POST', '/status', { name: 'nuget:Newtonsoft.Json', status: 'ignored' })).status, 200);
+  assert.equal((await call(srv, 'GET', '')).body.packages.find((p: Json) => p.id === 'nuget:Newtonsoft.Json').status, 'ignored');
+  const i = await call(srv, 'POST', '/issue', { name: log4j.id });
+  assert.equal(pkg((await call(srv, 'GET', '')).body, log4j.name).issueId, i.body.id);
+  await srv.app.close();
+});
+
+test('uploading: who may, what is said back, and when an SBOM isn\'t used', async () => {
+  const { srv } = await boot({ mode: 'on' });
+  const ok = cdx(['pkg:pypi/requests@2.30.0']);
+  assert.equal((await upload(srv, '?service=ml', ok, { 'x-obzerver-key': 'nope' })).status, 401);
+  assert.match((await upload(srv, '', ok)).body.error, /which app/);
+  assert.match((await upload(srv, '?service=ml', '')).body.error, /empty/);
+  assert.match((await upload(srv, '?service=ml', cdx(['pkg:deb/debian/openssl@3.0']))).body.error, /only 1 of the system's/);
+  assert.match((await upload(srv, '?service=ml&version=2', ok)).body.note, /No app called ml has reported yet/);
+  await python(srv, 'ml', '1');
+  assert.match((await upload(srv, '?service=ml&version=2', ok, { 'content-type': 'application/json' })).body.note, /ml runs 1 now/);
+  await python(srv, 'bare', null);
+  assert.match((await upload(srv, '?service=bare&version=2', ok)).body.note, /doesn't report its version/);
+  assert.equal((await check(srv)).packages[0].apps.map((a: Json) => a.service).join(), 'bare', 'the newest one, when the app doesn\'t say');
+  // An app on our SDK says what it loads: that counts.
+  await report(srv, 'shop', [['express', '5.1.0']]);
+  assert.match((await upload(srv, '?service=shop&version=1', ok)).body.note, /@obzerver\/node/);
+  assert.equal((await check(srv)).packages[0].apps.length, 1);
+  await srv.app.close();
+});
+
+test('names kept from OSV.dev, however each language writes them', async () => {
+  const { srv, s } = await boot();
+  await python(srv, 'app', '1');
+  assert.equal((await call(srv, 'PUT', '/settings', { exclude: ['My_Lib', 'com.acme:*', 'github.com/acme/*', 'acme.core', 'Acme.*'] })).status, 200);
+  await upload(srv, '?service=app&version=1', cdx(['pkg:pypi/my-lib@1.0', 'pkg:maven/com.acme/web@1.0', 'pkg:golang/github.com/acme/tool@v1.0.0', 'pkg:nuget/Acme.Core@1.0.0', 'pkg:nuget/acme.web@1.0.0', 'pkg:pypi/requests@2.32.3']));
+  await turnOn(srv);
+  assert.deepEqual(s.asked, ['PyPI requests@2.32.3']);
+  await srv.app.close();
+});
+
+test('the first SBOM of an app is one alert, not one for each package', async () => {
+  const { srv } = await boot();
+  await report(srv, 'shop', [['express', '5.1.0']]);
+  await turnOn(srv);
+  await python(srv, 'orders', '1');
+  await upload(srv, '?service=orders&version=1', cdx(['pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1', 'pkg:pypi/pillow@9.0.0']));
+  await check(srv);
+  assert.deepEqual([alertsOf(srv).length, issues(srv).length], [1, 0]);
+  assert.match(alertsOf(srv)[0], /First check of what orders runs with: 2 packages have/);
+  // Something new in the same app is told by itself.
+  await upload(srv, '?service=orders&version=1', cdx(['pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1', 'pkg:pypi/pillow@9.0.0', 'pkg:nuget/Newtonsoft.Json@12.0.3']));
+  await check(srv);
+  assert.deepEqual([alertsOf(srv).length, issues(srv).length], [2, 1]);
+  assert.match(alertsOf(srv)[1], /Newtonsoft\.Json 12\.0\.3 in orders/);
   await srv.app.close();
 });

@@ -2,6 +2,24 @@
 
 Every release is tagged in git (`v0.1.0`, `v0.2.0`, …), and all packages in the repo share one version number.
 
+## v0.33.4
+
+Vulnerable packages for Python, Java, .NET and Go.
+
+### Added
+- **Apps on OpenTelemetry are checked too,** from an SBOM: a list of what is in an app or its image, which one step in CI sends for each version (`POST /v1/sbom?service=…&version=…`, with an ingest key). CycloneDX or SPDX as JSON, from Syft, Trivy, docker buildx or a CycloneDX plugin.
+- **Only what runs counts:** a version's packages are listed while that version is running, so a fix clears its row when it is live. A running version without an SBOM is named, and never counted as safe.
+- **Per language:** the version that fixes each package, in that language's own version order, the command to run and a prompt for your AI editor. PyPI, Maven, NuGet and Go records that repeat a GitHub advisory are listed once.
+- **Who brings a package in,** when the SBOM says.
+- **How to check it** in Security → Vulnerabilities, a **Fix with AI** button in Simple mode, and the CI step in Connect an app.
+
+### Changed
+- The first SBOM of an app is one alert with a summary, like a project's first check.
+- `/api/vulnerabilities` gives each package an `id` (`pypi:requests`; for npm it is the name), and `status` and `issue` take that id as `name`.
+- After the update, each stored advisory is read from OSV.dev once more.
+
+System packages of an image (Debian, Alpine) aren't checked. Ruby, PHP and Rust aren't either.
+
 ## v0.33.3
 
 Security in Simple mode, and no "all good" about what can't be seen.

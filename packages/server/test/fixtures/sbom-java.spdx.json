@@ -1,0 +1,97 @@
+{
+ "spdxVersion": "SPDX-2.3",
+ "dataLicense": "CC0-1.0",
+ "SPDXID": "SPDXRef-DOCUMENT",
+ "name": "app",
+ "packages": [
+  {
+   "name": "log4j-core",
+   "SPDXID": "SPDXRef-1",
+   "versionInfo": "2.14.1",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:x:x:1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1"
+    }
+   ]
+  },
+  {
+   "name": "spring-boot",
+   "SPDXID": "SPDXRef-2",
+   "versionInfo": "3.3.1",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:x:x:1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:maven/org.springframework.boot/spring-boot@3.3.1"
+    }
+   ]
+  },
+  {
+   "name": "openssl",
+   "SPDXID": "SPDXRef-3",
+   "versionInfo": "3.0.15-1~deb12u1",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:x:x:1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:deb/debian/openssl@3.0.15-1~deb12u1?arch=amd64&distro=debian-12"
+    }
+   ]
+  },
+  {
+   "name": "acme-core",
+   "SPDXID": "SPDXRef-4",
+   "versionInfo": "1.0.0",
+   "downloadLocation": "NOASSERTION",
+   "externalRefs": [
+    {
+     "referenceCategory": "SECURITY",
+     "referenceType": "cpe23Type",
+     "referenceLocator": "cpe:2.3:a:x:x:1:*:*:*:*:*:*:*"
+    },
+    {
+     "referenceCategory": "PACKAGE-MANAGER",
+     "referenceType": "purl",
+     "referenceLocator": "pkg:maven/com.acme/acme-core@1.0.0?repository_url=https%3A%2F%2Fnexus.acme.internal%2Frepo"
+    }
+   ]
+  },
+  {
+   "name": "app",
+   "SPDXID": "SPDXRef-Root",
+   "versionInfo": "1.0"
+  }
+ ],
+ "relationships": [
+  {
+   "spdxElementId": "SPDXRef-DOCUMENT",
+   "relatedSpdxElement": "SPDXRef-Root",
+   "relationshipType": "DESCRIBES"
+  },
+  {
+   "spdxElementId": "SPDXRef-1",
+   "relatedSpdxElement": "SPDXRef-2",
+   "relationshipType": "DEPENDENCY_OF"
+  }
+ ]
+}

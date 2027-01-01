@@ -260,6 +260,13 @@ CREATE TABLE IF NOT EXISTS package_checks (name TEXT NOT NULL, version TEXT NOT 
 CREATE TABLE IF NOT EXISTS advisories (id TEXT PRIMARY KEY, modified TEXT, data TEXT, ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS vulnerabilities (name TEXT NOT NULL, advisory TEXT NOT NULL, first_seen INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'open', PRIMARY KEY(name, advisory));
 CREATE TABLE IF NOT EXISTS vulnerability_issues (name TEXT PRIMARY KEY, issue_id INTEGER NOT NULL);
+-- 0.33.4: the version each instance runs, and the SBOMs uploaded from CI for an app's versions ('' = for any).
+CREATE TABLE IF NOT EXISTS app_versions (
+  service TEXT NOT NULL, env TEXT NOT NULL, instance TEXT NOT NULL, version TEXT NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY(service, env, instance)
+);
+CREATE TABLE IF NOT EXISTS sboms (
+  service TEXT NOT NULL, version TEXT NOT NULL, list TEXT NOT NULL, packages INTEGER NOT NULL, format TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(service, version)
+);
 
 -- Long-term roll-ups (see history.ts): hourly rows ('h'), merged into daily rows ('d') as they age.
 CREATE TABLE IF NOT EXISTS history (

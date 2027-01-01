@@ -58,6 +58,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret, onAttack }: { 
       ON CONFLICT(id) DO UPDATE SET last_seen = excluded.last_seen, environment = excluded.environment, sdk = excluded.sdk,
         node = excluded.node, frameworks = CASE WHEN excluded.frameworks = '[]' THEN services.frameworks ELSE excluded.frameworks END,
         instances = excluded.instances`),
+    appVersion: db.prepare(`INSERT INTO app_versions(service, env, instance, version, last_seen) VALUES(?, ?, ?, ?, ?)
+      ON CONFLICT(service, env, instance) DO UPDATE SET version = excluded.version, last_seen = excluded.last_seen WHERE excluded.version != version OR excluded.last_seen > last_seen + 60000`),
     trace: db.prepare(`INSERT INTO traces(trace_id, span_id, parent_span_id, service, version, instance, kind, name, method, route, path,
       status, duration, ts, user_id, failed, error_class, fingerprint, error_message, queue, queue_wait, attempt, sampled, data, env, tenant_id, rpc_code)
       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -157,6 +159,8 @@ export function createIngest(db: Db, { onNewErrorGroup, onSecret, onAttack }: { 
       for (const [k, t] of Object.entries(instances)) if (now - t > 86400000) delete instances[k];
       st.upsertService.run(service, now, now, str(svc.environment, 50), payload.sdk ? (payload.sdk.version ? `${payload.sdk.name}@${payload.sdk.version}` : String(payload.sdk.name)) : null,
         str(svc.node, 30), JSON.stringify(Array.isArray(svc.frameworks) ? svc.frameworks.slice(0, 20) : []), JSON.stringify(instances));
+      // 0.33.4: which version runs where, for the SBOM of that version. Written once a minute, and when it changes.
+      st.appVersion.run(service, str(svc.environment, 50) ?? '', instance ?? '', str(svc.version, 100) ?? '', now);
       for (const d of list(svc.databases).slice(0, 50)) {
         const x = (d || {}) as unknown as Record<string, unknown>;
         const system = str(x.system, 30), dbVersion = str(x.version, 40);

@@ -2,8 +2,9 @@
 // every dashboard view has something to show. Payloads use the SDK wire types
 // and go through the same ingest path as live telemetry.
 import crypto from 'node:crypto';
-import { DEMO_ADVISORIES, DEMO_NODE_ADVISORIES, DEMO_NODE_SCHEDULE, DEMO_PACKAGES, demoReport } from './seed-vulnerabilities.js';
-import { seedVulnerabilities, vulnConfig } from './vulnerabilities.js';
+import { DEMO_ADVISORIES, DEMO_NODE_ADVISORIES, DEMO_NODE_SCHEDULE, DEMO_PACKAGES, DEMO_SBOM, demoReport } from './seed-vulnerabilities.js';
+import { readSbom } from './sbom.js';
+import { recordSbom, seedVulnerabilities, vulnConfig } from './vulnerabilities.js';
 import type { IngestPayload, StackFrame, WireError, WireSpan, WireTrace, SpanKind, CaptureData, WireDatabase } from '@obzerver/node/protocol';
 import type { Ingest } from './ingest.js';
 import { VERSION } from './version.js';
@@ -1425,6 +1426,7 @@ export function seedConfig(db: Db): void {
     }
   }
   // 0.33.2: known vulnerabilities in the demo's packages. Its data comes with it: a demo calls nobody.
+  if (!getSetting(db, 'vuln_check')) recordSbom(db, DEMO_SBOM, readSbom({ bomFormat: 'CycloneDX', specVersion: '1.6', components: DEMO_SBOM.purls.map((purl) => ({ purl })) }));
   if (!getSetting(db, 'vuln_check')) seedVulnerabilities(db, vulnConfig({}), { advisories: DEMO_ADVISORIES, node: DEMO_NODE_ADVISORIES, schedule: DEMO_NODE_SCHEDULE });
   // Features' own demo data (0.28.1: Obzerver Plus's SQL Server, from the blocking and deadlocks generated above).
   for (const f of FEATURES) f.seed?.(db, { now: Date.now(), blocking: blockingScenarios, deadlocks: deadlockScenarios });

@@ -1,4 +1,4 @@
-// 0.33.2: the Vulnerabilities tab of Security: packages the apps have loaded, right now, that have a known vulnerability.
+// 0.33.2: the Vulnerabilities tab of Security: packages the apps run with, right now, that have a known vulnerability.
 // One row is one package to upgrade. The check calls OSV.dev, so it is asked for here before it is made.
 import { useState, useLayoutEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -14,13 +14,14 @@ import { Ago, Card, CopyButton, Empty, ErrorBox, Field, HoverTip, Modal, Seg, Sp
 type Severity = 'critical' | 'high' | 'moderate' | 'low' | 'unknown';
 interface Finding { id: string; cve: string | null; severity: Severity; cwe?: string[]; cvss?: number; exploit?: 'attacked' | 'poc'; summary: string; url: string; published: number | null; fixed: string | null; fixedIn: string[]; versions: string[]; status: 'open' | 'ignored'; firstSeen: number | null }
 interface Pkg {
-  name: string; kind: 'npm' | 'node'; severity: Severity; status: 'open' | 'ignored'; versions: string[]; targets: Array<{ version: string; upgrade: string | null }>; major: boolean; malicious: boolean; unfixed: number;
-  findings: Finding[]; apps: Array<{ service: string; env: string | null; instances: number; via: string[]; version: string; path: string[] }>; firstSeen: number | null; issueId: number | null; advice: string; command: string | null; fixPrompt: string | null;
+  id: string; name: string; kind: 'npm' | 'node' | 'pypi' | 'maven' | 'nuget' | 'go'; severity: Severity; status: 'open' | 'ignored'; versions: string[]; targets: Array<{ version: string; upgrade: string | null }>; major: boolean; malicious: boolean; unfixed: number;
+  findings: Finding[]; apps: Array<{ service: string; env: string | null; instances: number; via: string[]; from: 'loaded' | 'installed'; version: string; path: string[] }>; firstSeen: number | null; issueId: number | null; advice: string; command: string | null; fixPrompt: string | null;
 }
-interface Blind { service: string; why: 'old-sdk' | 'otel' | 'imports' | 'not-yet' }
+interface Blind { service: string; why: 'old-sdk' | 'otel' | 'imports' | 'not-yet' | 'no-sbom'; version?: string }
+interface Upload { service: string; version: string | null; code: string; prompt: string }
 interface View {
   check: { on: boolean; demo: boolean; mode: 'ask' | 'on' | 'off'; exclude: string[]; ok: number | null; error: string | null; packages: number; checking: boolean; host: string };
-  packages: Pkg[]; open: number; apps: number; loaded: number; blind: Blind[];
+  packages: Pkg[]; open: number; apps: number; loaded: number; installed: number; blind: Blind[]; upload: Upload | null;
 }
 
 const LEVELS: Severity[] = ['critical', 'high', 'moderate', 'low', 'unknown'];
@@ -39,6 +40,8 @@ const tally = (fs: Array<{ severity: Severity }>) => LEVELS.map((s) => [s, fs.fi
 
 
 const title = (p: Pkg) => (p.kind === 'node' ? 'Node.js' : p.name);
+/** npm is what most rows are: only the others say their language. */
+const LANGUAGE: Partial<Record<Pkg['kind'], string>> = { pypi: 'Python', maven: 'Java', nuget: '.NET', go: 'Go' };
 const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
 
 /** Asked once, before anything is sent: what is checked, what leaves the server, and one button. */
@@ -54,9 +57,9 @@ export function TurnOnCheck({ view, onDone, onDismiss }: { view: Pick<View, 'che
       <div className="flex items-start gap-3.5">
         <PackageSearch size={20} className="shrink-0 mt-0.5 text-brand" />
         <div className="flex-1 min-w-0 flex flex-col gap-2.5 text-[13px] leading-relaxed">
-          <div className="text-[14px] font-semibold text-ink">Check the packages your apps load for known vulnerabilities</div>
+          <div className="text-[14px] font-semibold text-ink">Check the packages your apps run with for known vulnerabilities</div>
           <div className="text-ink2">
-            {view.loaded > 0 ? <>Your {view.apps === 1 ? 'app has' : `${view.apps} apps have`} <b className="text-ink">{plural(view.loaded, 'package')}</b> loaded right now. </> : null}
+            {view.loaded > 0 ? <>Your {view.apps === 1 ? 'app has' : `${view.apps} apps have`} <b className="text-ink">{plural(view.loaded, 'package')}</b> running right now. </> : null}
             This looks at what really runs, not at what a lockfile lists, and says what to upgrade and to which version. The Node.js version is checked too.
           </div>
           <div className="text-ink2">
@@ -77,7 +80,8 @@ export function TurnOnCheck({ view, onDone, onDismiss }: { view: Pick<View, 'che
 
 const WHY: Record<Blind['why'], string> = {
   'old-sdk': 'needs @obzerver/node 0.33.2 or later',
-  otel: 'reports over OpenTelemetry, which doesn\'t say which packages are loaded',
+  otel: 'reports over OpenTelemetry, which doesn\'t say which packages it uses: send its SBOM from CI',
+  'no-sbom': 'runs a version whose SBOM wasn\'t sent',
   imports: 'runs a Node.js version older than 22.15, where some packages loaded with import don\'t show',
   'not-yet': 'hasn\'t reported its packages yet (a few seconds after it starts, unless they are turned off in the SDK)',
 };
@@ -89,6 +93,7 @@ export function Vulnerabilities() {
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set([sp.get('package')].filter((x): x is string => !!x)));
   const [busy, setBusy] = useState(false);
   const [settings, setSettings] = useState(false);
+  const [how, setHow] = useState(false);
   const { data, error, reload } = useApi<View>(`/api/vulnerabilities${win.q({})}`, [win.tick]);
   // The address keeps the last one opened, so a link (from an alert, an issue) opens it.
   const toggle = (name: string) => {
@@ -111,7 +116,9 @@ export function Vulnerabilities() {
   const fixable = fixes.filter((f) => f.fixedIn.length).length;
   const groups = tally(rows).filter(([, n]) => n);
   // Nothing in view can say what it loads (Python, .NET, Go): never a green "none found" for those.
-  const otelOnly = !data.apps && data.blind.length > 0 && data.blind.every((b) => b.why === 'otel');
+  const otelOnly = !data.apps && data.blind.length > 0 && data.blind.every((b) => b.why === 'otel' || b.why === 'no-sbom');
+  // Said on the page, not only in the footer: these can be checked, and it takes one step in CI.
+  const unsent = data.blind.filter((b) => b.why === 'otel' || b.why === 'no-sbom');
   return (
     <>
       {c.error && (
@@ -137,18 +144,26 @@ export function Vulnerabilities() {
         </div>
       </div>
 
+      {unsent.length > 0 && data.upload && !(otelOnly && !rows.length) && (
+        <div className="rounded-xl border border-line px-4 py-2.5 flex items-center gap-x-3 gap-y-2 flex-wrap text-[13px]">
+          <PackageSearch size={15} className="shrink-0 text-mute" />
+          <span className="flex-1 min-w-[220px] text-ink2"><b className="font-semibold text-ink">{unsent.slice(0, 3).map((b) => (b.version ? `${b.service} ${b.version}` : b.service)).join(', ')}{unsent.length > 3 ? ` and ${unsent.length - 3} more` : ''}</b> {unsent.length === 1 ? 'isn\'t' : 'aren\'t'} checked: we don't know which packages {unsent.length === 1 ? 'it uses' : 'they use'}.</span>
+          <button className="btn h-7" onClick={() => setHow(true)}>How to check {unsent.length === 1 ? 'it' : 'them'}</button>
+        </div>
+      )}
       {rows.length ? groups.map(([s], i) => <Section key={`${status}${s}`} labels={i === 0} severity={s} rows={rows.filter((p) => p.severity === s)} open={open} toggle={toggle} onChanged={changed} />)
         : <Card>{(c.ok && data.apps > 0) || status === 'ignored' ? (
               <Empty title={status === 'ignored' ? 'Nothing is ignored' : data.blind.length ? 'No known vulnerabilities in the apps we can check' : 'No known vulnerabilities'} icon={<ShieldCheck size={20} className="text-[#3fb68b]" />}>
-                {status === 'ignored' ? 'Vulnerabilities you decide not to act on are kept here.' : <>None of the {plural(data.loaded, 'package')} loaded in {plural(data.apps, 'app')} has one. New ones are published every day: everything is checked again every 6 hours.{data.blind.length > 0 && ` Not${data.blind.every((b) => b.why === 'imports') ? ' fully' : ''} checked: ${data.blind.map((b) => b.service).join(', ')}.`}</>}
+                {status === 'ignored' ? 'Vulnerabilities you decide not to act on are kept here.' : <>None of the {plural(data.loaded, 'package')} in {plural(data.apps, 'app')} has one. New ones are published every day: everything is checked again every 6 hours.{data.blind.length > 0 && ` Not${data.blind.every((b) => b.why === 'imports') ? ' fully' : ''} checked: ${data.blind.map((b) => b.service).join(', ')}.`}</>}
               </Empty>
-            ) : <Empty title={data.loaded ? 'Not checked yet' : otelOnly ? 'We can\'t check these apps' : 'No packages reported yet'} icon={<PackageSearch size={20} />}>{otelOnly ? `${data.blind.map((b) => b.service).join(', ')} ${data.blind.length === 1 ? 'reports' : 'report'} over OpenTelemetry, which doesn't say which packages are loaded. This works for Node.js apps with @obzerver/node.` : data.loaded ? 'The first check hasn\'t gone through.' : 'Apps report what they have loaded a few seconds after they start, from @obzerver/node 0.33.2.'}</Empty>}</Card>}
+            ) : <Empty title={data.loaded ? 'Not checked yet' : otelOnly ? `We can't check ${data.blind.length === 1 ? data.blind[0].service : 'these apps'} yet` : 'No packages reported yet'} icon={<PackageSearch size={20} />}>{otelOnly ? <>OpenTelemetry doesn't say which packages an app uses. Your build can: it sends {data.blind.length === 1 ? 'its' : 'their'} SBOM, a list of what is inside.<span className="flex justify-center mt-3.5"><button className="btn btn-primary" onClick={() => setHow(true)}>How to check {data.blind.length === 1 ? 'it' : 'them'}</button></span></> : data.loaded ? 'The first check hasn\'t gone through.' : 'Node.js apps report what they load a few seconds after they start (@obzerver/node 0.33.2 or later). For other languages, CI sends an SBOM.'}</Empty>}</Card>}
 
       <div className="text-mute text-[12px] flex flex-wrap gap-x-2 gap-y-1">
-        <span>{plural(data.loaded, 'package')} loaded in {plural(data.apps, 'app')}</span><span aria-hidden>·</span>
-        {data.blind.length > 0 && <><HoverTip tip={<span className="flex flex-col gap-1">{data.blind.map((b) => <span key={b.service}><b>{b.service}</b> {WHY[b.why]}.</span>)}</span>}><span className="text-ink2">{plural(data.blind.length, 'app')} not {data.blind.every((b) => b.why === 'imports') ? 'fully ' : ''}covered</span></HoverTip><span aria-hidden>·</span></>}
+        <span>{plural(data.loaded, 'package')} in {plural(data.apps, 'app')}{data.installed > 0 && <>, <HoverTip tip="From the SBOM of the version that runs: installed, and maybe never loaded. The others were seen being loaded."><span className="text-ink2">{num(data.installed)} from SBOMs</span></HoverTip></>}</span><span aria-hidden>·</span>
+        {data.blind.length > 0 && <><HoverTip tip={<span className="flex flex-col gap-1">{data.blind.map((b) => <span key={b.service}><b>{b.service}</b>{b.version ? ` ${b.version}` : ''} {WHY[b.why]}.</span>)}</span>}><span className="text-ink2">{plural(data.blind.length, 'app')} not {data.blind.every((b) => b.why === 'imports') ? 'fully ' : ''}covered</span></HoverTip><span aria-hidden>·</span></>}
         <HoverTip tip="A row goes away by itself when no running instance loads the old version. Whether your code reaches the vulnerable part isn't known: read the advisory. Packages bundled into your build, as Next.js and esbuild do, don't show."><span className="text-ink2">How to read this</span></HoverTip>
       </div>
+      {how && data.upload && <SendSbom u={data.upload} onClose={() => setHow(false)} />}
       {settings && <CheckSettings check={c} onClose={() => setSettings(false)} onChanged={changed} />}
     </>
   );
@@ -169,7 +184,7 @@ function Section({ severity, labels, rows, open, toggle, onChanged }: { severity
   const [n, setN] = useState(PAGE);
   const sorted = [...rows].sort((a, b) => Number(a.status === 'ignored') - Number(b.status === 'ignored') || urgency(b) - urgency(a));
   // One opened by a link is shown even past the first page.
-  const count = Math.max(n, sorted.reduce((m, p, i) => (open.has(p.name) ? Math.max(m, i + 1) : m), 0));
+  const count = Math.max(n, sorted.reduce((m, p, i) => (open.has(p.id) ? Math.max(m, i + 1) : m), 0));
   return (
     <section className="@container flex flex-col gap-2" aria-label={LOOK[severity].label}>
       <div className={`grid items-baseline gap-x-3.5 px-4 ${COLS}`}>
@@ -178,7 +193,7 @@ function Section({ severity, labels, rows, open, toggle, onChanged }: { severity
         {labels && <><span className="hidden @3xl:block text-right text-[11.5px] text-mute">Runs in</span><span className="hidden @3xl:block text-right text-[11.5px] text-mute">Found</span></>}
       </div>
       <div className="card overflow-hidden">
-        {sorted.slice(0, count).map((p) => <Row key={p.name} p={p} open={open.has(p.name)} onToggle={() => toggle(p.name)} onChanged={onChanged} />)}
+        {sorted.slice(0, count).map((p) => <Row key={p.id} p={p} open={open.has(p.id)} onToggle={() => toggle(p.id)} onChanged={onChanged} />)}
         {rows.length > count && <button className="w-full h-10 text-[12.5px] text-ink2 hover:text-ink hover:bg-[#1a1a23] cursor-pointer" onClick={() => setN(count + PAGE)}>Show {Math.min(PAGE, rows.length - count)} more</button>}
       </div>
     </section>
@@ -235,7 +250,7 @@ function About({ text, exploit }: { text?: string; exploit: string | null }) {
 }
 
 function Row({ p, open, onToggle, onChanged }: { p: Pkg; open: boolean; onToggle: () => void; onChanged: () => void }) {
-  const id = `pkg-${p.name.replace(/[^\w-]/g, '_')}`;
+  const id = `pkg-${p.id.replace(/[^\w-]/g, '_')}`;
   const list = p.findings.filter((f) => f.status === p.status);
   const exploit = list.some((f) => f.exploit === 'attacked') ? 'used in attacks' : list.some((f) => f.exploit) ? 'exploit' : null;
   // Everything on the row sits on the first line's baseline, whatever its font and size.
@@ -244,7 +259,7 @@ function Row({ p, open, onToggle, onChanged }: { p: Pkg; open: boolean; onToggle
       <button type="button" aria-expanded={open} aria-controls={id} onClick={onToggle}
         className={`w-full text-left grid items-baseline ${COLS} gap-x-3.5 gap-y-1 px-4 py-3 cursor-pointer hover:bg-[#1a1a23] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand text-[13px] leading-5`}>
         <ChevronRight size={14} className={`text-mute self-start mt-[3px] transition-transform ${open ? 'rotate-90' : ''}`} />
-        <span className="min-w-0"><span className="block font-semibold truncate">{title(p)}</span><span className="block mt-1"><Counts findings={list} /></span></span>
+        <span className="min-w-0"><span className="block font-semibold truncate" title={title(p)}>{title(p)}</span><span className="flex items-center gap-2 mt-1"><Counts findings={list} />{LANGUAGE[p.kind] && <span className="text-[11px] leading-[18px] text-mute whitespace-nowrap">{LANGUAGE[p.kind]}</span>}</span></span>
         <span className="@3xl:hidden text-[12px] text-mute whitespace-nowrap"><Ago ts={p.firstSeen} /></span>
         <span className="col-start-2 col-span-2 @3xl:col-start-auto @3xl:col-span-1"><Jump p={p} /></span>
         <span className="col-start-2 col-span-2 @3xl:col-start-auto @3xl:col-span-1 min-w-0"><About text={list[0]?.summary} exploit={exploit} /></span>
@@ -263,8 +278,8 @@ function Detail({ p, onChanged }: { p: Pkg; onChanged: () => void }) {
   const link = useLinkQS();
   const [busy, setBusy] = useState(false);
   const [all, setAll] = useState(false);
-  const set = async (status: 'open' | 'ignored', advisories?: string[]) => { await api('/api/vulnerabilities/status', { method: 'POST', json: { name: p.name, status, ...(advisories ? { advisories } : {}) } }); onChanged(); };
-  const issue = async () => { setBusy(true); try { const r = await api<{ id: number }>('/api/vulnerabilities/issue', { method: 'POST', json: { name: p.name } }); onChanged(); nav(link(`/issues/${r.id}`)); } finally { setBusy(false); } };
+  const set = async (status: 'open' | 'ignored', advisories?: string[]) => { await api('/api/vulnerabilities/status', { method: 'POST', json: { name: p.id, status, ...(advisories ? { advisories } : {}) } }); onChanged(); };
+  const issue = async () => { setBusy(true); try { const r = await api<{ id: number }>('/api/vulnerabilities/issue', { method: 'POST', json: { name: p.id } }); onChanged(); nav(link(`/issues/${r.id}`)); } finally { setBusy(false); } };
   const openOnes = p.findings.filter((f) => f.status === 'open').length;
   const list = all ? p.findings : p.findings.slice(0, 5);
   return (
@@ -284,17 +299,17 @@ function Detail({ p, onChanged }: { p: Pkg; onChanged: () => void }) {
           </div>
         </div>
         {p.command && <div className="flex items-center gap-2"><div className="code flex-1 min-w-0 !py-1.5">{p.command}</div><CopyButton text={p.command} className="btn h-7" icon={<Copy size={12} />} /></div>}
-        <ChangedBy key={p.status} target={`vulnerability:${p.name}`} />
+        <ChangedBy key={p.status} target={`vulnerability:${p.id}`} />
       </div>
 
       <div>
-        <Head>{p.kind === 'node' ? 'Running in' : 'Introduced through'}</Head>
+        <Head>{p.kind === 'node' || p.apps.every((a) => a.path.length < 2 && !a.via.length) ? 'Running in' : 'Introduced through'}</Head>
         <div className="flex flex-col gap-1.5">
           {p.apps.slice(0, 10).map((a) => (
             <div key={`${a.service}${a.env}${a.version}`} className="flex items-baseline gap-x-1.5 gap-y-1 flex-wrap leading-5">
               <span className="font-medium">{a.service}</span>
               {(a.path.length ? a.path : [a.version]).map((x, i, xs) => <span key={x} className="inline-flex items-baseline gap-1.5"><ChevronRight size={12} className="text-mute self-center" /><span className="mono" style={{ color: i === xs.length - 1 ? LOOK[p.severity].color : 'var(--color-ink2)' }}>{x}</span></span>)}
-              <span className="text-mute ml-1">{[a.env, plural(a.instances, 'instance')].filter(Boolean).join(' · ')}</span>
+              <span className="text-mute ml-1">{[a.env, plural(a.instances, 'instance')].filter(Boolean).join(' · ')}{a.from === 'installed' && <> · <HoverTip tip="From the SBOM of the version that runs. It is installed there; whether the app loads it isn't known."><span>installed</span></HoverTip></>}</span>
             </div>
           ))}
           {p.apps.length > 10 && <span className="text-mute">and {p.apps.length - 10} more</span>}
@@ -336,6 +351,24 @@ function Vulnerability({ f, only, onSet }: { f: Finding; only: boolean; onSet: (
 }
 const FixedIn = ({ f }: { f: Finding }) => (f.fixedIn.length ? <span><span className="text-mute">Fixed in </span><span className="mono" style={{ color: '#5fc9a3' }}>{f.fixedIn.join(', ')}</span></span> : <span className="text-mute">No fix yet</span>);
 
+/** One step in CI, for apps whose SDK doesn't say what they use. */
+function SendSbom({ u, onClose }: { u: Upload; onClose: () => void }) {
+  return (
+    <Modal open wide onClose={onClose} title={`Check what ${u.service} is built with`}>
+      <div className="flex flex-col gap-3.5 text-[13px] leading-relaxed">
+        <p className="text-ink2">Its OpenTelemetry SDK doesn't say which packages it uses, but your build can. An <b className="text-ink">SBOM</b> is a list of everything in an app or its image; <a className="link" href="https://github.com/anchore/syft" target="_blank" rel="noreferrer">Syft</a> writes one for Python, Java, .NET and Go. Add this to CI, and each version is checked while it runs.</p>
+        <pre className="code !whitespace-pre-wrap break-words">{u.code}</pre>
+        <ul className="text-ink2 list-disc pl-5 flex flex-col gap-1">
+          <li><span className="mono text-ink">$VERSION</span> is what the app reports as <span className="mono">service.version</span>{u.version ? <>. Now it reports <span className="mono text-ink">{u.version}</span></> : <>: set <span className="mono">OTEL_RESOURCE_ATTRIBUTES=service.version=…</span> where it starts</>}.</li>
+          <li><span className="mono text-ink">$OBZERVER_KEY</span> is an ingest key, the kind your app already uses.</li>
+          <li>Trivy, docker buildx and the CycloneDX plugins work too: any CycloneDX or SPDX file, as JSON.</li>
+        </ul>
+        <div className="flex items-center gap-2 flex-wrap"><FixWithAi prompt={u.prompt} small /><CopyButton text={u.code} className="btn h-7" label="Copy the commands" icon={<Copy size={12} />} /><a className="btn h-7" href="https://github.com/Obzerver-io/obzerver/blob/main/docs/security.md#python-java-net-and-go" target="_blank" rel="noreferrer"><ExternalLink size={12} />Guide</a></div>
+      </div>
+    </Modal>
+  );
+}
+
 function CheckSettings({ check, onClose, onChanged }: { check: View['check']; onClose: () => void; onChanged: () => void }) {
   const [names, setNames] = useState(check.exclude.join('\n'));
   const [error, setError] = useState<Error | null>(null);
@@ -343,7 +376,7 @@ function CheckSettings({ check, onClose, onChanged }: { check: View['check']; on
   return (
     <Modal open onClose={onClose} title="The check for known vulnerabilities">
       <div className="flex flex-col gap-4 text-[13px]">
-        <Field label="Never send these package names" hint="One per line; @acme/* for a whole scope. Packages marked private, or published to a registry of your own, are already left out by the SDK.">
+        <Field label="Never send these package names" hint="One per line; @acme/* for a whole scope. Packages marked private, or published to a registry of your own, are already left out by the SDK. An SBOM doesn't always say which ones are: list yours here.">
           <textarea className="input mono w-full min-h-[96px] py-2" value={names} onChange={(e) => setNames(e.target.value)} placeholder={'@acme/*\ninternal-lib'} spellCheck={false} />
         </Field>
         {error && <ErrorBox error={error} />}

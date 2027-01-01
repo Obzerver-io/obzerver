@@ -1,0 +1,31 @@
+{
+ "id": "PYSEC-2023-74",
+ "modified": "2026-01-01T00:00:00Z",
+ "aliases": [
+  "CVE-2023-32681",
+  "GHSA-j8r2-6x86-q33q"
+ ],
+ "summary": "",
+ "published": "2023-05-26T18:15:00Z",
+ "affected": [
+  {
+   "package": {
+    "ecosystem": "PyPI",
+    "name": "requests"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "2.3.0"
+      },
+      {
+       "fixed": "2.31.0"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -471,8 +471,8 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
     const services = [...new Set(p.apps.map((a) => a.service))];
     const r = db.run(`INSERT INTO issues(title, status, severity, description, source_type, source_ref, service, created, updated, timeline) VALUES(?, 'open', ?, ?, 'vulnerability', ?, ?, ?, ?, ?)`,
       (p.malicious ? `Remove ${packageTitle(p)}` : p.upgrade ? `Upgrade ${packageTitle(p)} to ${p.upgrade}` : `Known vulnerability in ${packageTitle(p)}`).slice(0, 200), p.severity === 'critical' ? 'critical' : p.severity === 'high' ? 'high' : 'medium',
-      `${p.advice}\n\nRunning now in ${p.apps.map((a) => `${a.service}${a.env ? ` (${a.env})` : ''} ${a.version}`).slice(0, 20).join(', ')}.\n\n${lines.join('\n')}`, p.name, services.length === 1 ? services[0] : null, now, now, JSON.stringify([{ ts: now, text: note }]));
-    linkVulnIssue(db, p.name, Number(r.lastId));
+      `${p.advice}\n\nRunning now in ${p.apps.map((a) => `${a.service}${a.env ? ` (${a.env})` : ''} ${a.version}`).slice(0, 20).join(', ')}.\n\n${lines.join('\n')}`, p.id, services.length === 1 ? services[0] : null, now, now, JSON.stringify([{ ts: now, text: note }]));
+    linkVulnIssue(db, p.id, Number(r.lastId));
     onIssueOpened?.(Number(r.lastId));
     return Number(r.lastId);
   }
@@ -480,17 +480,16 @@ export function createAlerts(db: Db, { publicUrl, log, onIssueOpened, mailDb, en
   async function onVulnerability(e: VulnEvent): Promise<void> {
     const now = Date.now();
     const tell: Array<{ msg: string; apps: string[]; n: number; path: string }> = [];
-    if (e.kind === 'first') {
-      const names = e.packages.slice(0, 4).map(packageTitle);
-      tell.push({ msg: `First check of what your apps load: ${e.packages.length} package${e.packages.length === 1 ? ' has' : 's have'} a critical or high known vulnerability (${names.join(', ')}${e.packages.length > 4 ? ` and ${e.packages.length - 4} more` : ''}). From now on each new one gets its own alert and issue.`,
-        apps: e.packages.flatMap((p) => p.apps.map((a) => a.service)), n: e.packages.length, path: '/security?tab=vulnerabilities' });
-    } else {
-      for (const { pkg, news } of e.found) {
-        const open = news.filter((x) => x.status === 'open');
-        if (!open.length) continue;
-        vulnerabilityIssue(pkg, open, 'Opened automatically: a package your apps load has a known vulnerability');
-        tell.push({ msg: describeVulnerability(pkg, open), apps: pkg.apps.map((a) => a.service), n: open.length, path: `/security?tab=vulnerabilities&package=${encodeURIComponent(pkg.name)}` });
-      }
+    if (e.first) {
+      const ps = e.first.packages, names = ps.slice(0, 4).map(packageTitle);
+      tell.push({ msg: `First check of what ${e.first.apps ? `${e.first.apps.slice(0, 4).join(', ')}${e.first.apps.length > 4 ? ` and ${e.first.apps.length - 4} more` : ''} ${e.first.apps.length > 1 ? 'run' : 'runs'} with` : 'your apps load'}: ${ps.length} package${ps.length === 1 ? ' has' : 's have'} a critical or high known vulnerability (${names.join(', ')}${ps.length > 4 ? ` and ${ps.length - 4} more` : ''}). From now on each new one gets its own alert and issue.`,
+        apps: ps.flatMap((p) => p.apps.map((a) => a.service)), n: ps.length, path: '/security?tab=vulnerabilities' });
+    }
+    for (const { pkg, news } of e.found) {
+      const open = news.filter((x) => x.status === 'open');
+      if (!open.length) continue;
+      vulnerabilityIssue(pkg, open, 'Opened automatically: a package your apps run with has a known vulnerability');
+      tell.push({ msg: describeVulnerability(pkg, open), apps: pkg.apps.map((a) => a.service), n: open.length, path: `/security?tab=vulnerabilities&package=${encodeURIComponent(pkg.id)}` });
     }
     for (const t of tell) {
       for (const rule of loadRules().filter((r) => r.type === 'vulnerability')) {

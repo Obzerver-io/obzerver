@@ -1,0 +1,321 @@
+{
+ "components": [
+  {
+   "bom-ref": "Jinja2==3.1.2",
+   "name": "Jinja2",
+   "purl": "pkg:pypi/jinja2@3.1.2",
+   "type": "library",
+   "version": "3.1.2"
+  },
+  {
+   "bom-ref": "MarkupSafe==3.0.4",
+   "name": "MarkupSafe",
+   "purl": "pkg:pypi/markupsafe@3.0.4",
+   "type": "library",
+   "version": "3.0.4"
+  },
+  {
+   "bom-ref": "PyYAML==6.0.2",
+   "name": "PyYAML",
+   "purl": "pkg:pypi/pyyaml@6.0.2",
+   "type": "library",
+   "version": "6.0.2"
+  },
+  {
+   "bom-ref": "annotated-types==0.9.0",
+   "name": "annotated-types",
+   "purl": "pkg:pypi/annotated-types@0.9.0",
+   "type": "library",
+   "version": "0.9.0"
+  },
+  {
+   "bom-ref": "anyio==4.17.0",
+   "name": "anyio",
+   "purl": "pkg:pypi/anyio@4.17.0",
+   "type": "library",
+   "version": "4.17.0"
+  },
+  {
+   "bom-ref": "certifi==2026.11.20",
+   "name": "certifi",
+   "purl": "pkg:pypi/certifi@2026.11.20",
+   "type": "library",
+   "version": "2026.11.20"
+  },
+  {
+   "bom-ref": "charset-normalizer==3.5.3",
+   "name": "charset-normalizer",
+   "purl": "pkg:pypi/charset-normalizer@3.5.3",
+   "type": "library",
+   "version": "3.5.3"
+  },
+  {
+   "bom-ref": "fastapi==0.115.0",
+   "name": "fastapi",
+   "purl": "pkg:pypi/fastapi@0.115.0",
+   "type": "library",
+   "version": "0.115.0"
+  },
+  {
+   "bom-ref": "idna==3.22",
+   "name": "idna",
+   "purl": "pkg:pypi/idna@3.22",
+   "type": "library",
+   "version": "3.22"
+  },
+  {
+   "bom-ref": "pip==26.3",
+   "name": "pip",
+   "purl": "pkg:pypi/pip@26.3",
+   "type": "library",
+   "version": "26.3"
+  },
+  {
+   "bom-ref": "pydantic==2.14.4",
+   "name": "pydantic",
+   "purl": "pkg:pypi/pydantic@2.14.4",
+   "type": "library",
+   "version": "2.14.4"
+  },
+  {
+   "bom-ref": "pydantic_core==2.50.5",
+   "name": "pydantic_core",
+   "purl": "pkg:pypi/pydantic-core@2.50.5",
+   "type": "library",
+   "version": "2.50.5"
+  },
+  {
+   "bom-ref": "requests==2.30.0",
+   "name": "requests",
+   "purl": "pkg:pypi/requests@2.30.0",
+   "type": "library",
+   "version": "2.30.0"
+  },
+  {
+   "bom-ref": "starlette==0.38.6",
+   "name": "starlette",
+   "purl": "pkg:pypi/starlette@0.38.6",
+   "type": "library",
+   "version": "0.38.6"
+  },
+  {
+   "bom-ref": "typing-inspection==0.4.5",
+   "name": "typing-inspection",
+   "purl": "pkg:pypi/typing-inspection@0.4.5",
+   "type": "library",
+   "version": "0.4.5"
+  },
+  {
+   "bom-ref": "typing_extensions==4.16.0",
+   "name": "typing_extensions",
+   "purl": "pkg:pypi/typing-extensions@4.16.0",
+   "type": "library",
+   "version": "4.16.0"
+  },
+  {
+   "bom-ref": "urllib3==2.8.1",
+   "name": "urllib3",
+   "purl": "pkg:pypi/urllib3@2.8.1",
+   "type": "library",
+   "version": "2.8.1"
+  }
+ ],
+ "dependencies": [
+  {
+   "dependsOn": [
+    "MarkupSafe==3.0.4"
+   ],
+   "ref": "Jinja2==3.1.2"
+  },
+  {
+   "ref": "MarkupSafe==3.0.4"
+  },
+  {
+   "ref": "PyYAML==6.0.2"
+  },
+  {
+   "ref": "annotated-types==0.9.0"
+  },
+  {
+   "dependsOn": [
+    "idna==3.22",
+    "typing_extensions==4.16.0"
+   ],
+   "ref": "anyio==4.17.0"
+  },
+  {
+   "ref": "certifi==2026.11.20"
+  },
+  {
+   "ref": "charset-normalizer==3.5.3"
+  },
+  {
+   "dependsOn": [
+    "Jinja2==3.1.2",
+    "PyYAML==6.0.2",
+    "pydantic==2.14.4",
+    "starlette==0.38.6",
+    "typing_extensions==4.16.0"
+   ],
+   "ref": "fastapi==0.115.0"
+  },
+  {
+   "ref": "idna==3.22"
+  },
+  {
+   "ref": "pip==26.3"
+  },
+  {
+   "dependsOn": [
+    "annotated-types==0.9.0",
+    "pydantic_core==2.50.5",
+    "typing-inspection==0.4.5",
+    "typing_extensions==4.16.0"
+   ],
+   "ref": "pydantic==2.14.4"
+  },
+  {
+   "dependsOn": [
+    "typing_extensions==4.16.0"
+   ],
+   "ref": "pydantic_core==2.50.5"
+  },
+  {
+   "dependsOn": [
+    "certifi==2026.11.20",
+    "charset-normalizer==3.5.3",
+    "idna==3.22",
+    "urllib3==2.8.1"
+   ],
+   "ref": "requests==2.30.0"
+  },
+  {
+   "dependsOn": [
+    "Jinja2==3.1.2",
+    "PyYAML==6.0.2",
+    "anyio==4.17.0",
+    "typing_extensions==4.16.0"
+   ],
+   "ref": "starlette==0.38.6"
+  },
+  {
+   "dependsOn": [
+    "typing_extensions==4.16.0"
+   ],
+   "ref": "typing-inspection==0.4.5"
+  },
+  {
+   "ref": "typing_extensions==4.16.0"
+  },
+  {
+   "ref": "urllib3==2.8.1"
+  }
+ ],
+ "metadata": {
+  "tools": {
+   "components": [
+    {
+     "description": "CycloneDX Software Bill of Materials (SBOM) generator for Python projects and environments",
+     "externalReferences": [
+      {
+       "type": "build-system",
+       "url": "https://github.com/CycloneDX/cyclonedx-python/actions"
+      },
+      {
+       "type": "distribution",
+       "url": "https://pypi.org/project/cyclonedx-bom/"
+      },
+      {
+       "type": "documentation",
+       "url": "https://cyclonedx-bom-tool.readthedocs.io/"
+      },
+      {
+       "type": "issue-tracker",
+       "url": "https://github.com/CycloneDX/cyclonedx-python/issues"
+      },
+      {
+       "type": "license",
+       "url": "https://github.com/CycloneDX/cyclonedx-python/blob/main/LICENSE"
+      },
+      {
+       "type": "release-notes",
+       "url": "https://github.com/CycloneDX/cyclonedx-python/blob/main/CHANGELOG.md"
+      },
+      {
+       "type": "vcs",
+       "url": "https://github.com/CycloneDX/cyclonedx-python/"
+      },
+      {
+       "type": "website",
+       "url": "https://github.com/CycloneDX/cyclonedx-python/#readme"
+      }
+     ],
+     "group": "CycloneDX",
+     "licenses": [
+      {
+       "license": {
+        "acknowledgement": "declared",
+        "id": "Apache-2.0"
+       }
+      }
+     ],
+     "name": "cyclonedx-py",
+     "type": "application",
+     "version": "9.0.2"
+    },
+    {
+     "description": "Python library for CycloneDX",
+     "externalReferences": [
+      {
+       "type": "build-system",
+       "url": "https://github.com/CycloneDX/cyclonedx-python-lib/actions"
+      },
+      {
+       "type": "distribution",
+       "url": "https://pypi.org/project/cyclonedx-python-lib/"
+      },
+      {
+       "type": "documentation",
+       "url": "https://cyclonedx-python-library.readthedocs.io/"
+      },
+      {
+       "type": "issue-tracker",
+       "url": "https://github.com/CycloneDX/cyclonedx-python-lib/issues"
+      },
+      {
+       "type": "license",
+       "url": "https://github.com/CycloneDX/cyclonedx-python-lib/blob/main/LICENSE"
+      },
+      {
+       "type": "release-notes",
+       "url": "https://github.com/CycloneDX/cyclonedx-python-lib/blob/main/CHANGELOG.md"
+      },
+      {
+       "type": "vcs",
+       "url": "https://github.com/CycloneDX/cyclonedx-python-lib"
+      },
+      {
+       "type": "website",
+       "url": "https://github.com/CycloneDX/cyclonedx-python-lib/#readme"
+      }
+     ],
+     "group": "CycloneDX",
+     "licenses": [
+      {
+       "license": {
+        "acknowledgement": "declared",
+        "id": "Apache-2.0"
+       }
+      }
+     ],
+     "name": "cyclonedx-python-lib",
+     "type": "library",
+     "version": "11.14.0"
+    }
+   ]
+  }
+ },
+ "version": 1,
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.6"
+}

@@ -87,8 +87,9 @@ const addressPrompt = (apps: string[]): string => [`These apps report to Obzerve
 /** Apps whose packages we can't see, in plain words: without this a "No" would speak for them too. */
 function unseen(blind: BlindApp[]): string {
   const names = (why: BlindApp['why']) => { const xs = blind.filter((b) => b.why === why).map((b) => b.service); return xs.length ? (xs.length > 4 ? `${xs.slice(0, 3).join(', ')} and ${xs.length - 3} more apps` : list(xs)) : null; };
-  const otel = names('otel'), old = names('old-sdk'), wait = names('not-yet'), part = names('imports');
-  return [otel && `We can't see which packages ${otel} ${blind.filter((b) => b.why === 'otel').length > 1 ? 'use, because they report' : 'uses, because it reports'} over OpenTelemetry.`, old && `To check ${old}, update @obzerver/node there.`,
+  const otel = names('otel'), gone = blind.filter((b) => b.why === 'no-sbom'), old = names('old-sdk'), wait = names('not-yet'), part = names('imports');
+  return [otel && `We can't see which packages ${otel} ${blind.filter((b) => b.why === 'otel').length > 1 ? 'use, because they report' : 'uses, because it reports'} over OpenTelemetry. One step where you build ${blind.filter((b) => b.why === 'otel').length > 1 ? 'them' : 'it'} changes that.`,
+    gone.length && `${list(gone.slice(0, 3).map((b) => `${b.service} ${b.version}`))}${gone.length > 3 ? ` and ${gone.length - 3} more` : ''} ${gone.length > 1 ? 'are' : 'is'} live, and nobody sent us what is in ${gone.length > 1 ? 'them' : 'it'}.`, old && `To check ${old}, update @obzerver/node there.`,
     wait && `No package list from ${wait} yet.`, part && `We see only some of the packages in ${part}, because it runs an older Node.js.`].filter(Boolean).join(' ');
 }
 
@@ -97,7 +98,7 @@ export function simpleSecurity(db: Db, cfg: VulnConfig, w: { from: number; to: n
   const real = all.filter((a) => a.severity !== 'info'), quiet = all.length - real.length;
   const gotIn = real.some((a) => a.detail.gotIn), hit = gotIn || real.some((a) => a.detail.reached || a.detail.served?.length);
   const leaks = leakItems(secretGroups(db, { from: w.from, to: w.to, service: w.service, status: 'open' }), base);
-  const v = vulnerabilitiesView(db, cfg, { service: w.service, env: w.env, status: 'open' }, key);
+  const v = vulnerabilitiesView(db, cfg, { service: w.service, env: w.env, status: 'open' }, key, base);
   // Moderate and low ones wait in Advanced: here a "yes" has to mean something to do.
   const packages = v.packages.filter((p) => p.severity === 'critical' || p.severity === 'high');
   const checked = v.check.on && v.check.ok != null;
@@ -117,7 +118,7 @@ export function simpleSecurity(db: Db, cfg: VulnConfig, w: { from: number; to: n
       answer: packages.length ? `Yes, ${count(packages.length, 'package needs', 'packages need')} ${packages.some((p) => p.malicious) ? 'attention' : 'an update'}` : none ? 'We can\'t tell' : sure ? 'No' : checked ? 'Not in the apps we can check' : v.check.on ? 'Not checked yet' : 'Not checked',
       ...(v.check.on && v.check.error ? { note: `The last check didn't go through. ${v.check.error}. We keep trying.` }
         : v.check.on && !checked && !none ? { note: 'The first check runs a minute after your app reports what it uses.' }
-          : v.check.mode === 'off' ? { note: 'This check is turned off on this server.' } : missing ? { note: missing } : {}),
+          : v.check.mode === 'off' ? { note: 'This check is turned off on this server.' } : missing ? { note: missing, ...(v.upload && !packages.length ? { fixPrompt: v.upload.prompt } : {}) } : {}),
       items: packageItems(packages) },
   ];
   const n = answers.reduce((s, a) => s + a.items.length, 0);

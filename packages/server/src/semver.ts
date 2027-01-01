@@ -26,15 +26,15 @@ export const majorOf = (v: string): number => parseVersion(v)?.n[0] ?? 0;
 
 export interface RangeEvent { introduced?: string; fixed?: string; last_affected?: string }
 /** Is this version inside the range, and if so which version fixes it (null: none yet, or the advisory doesn't say)? */
-export function inRange(version: string, events: RangeEvent[]): { fixed: string | null } | null {
-  if (!parseVersion(version)) return null;
+export function inRange(version: string, events: RangeEvent[], compare = compareVersions, valid: (v: string) => boolean = (v) => !!parseVersion(v)): { fixed: string | null } | null {
+  if (!valid(version)) return null;
   const at = (e: RangeEvent) => e.introduced ?? e.fixed ?? e.last_affected ?? '0';
-  const sorted = [...events].sort((a, b) => compareVersions(at(a), at(b)) || (a.introduced ? -1 : 1));
+  const sorted = [...events].sort((a, b) => compare(at(a), at(b)) || (a.introduced ? -1 : 1));
   let inside = false;
   for (const e of sorted) {
-    if (e.introduced !== undefined) { if (e.introduced === '0' || compareVersions(version, e.introduced) >= 0) inside = true; else if (inside) return { fixed: null }; }
-    else if (e.fixed !== undefined) { if (inside && compareVersions(version, e.fixed) < 0) return { fixed: e.fixed }; inside = false; }
-    else if (e.last_affected !== undefined) { if (inside && compareVersions(version, e.last_affected) <= 0) return { fixed: null }; inside = false; }
+    if (e.introduced !== undefined) { if (e.introduced === '0' || compare(version, e.introduced) >= 0) inside = true; else if (inside) return { fixed: null }; }
+    else if (e.fixed !== undefined) { if (inside && compare(version, e.fixed) < 0) return { fixed: e.fixed }; inside = false; }
+    else if (e.last_affected !== undefined) { if (inside && compare(version, e.last_affected) <= 0) return { fixed: null }; inside = false; }
   }
   return inside ? { fixed: null } : null;
 }

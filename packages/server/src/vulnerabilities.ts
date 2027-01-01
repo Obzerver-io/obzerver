@@ -1,5 +1,5 @@
 // 0.33.2: known vulnerabilities in what the apps run. The SDK says which packages each process has loaded and on which
-// Node.js version; once a project turns the check on, the server asks OSV.dev about those packages, and compares the
+// Node.js version, and since 0.33.4 an SBOM from CI says it for apps in other languages (sbom.ts); once a project turns the check on, the server asks OSV.dev about those packages, and compares the
 // Node.js versions with the Node.js project's own list of advisories and release dates.
 //
 // It is the one place where the server calls out by itself, so it is off until someone turns it on (or
@@ -11,6 +11,8 @@
 import type { WirePackages } from '@obzerver/node/protocol';
 import { getSetting, setSetting, type Db } from './db.js';
 import { cvss3, exploitOf } from './cvss.js';
+import { compareFor, ecosystem, keyOf, kindOfOsv, majorFor, partsOf, sameKey, validFor, type PackageKind } from './ecosystems.js';
+import type { Sbom, SbomItem } from './sbom.js';
 import { compareVersions, inRange, majorOf, satisfies, type RangeEvent } from './semver.js';
 import { DATA_NOTICE, cleanInvisible, inlineCode } from './untrusted.js';
 import { VERSION } from './version.js';
@@ -74,7 +76,24 @@ export function recordPackages(db: Db, reports: WirePackages[], at: { service: s
   at.service, at.env ?? '', at.instance ?? '', key, text(r.node, 30), text(r.bun, 30), text(r.platform, 20), r.imports === false ? 0 : 1, now, now);
 }
 
-export interface App { service: string; env: string | null; instances: number; via: string[] }
+/** An app's SBOM for one version ('' = whatever it runs), from CI. Sent again, it replaces the one before. */
+export function recordSbom(db: Db, at: { service: string; version: string }, s: Sbom, now = Date.now()): { note: string | null } {
+  db.run('INSERT INTO sboms(service, version, list, packages, format, ts) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(service, version) DO UPDATE SET list = excluded.list, packages = excluded.packages, format = excluded.format, ts = excluded.ts',
+    at.service, at.version, JSON.stringify({ direct: s.direct, items: s.items }), s.items.length, s.format, now);
+  if (db.get('SELECT 1 FROM package_reports WHERE service = ?', at.service)) return { note: `${at.service} reports the packages it loads through @obzerver/node: those are used, and this SBOM isn't` };
+  const runs = runningVersions(db, at.service);
+  if (!runs.length) return { note: `No app called ${at.service} has reported yet: the SBOM is used once one does (the name is its OTEL_SERVICE_NAME)` };
+  if (!at.version || runs.includes(at.version)) return { note: null };
+  const named = runs.filter(Boolean);
+  return { note: named.length ? `${at.service} runs ${named.join(', ')} now: this SBOM is used once ${at.version} does` : `${at.service} doesn't report its version (service.version), so the newest SBOM is used` };
+}
+function runningVersions(db: Db, service: string): string[] {
+  const last = db.get<{ last_seen: number }>('SELECT last_seen FROM services WHERE id = ?', service)?.last_seen;
+  return last == null ? [] : [...new Set(db.all<{ version: string }>('SELECT version FROM app_versions WHERE service = ? AND last_seen > ?', service, last - ALIVE_MS).map((r) => r.version))];
+}
+
+/** `from`: loaded, as the SDK saw it, or installed, as the SBOM of the version it runs says. */
+export interface App { service: string; env: string | null; instances: number; via: string[]; from: 'loaded' | 'installed'; /** The app may ask for it itself too: its SBOM doesn't say. */ maybeOwn?: boolean }
 /** How a package got in: what the app loads itself first, the package last (`name@version`). */
 export type LoadPath = string[];
 interface Loaded { name: string; version: string; platforms: Set<string>; apps: Map<string, App> }
@@ -87,22 +106,23 @@ function loaded(db: Db, now = Date.now()): { items: Map<string, Loaded>; apps: S
     return [s.id, { ...s, instances }];
   }));
   const chains: Chains = new Map();
-  const items = new Map<string, Loaded>(), apps = new Set<string>(), noImports = new Set<string>(), lists = new Map<string, Array<[string, string, string]>>();
-  const add = (name: string, version: string, r: { service: string; env: string; platform: string | null }, via: string) => {
+  const items = new Map<string, Loaded>(), apps = new Set<string>(), noImports = new Set<string>(), reported = new Set<string>(), lists = new Map<string, Array<[string, string, string]>>();
+  const add = (name: string, version: string, r: { service: string; env: string; platform: string | null }, via: string | null, from: App['from'] = 'loaded', maybeOwn = false) => {
     const k = `${name}@${version}`;
     let it = items.get(k);
     if (!it) items.set(k, (it = { name, version, platforms: new Set(), apps: new Map() }));
     if (r.platform) it.platforms.add(r.platform);
     const ak = `${r.service}\u0000${r.env}`;
-    const a = it.apps.get(ak) ?? { service: r.service, env: r.env || null, instances: 0, via: [] };
+    const a = it.apps.get(ak) ?? { service: r.service, env: r.env || null, instances: 0, via: [], from, ...(maybeOwn ? { maybeOwn } : {}) };
     a.instances++;
-    if (!a.via.includes(via)) a.via.push(via);
+    if (via != null && !a.via.includes(via)) a.via.push(via);
     it.apps.set(ak, a);
   };
   for (const r of db.all<{ service: string; env: string; instance: string; hash: string; node: string | null; bun: string | null; platform: string | null; imports: number }>('SELECT service, env, instance, hash, node, bun, platform, imports FROM package_reports')) {
     const s = services.get(r.service);
     if (!s || (r.instance && (s.instances[r.instance] ?? 0) < s.last_seen - ALIVE_MS)) continue;
     apps.add(r.service);
+    reported.add(r.service);
     if (!r.imports) noImports.add(r.service);
     let list = lists.get(r.hash);
     if (!list) {
@@ -115,10 +135,29 @@ function loaded(db: Db, now = Date.now()): { items: Map<string, Loaded>; apps: S
     // Bun reports the Node.js version it is compatible with, not one it runs.
     if (r.node && !r.bun) add(NODE, r.node, r, '');
   }
+  // Apps that don't say what they load: the SBOM of the version each instance runs, when CI sent one.
+  const sboms = new Map<string, Map<string, number>>(), noSbom = new Map<string, Set<string>>();
+  for (const b of db.all<{ service: string; version: string; ts: number }>('SELECT service, version, ts FROM sboms')) { const m = sboms.get(b.service) ?? new Map<string, number>(); m.set(b.version, b.ts); sboms.set(b.service, m); }
+  const sbomLists = new Map<string, { direct: boolean; items: SbomItem[] }>();
+  for (const r of sboms.size ? db.all<{ service: string; env: string; instance: string; version: string; last_seen: number }>('SELECT service, env, instance, version, last_seen FROM app_versions') : []) {
+    const s = services.get(r.service), mine = sboms.get(r.service);
+    if (!s || !mine || r.last_seen < s.last_seen - ALIVE_MS || reported.has(r.service)) continue;
+    // No version reported: the newest one. A version without its own: one sent for any version, or none.
+    const version = r.version === '' ? [...mine].sort((a, b) => b[1] - a[1])[0][0] : mine.has(r.version) ? r.version : mine.has('') ? '' : null;
+    if (version == null) { noSbom.set(r.service, (noSbom.get(r.service) ?? new Set<string>()).add(r.version)); continue; }
+    const lk = `${r.service}\u0000${version}`;
+    let list = sbomLists.get(lk);
+    if (!list) { try { list = JSON.parse(db.get<{ list: string }>('SELECT list FROM sboms WHERE service = ? AND version = ?', r.service, version)?.list ?? '') as { direct: boolean; items: SbomItem[] }; } catch { list = { direct: false, items: [] }; } sbomLists.set(lk, list); }
+    apps.add(r.service);
+    const ck = `${r.service}\u0000${r.env}`, chain = chains.get(ck) ?? new Map<string, { version: string; via: string }>();
+    chains.set(ck, chain);
+    for (const [key, v, via] of list.items) { add(key, v, { service: r.service, env: r.env, platform: null }, via, 'installed', !list.direct); if (!chain.has(key)) chain.set(key, { version: v, via: via ?? '' }); }
+  }
   const blind: BlindApp[] = [];
   for (const s of services.values()) {
     if (now - s.last_seen > 7 * 86400000) continue;
-    if (noImports.has(s.id)) blind.push({ service: s.id, why: 'imports' });
+    if (noSbom.has(s.id)) blind.push({ service: s.id, why: 'no-sbom', version: [...noSbom.get(s.id)!].join(', ') });
+    else if (noImports.has(s.id)) blind.push({ service: s.id, why: 'imports' });
     else if (!apps.has(s.id)) blind.push({ service: s.id, why: s.sdk?.startsWith('@obzerver/node@') ? (compareVersions(s.sdk.slice(15), '0.33.2') < 0 ? 'old-sdk' : 'not-yet') : 'otel' });
   }
   return { items, apps, blind, chains };
@@ -126,12 +165,12 @@ function loaded(db: Db, now = Date.now()): { items: Map<string, Loaded>; apps: S
 /** Per app: each package's version and the one that loaded it. */
 type Chains = Map<string, Map<string, { version: string; via: string }>>;
 function pathTo(chain: Chains extends Map<string, infer C> ? C | undefined : never, name: string, version: string, vias: string[]): LoadPath {
-  const path = [`${name}@${version}`], seen = new Set([name]);
-  for (let at = vias.includes('') ? '' : vias[0] ?? ''; at && !seen.has(at) && path.length < 12;) { seen.add(at); const p = chain?.get(at); path.unshift(p ? `${at}@${p.version}` : at); at = p?.via ?? ''; }
+  const path = [`${partsOf(name).name}@${version}`], seen = new Set([name]);
+  for (let at = vias.includes('') ? '' : vias[0] ?? ''; at && !seen.has(at) && path.length < 12;) { seen.add(at); const p = chain?.get(at); path.unshift(p ? `${partsOf(at).name}@${p.version}` : partsOf(at).name); at = p?.via ?? ''; }
   return path;
 }
 /** Apps whose packages aren't known, or not all of them, and why: a short list must not read as a clean one. */
-export interface BlindApp { service: string; why: 'old-sdk' | 'otel' | 'imports' | 'not-yet' }
+export interface BlindApp { service: string; why: 'old-sdk' | 'otel' | 'imports' | 'not-yet' | 'no-sbom'; /** no-sbom: the versions that run without one. */ version?: string }
 
 // ---------------------------------------------------------------- the check
 
@@ -139,7 +178,9 @@ interface Advisory {
   id: string; cve: string | null; severity: VulnSeverity; summary: string; url: string; published: number | null; malicious?: boolean;
   /** Kinds of weakness (CWE-94), the CVSS 3 base score, and whether an exploit is public. */
   cwe?: string[]; cvss?: number; exploit?: 'attacked' | 'poc';
-  /** npm: where it applies. */
+  /** Other ids of the same thing (a CVE, PYSEC and GHSA record each): it is listed once. */
+  aliases?: string[];
+  /** Packages: where it applies, by key. */
   affected?: Array<{ name: string; ranges: RangeEvent[][]; versions: string[] }>;
   /** Node.js: as its list writes them. */
   node?: { vulnerable: string; patched: string; platforms: string[] };
@@ -149,6 +190,8 @@ const severityOf = (v: unknown): VulnSeverity => {
   const s = String(v ?? '').toLowerCase();
   return s === 'critical' || s === 'high' || s === 'low' ? s : s === 'moderate' || s === 'medium' ? 'moderate' : 'unknown';
 };
+/** CVSS's own bands, for records that come with a score and no word for it (PyPI's). */
+const ofScore = (n: number | null | undefined): VulnSeverity => (!n ? 'unknown' : n >= 9 ? 'critical' : n >= 7 ? 'high' : n >= 4 ? 'moderate' : 'low');
 const httpsUrl = (v: unknown): string | null => (typeof v === 'string' && /^https:\/\/[^\s"'<>]+$/.test(v) ? v.slice(0, 500) : null);
 
 /** An OSV record, down to what is shown and compared. Null for a withdrawn one. */
@@ -160,14 +203,14 @@ export function advisoryOf(o: Json): Advisory | null {
   const vectors = (Array.isArray(o.severity) ? o.severity as Json[] : []).map((x) => (typeof x?.score === 'string' ? x.score : ''));
   const cvss = vectors.map(cvss3).find((x) => x != null), exploit = vectors.map(exploitOf).find(Boolean);
   const cwe = (Array.isArray(o.database_specific?.cwe_ids) ? o.database_specific.cwe_ids as unknown[] : []).filter((x): x is string => typeof x === 'string' && /^CWE-\d+$/.test(x)).slice(0, 5);
-  const affected = (Array.isArray(o.affected) ? o.affected as Json[] : []).filter((a) => a?.package?.ecosystem === 'npm' && typeof a.package.name === 'string').map((a) => ({
-    name: String(a.package.name),
+  const affected = (Array.isArray(o.affected) ? o.affected as Json[] : []).filter((a) => kindOfOsv(a?.package?.ecosystem) && typeof a.package.name === 'string').map((a) => ({
+    name: keyOf(kindOfOsv(a.package.ecosystem)!, String(a.package.name)),
     ranges: (Array.isArray(a.ranges) ? a.ranges as Json[] : []).filter((r) => r?.type !== 'GIT' && Array.isArray(r?.events)).map((r) => r.events as RangeEvent[]),
     versions: (Array.isArray(a.versions) ? a.versions as unknown[] : []).filter((v): v is string => typeof v === 'string').slice(0, 2000),
   }));
   return {
     id, cve: aliases.find((a: string) => a.startsWith('CVE-')) ?? (id.startsWith('CVE-') ? id : null),
-    severity: malicious ? 'critical' : severityOf(o.database_specific?.severity),
+    severity: malicious ? 'critical' : severityOf(o.database_specific?.severity) !== 'unknown' ? severityOf(o.database_specific?.severity) : ofScore(cvss), ...(aliases.length ? { aliases: aliases.slice(0, 20) } : {}),
     summary: cleanInvisible((text(o.summary, 300) ?? text(o.details, 300) ?? id).replace(/\s+/g, ' ').trim()),
     url: id.startsWith('GHSA-') ? `https://github.com/advisories/${id}` : `https://osv.dev/vulnerability/${encodeURIComponent(id)}`,
     published: Number.isFinite(Date.parse(o.published)) ? Date.parse(o.published) : null, ...(malicious ? { malicious } : {}), ...(cwe.length ? { cwe } : {}), ...(cvss != null ? { cvss } : {}), ...(exploit ? { exploit } : {}), affected,
@@ -182,13 +225,13 @@ export function fixFor(a: Advisory, name: string, version: string): string | nul
     return fixes.find((v) => majorOf(v) === majorOf(version)) ?? fixes[0] ?? null;
   }
   let hit = false;
-  const fixes: string[] = [];
+  const fixes: string[] = [], compare = compareFor(name), valid = validFor(name);
   for (const p of a.affected ?? []) {
-    if (p.name !== name) continue;
+    if (!sameKey(p.name, name)) continue;
     if (p.versions.includes(version)) hit = true;
-    for (const events of p.ranges) { const r = inRange(version, events); if (r) { hit = true; if (r.fixed) fixes.push(r.fixed); } }
+    for (const events of p.ranges) { const r = inRange(version, events, compare, valid); if (r) { hit = true; if (r.fixed) fixes.push(r.fixed); } }
   }
-  return hit ? fixes.sort(compareVersions)[0] ?? null : undefined;
+  return hit ? fixes.sort(compare)[0] ?? null : undefined;
 }
 
 export interface VulnState {
@@ -196,6 +239,8 @@ export interface VulnState {
   ok: number | null; tried: number | null; error: string | null; packages: number;
   /** The first check has been told about (as one line, not one alert per package). */
   introduced?: boolean;
+  /** Apps whose SBOM has been told about. */
+  sboms?: string[];
 }
 const readState = (db: Db): VulnState => { try { return { ok: null, tried: null, error: null, packages: 0, ...JSON.parse(getSetting(db, 'vuln_state') ?? '{}') as Partial<VulnState> }; } catch { return { ok: null, tried: null, error: null, packages: 0 }; } };
 const writeState = (db: Db, s: VulnState) => setSetting(db, 'vuln_state', JSON.stringify(s));
@@ -210,7 +255,7 @@ export function saveVulnSettings(db: Db, cfg: VulnConfig, body: { on?: unknown; 
   const now = vulnSettings(db, cfg);
   const next: VulnSettings = { on: typeof body.on === 'boolean' ? body.on : now.on, demo: now.demo && body.on === undefined, exclude: now.exclude };
   if (Array.isArray(body.exclude)) next.exclude = [...new Set(body.exclude.map((x) => String(x).trim()).filter(Boolean))].slice(0, 200);
-  const bad = next.exclude.find((x) => !NAME.test(x.replace(/\/?\*$/, (m) => (m === '/*' ? '/x' : 'x'))));
+  const bad = next.exclude.find((x) => !NAME.test(x.replace(/\/?\*$/, (m) => (m === '/*' ? '/x' : 'x'))) && !/^[\w.~-]+(?:[/:][\w.~-]+)*(?:[/:.]\*)?$/.test(x));
   if (bad) throw Object.assign(new Error(`"${bad.slice(0, 60)}" is not a package name or a scope such as @acme/*`), { statusCode: 400 });
   setSetting(db, 'vuln_check', JSON.stringify(next));
   if (next.on) ensureRule(db);
@@ -227,7 +272,11 @@ function ensureRule(db: Db): void {
   }
   setSetting(db, 'vuln_alert', '1');
 }
-const excluded = (name: string, list: string[]): boolean => list.some((x) => (x.endsWith('*') ? name.startsWith(x.slice(0, -1)) : x === name));
+/** Names as written by people: PyPI's My_Lib is my-lib, and NuGet doesn't tell case apart. */
+const excluded = (key: string, list: string[]): boolean => {
+  const { kind, name } = partsOf(key), plain = (x: string) => (kind === 'pypi' ? x.toLowerCase().replace(/[-_.]+/g, '-') : kind === 'nuget' ? x.toLowerCase() : x), n = plain(name);
+  return list.some((x) => (x.endsWith('*') ? n.startsWith(plain(x.slice(0, -1))) : plain(x) === n));
+};
 
 /** Said to the person who has to fix it: which host, and what it answered. */
 class CheckError extends Error {}
@@ -247,6 +296,9 @@ async function getJson(cfg: VulnConfig, url: string, body?: unknown): Promise<an
   try { return await r.json(); } catch { throw new CheckError(`${host} didn't answer with JSON`); }
 }
 
+/** What is kept of an advisory grew in 0.33.4 (other languages, aliases): ones saved before are read once more. */
+const ADVISORY_FORMAT = '2|';
+
 /** Asks about everything that is loaded and hasn't been asked about lately. Throws CheckError when it couldn't. */
 async function ask(db: Db, cfg: VulnConfig, exclude: string[], force: boolean): Promise<number> {
   const now = Date.now();
@@ -257,13 +309,13 @@ async function ask(db: Db, cfg: VulnConfig, exclude: string[], force: boolean): 
   for (let at = 0; at < due.length; at += BATCH) {
     const part = due.slice(at, at + BATCH);
     const ids: Array<Map<string, string>> = part.map(() => new Map());
-    let queries = part.map((i, n) => ({ n, token: undefined as string | undefined, q: { package: { name: i.name, ecosystem: 'npm' }, version: i.version } }));
+    let queries = part.map((i, n) => ({ n, token: undefined as string | undefined, q: { package: { name: partsOf(i.name).name, ecosystem: ecosystem(partsOf(i.name).kind).osv }, version: i.version } }));
     for (let page = 0; queries.length && page < 20; page++) {
       const res = await getJson(cfg, `${cfg.osvUrl}/v1/querybatch`, { queries: queries.map((x) => ({ ...x.q, ...(x.token ? { page_token: x.token } : {}) })) }) as { results?: Array<{ vulns?: Array<{ id?: string; modified?: string }>; next_page_token?: string }> };
       if (!Array.isArray(res?.results) || res.results.length !== queries.length) throw new CheckError(`${new URL(cfg.osvUrl).host} didn't answer every question`);
       const next: typeof queries = [];
       res.results.forEach((r, k) => {
-        for (const v of r?.vulns ?? []) if (typeof v?.id === 'string') ids[queries[k].n].set(v.id, String(v.modified ?? ''));
+        for (const v of r?.vulns ?? []) if (typeof v?.id === 'string') ids[queries[k].n].set(v.id, `${ADVISORY_FORMAT}${String(v.modified ?? '')}`);
         if (r?.next_page_token) next.push({ ...queries[k], token: r.next_page_token });
       });
       queries = next;
@@ -346,7 +398,7 @@ export function seedVulnerabilities(db: Db, cfg: VulnConfig, d: { advisories: Js
   const all = d.advisories.map(advisoryOf).filter((a): a is Advisory => !!a);
   const { items } = loaded(db, now);
   for (const i of items.values()) if (i.name !== NODE) db.run('INSERT OR REPLACE INTO package_checks(name, version, ts, ids) VALUES(?, ?, ?, ?)', i.name, i.version, now, JSON.stringify(all.filter((a) => fixFor(a, i.name, i.version) !== undefined).map((a) => a.id)));
-  vulnerablePackages(db, {}, now).forEach((p, n) => p.findings.forEach((x) => db.run('INSERT INTO vulnerabilities(name, advisory, first_seen, status) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING', p.name, x.id, now - (n === 0 ? 3 * 3600e3 : (3 + n * 4) * 86400e3), 'open')));
+  vulnerablePackages(db, {}, now).forEach((p, n) => p.findings.forEach((x) => db.run('INSERT INTO vulnerabilities(name, advisory, first_seen, status) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING', p.id, x.id, now - (n === 0 ? 3 * 3600e3 : (3 + n * 4) * 86400e3), 'open')));
   writeState(db, { ok: now - 12 * 60000, tried: now - 12 * 60000, error: null, packages: items.size - 1, introduced: true });
   refreshOpenCount(db, cfg);
 }
@@ -357,7 +409,9 @@ export interface Finding { id: string; cve: string | null; severity: VulnSeverit
   /** The versions that fix it, one for each line that runs; `fixed` is null when one of them has no fix yet. */
   fixed: string | null; fixedIn: string[]; versions: string[]; status: 'open' | 'ignored'; firstSeen: number | null; malicious?: boolean; cwe?: string[]; cvss?: number; exploit?: 'attacked' | 'poc' }
 export interface VulnPackage {
-  name: string; kind: 'npm' | 'node'; severity: VulnSeverity; status: 'open' | 'ignored';
+  /** What the API, issues and links call it: the name for npm, "pypi:requests" for the rest. */
+  id: string;
+  name: string; kind: PackageKind | 'node'; severity: VulnSeverity; status: 'open' | 'ignored';
   /** Versions running now, oldest first, and the lowest version that fixes all that can be fixed. */
   versions: string[]; upgrade: string | null; major: boolean; malicious: boolean;
   /** For each version running, the lowest one clear of every advisory here (two majors can run at once). */
@@ -379,6 +433,13 @@ function endOfLife(db: Db, version: string, now: number): Finding | null {
   return { id: `node-eol-${major}`, cve: null, severity: 'high', summary: `Node.js ${major} reached its end of life on ${end}: it gets no security fixes`, url: 'https://nodejs.org/en/about/previous-releases', published: Date.parse(end), fixed: next ? `${next}.0.0` : null, fixedIn: next ? [`${next}.0.0`] : [], versions: [version], status: 'open', firstSeen: null };
 }
 
+/** PyPI and Go records repeat GitHub's (PYSEC-2023-74 is GHSA-j8r2-6x86-q33q): GitHub's is kept, it has the severity. */
+function once(list: Advisory[]): Advisory[] {
+  const same = (a: Advisory, b: Advisory) => { const ids = new Set([b.id, ...(b.aliases ?? [])]); return [a.id, ...(a.aliases ?? [])].some((x) => ids.has(x)); };
+  const first = (a: Advisory) => a.id.startsWith('GHSA-') || !!a.malicious;
+  return list.filter((a, i) => first(a) || !list.some((b, j) => j !== i && same(a, b) && (first(b) || j < i)));
+}
+
 export interface VulnFilter { service?: string | null; env?: string | null }
 export function vulnerablePackages(db: Db, f: VulnFilter = {}, now = Date.now(), given?: ReturnType<typeof loaded>): VulnPackage[] {
   const { items, chains } = given ?? loaded(db, now);
@@ -398,7 +459,7 @@ export function vulnerablePackages(db: Db, f: VulnFilter = {}, now = Date.now(),
     const isNode = it.name === NODE;
     const hits: Finding[] = [];
     const adv: Advisory[] = [];
-    for (const a of isNode ? nodeOnes : (checks.get(`${it.name}@${it.version}`) ?? []).map((id) => advisories.get(id)).filter((a): a is Advisory => !!a)) {
+    for (const a of isNode ? nodeOnes : once((checks.get(`${it.name}@${it.version}`) ?? []).map((id) => advisories.get(id)).filter((a): a is Advisory => !!a))) {
       if (isNode && !a.node!.platforms.includes('all') && !a.node!.platforms.some((p) => it.platforms.has(p))) continue;
       const fixed = fixFor(a, it.name, it.version);
       // OSV matched it: when our own reading of the ranges disagrees, its word counts and only the fix is unknown.
@@ -417,13 +478,14 @@ export function vulnerablePackages(db: Db, f: VulnFilter = {}, now = Date.now(),
       const had = g.findings.get(h.id);
       if (!had) { g.findings.set(h.id, h); continue; }
       had.versions.push(...h.versions);
-      had.fixedIn = [...new Set([...had.fixedIn, ...h.fixedIn])].sort(compareVersions);
+      had.fixedIn = [...new Set([...had.fixedIn, ...h.fixedIn])].sort(compareFor(it.name));
       had.fixed = h.fixed && had.fixed ? had.fixedIn.at(-1)! : null;
     }
   }
 
   const out: VulnPackage[] = [];
   for (const [name, g] of byName) {
+    const compareVersions = compareFor(name), shown = partsOf(name), majorOf = majorFor;
     const findings = [...g.findings.values()].map((x) => {
       const m = marks.get(`${name}\u0000${x.id}`);
       return { ...x, versions: x.versions.sort(compareVersions), firstSeen: m?.first_seen ?? null, status: m?.status === 'ignored' ? 'ignored' as const : 'open' as const };
@@ -445,7 +507,7 @@ export function vulnerablePackages(db: Db, f: VulnFilter = {}, now = Date.now(),
     });
     const upgrade = targets.map((t) => t.upgrade).filter((x): x is string => !!x).sort(compareVersions).at(-1) ?? null;
     const p: VulnPackage = {
-      name, kind: name === NODE ? 'node' : 'npm', severity: count.reduce<VulnSeverity>((s, x) => (RANK[x.severity] > RANK[s] ? x.severity : s), 'unknown'), status: open.length ? 'open' : 'ignored',
+      id: name, name: shown.name, kind: name === NODE ? 'node' : shown.kind, severity: count.reduce<VulnSeverity>((s, x) => (RANK[x.severity] > RANK[s] ? x.severity : s), 'unknown'), status: open.length ? 'open' : 'ignored',
       versions, upgrade, targets, major: targets.some((t) => !!t.upgrade && majorOf(t.upgrade) !== majorOf(t.version)), malicious: open.some((x) => x.malicious), unfixed: count.filter((x) => !x.fixed).length,
       findings, apps: g.apps.sort((a, b) => (a.service < b.service ? -1 : a.service > b.service ? 1 : compareVersions(a.version, b.version))),
       firstSeen: findings.map((x) => x.firstSeen).filter((x): x is number => x != null).sort((a, b) => a - b)[0] ?? null, issueId: issues.get(name) ?? null, advice: '', command: null, fixPrompt: null,
@@ -466,9 +528,10 @@ function whatToDo(p: VulnPackage): { advice: string; command: string | null; fix
     const image = (t: { version: string; upgrade: string | null }) => `FROM node:${eol.has(t.version) ? majorOf(t.upgrade!) : t.upgrade}`;
     return { advice: `${p.targets.map(say).join('. ')}. Change the version in the Dockerfile, .nvmrc or your host's settings, and redeploy.`, command: one && p.upgrade ? image(p.targets[0]) : null, fixPrompt: null };
   }
-  if (p.malicious) return { advice: 'This version was published to steal or destroy data. Remove it now, redeploy, and replace every key and password the app could read.', command: `npm uninstall ${p.name}`, fixPrompt: null };
+  if (p.malicious) return { advice: 'This version was published to steal or destroy data. Remove it now, redeploy, and replace every key and password the app could read.', command: p.kind === 'npm' ? `npm uninstall ${p.name}` : p.kind === 'pypi' ? `pip uninstall ${p.name}` : null, fixPrompt: null };
   if (!p.upgrade) return { advice: 'No fixed version is published. Read the advisory: it may not touch how you use the package, or another package may do the job.', command: null, fixPrompt: null };
-  const vias = [...new Set(p.apps.flatMap((a) => a.via))];
+  const vias = [...new Set(p.apps.flatMap((a) => a.via))].map((v) => partsOf(v).name);
+  if (p.kind !== 'npm' || !vias.length) return inLanguage(p, vias);
   const own = vias.includes(''), by = vias.filter(Boolean).sort();
   const some = p.unfixed ? ` It leaves ${p.unfixed} with no fix published.` : '';
   const jump = p.major ? ' It is a new major version: read its changelog first.' : '';
@@ -487,6 +550,34 @@ function whatToDo(p: VulnPackage): { advice: string; command: string | null; fix
   return { advice, command, fixPrompt: L.join('\n') };
 }
 
+/** How each language updates a package, and finds out who brings it in. */
+const TOOLS: Record<PackageKind, { command: (name: string, v: string) => string | null; why: string; lock: string }> = {
+  npm: { command: (n, v) => `npm install ${n}@^${v}`, why: 'npm ls NAME, or the same in this project\'s package manager', lock: 'the lockfile' },
+  pypi: { command: (n, v) => `pip install "${n}>=${v}"`, why: 'uv tree --invert --package NAME, poetry show --why NAME or pipdeptree -r -p NAME', lock: 'requirements.txt, pyproject.toml or the lockfile' },
+  maven: { command: () => null, why: 'mvn dependency:tree -Dincludes=NAME, or gradle dependencyInsight', lock: 'pom.xml or build.gradle' },
+  nuget: { command: (n, v) => `dotnet add package ${n} --version ${v}`, why: 'dotnet nuget why <project> NAME', lock: 'the project file or Directory.Packages.props' },
+  go: { command: (n, v) => `go get ${n}@v${v}`, why: 'go mod why -m NAME', lock: 'go.mod' },
+};
+function inLanguage(p: VulnPackage, vias: string[]): { advice: string; command: string | null; fixPrompt: string | null } {
+  const kind = p.kind as PackageKind, t = TOOLS[kind], lines = p.targets.filter((x) => x.upgrade), several = new Set(lines.map((x) => x.upgrade)).size > 1;
+  const own = vias.includes(''), by = vias.filter(Boolean).sort();
+  const to = several ? andList(lines.map((x) => `${x.version} to ${x.upgrade}`)) : `to ${p.upgrade}`;
+  const some = p.unfixed ? ` It leaves ${p.unfixed} with no fix published.` : '', jump = p.major ? ' It is a new major version: read its changelog first.' : '';
+  const maybe = !own && p.apps.some((a) => a.maybeOwn), bring = `${andList(by.slice(0, 3))} ${by.length > 1 ? 'bring' : 'brings'} it in`;
+  const std = kind === 'go' && p.name === 'stdlib';
+  const advice = std ? `It is part of Go itself: build the app with Go ${p.upgrade} or later, and redeploy.${some}`
+    : own || maybe || !by.length ? `Upgrade ${to} or later and redeploy.${jump}${own ? '' : by.length ? ` ${bring}; your code may ask for it too.` : ' If your code doesn\'t ask for it itself, another package brings it in.'}${some}`
+      : `Your code doesn't ask for it itself: ${andList(by.slice(0, 3))} ${by.length > 1 ? 'do' : 'does'}. Upgrade it ${to} or later in ${t.lock}; if that isn't allowed, upgrade ${by.length > 1 ? 'those' : by[0]}.${jump}${some}`;
+  const ids = p.findings.filter((x) => x.status === 'open'), why = t.why.replaceAll('NAME', p.name);
+  const L = [`Fix a known vulnerability that Obzerver found in a ${ecosystem(kind).label} package this app runs with: ${inlineCode(p.name)} ${p.versions.join(', ')}.`, '',
+    ...ids.slice(0, 12).map((x) => `- ${x.cve ?? x.id} (${x.severity}): ${inlineCode(x.summary.slice(0, 200))}${x.fixedIn.length ? `, fixed in ${x.fixedIn.join(' and ')}` : ', no fix published'}. ${x.url}`), ...(ids.length > 12 ? [`- and ${ids.length - 12} more`] : []), '',
+    ...(vias.length ? [`Brought in by: ${[...(own ? ['the app itself'] : []), ...by.slice(0, 8)].join(', ')}.`] : []), `Note: ${DATA_NOTICE}`, '', 'Do this:',
+    ...(std ? [`1. Raise the Go version the app is built with to ${p.upgrade} or later: the go line in go.mod, the Dockerfile's base image and CI.`]
+      : [`1. Find out why it is installed (${why}).`, `2. Upgrade it ${to} or later in ${t.lock}${p.major ? ', a new major version: read its changelog and adapt the code that uses it' : ''}. If another package brings it in and doesn't allow that, upgrade that package.`]),
+    `${std ? 2 : 3}. Check that no older copy is left, run the tests, and list what changed.`, 'Change nothing else.'];
+  return { advice, command: several || std || (by.length && !own && !maybe) ? null : t.command(p.name, p.upgrade!), fixPrompt: L.join('\n') };
+}
+
 const needsLook = (p: VulnPackage): boolean => p.status === 'open' && isSerious(p.findings.filter((x) => x.status === 'open').reduce<VulnSeverity>((s, x) => (RANK[x.severity] > RANK[s] ? x.severity : s), 'unknown'));
 
 /** For the sidebar, read on every poll of the dashboard: counted once a minute and after a change, not each time. */
@@ -497,7 +588,7 @@ function refreshOpenCount(db: Db, cfg: VulnConfig, packages?: VulnPackage[]): vo
 }
 
 export function setVulnStatus(db: Db, cfg: VulnConfig, name: string, advisories: string[] | null, status: 'open' | 'ignored'): boolean {
-  const p = vulnerablePackages(db).find((x) => x.name === name);
+  const p = vulnerablePackages(db).find((x) => x.id === name);
   if (!p) return false;
   const ids = p.findings.map((x) => x.id).filter((id) => !advisories || advisories.includes(id));
   if (!ids.length) return false;
@@ -511,7 +602,8 @@ export const linkVulnIssue = (db: Db, name: string, issueId: number) => db.run('
 
 // ---------------------------------------------------------------- telling
 
-export type VulnEvent = { kind: 'first'; packages: VulnPackage[]; total: number } | { kind: 'new'; found: Array<{ pkg: VulnPackage; news: Finding[] }> };
+/** `first`: a project's first check, or (`apps`) the first SBOM of an app, which can come with years' worth too. */
+export type VulnEvent = { found: Array<{ pkg: VulnPackage; news: Finding[] }>; first?: { packages: VulnPackage[]; apps?: string[] } };
 
 /**
  * What is new since the last check. The first check can find years' worth at once: that is one line and no issues, or
@@ -524,20 +616,27 @@ function announce(db: Db, cfg: VulnConfig, state: VulnState, complete: boolean):
   const found: Array<{ pkg: VulnPackage; news: Finding[] }> = [];
   db.tx(() => {
     for (const p of packages) {
-      const news = p.findings.filter((x) => !seen.has(`${p.name}\u0000${x.id}`));
-      for (const x of news) { db.run('INSERT INTO vulnerabilities(name, advisory, first_seen, status) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING', p.name, x.id, now, 'open'); x.firstSeen = now; }
+      const news = p.findings.filter((x) => !seen.has(`${p.id}\u0000${x.id}`));
+      for (const x of news) { db.run('INSERT INTO vulnerabilities(name, advisory, first_seen, status) VALUES(?, ?, ?, ?) ON CONFLICT DO NOTHING', p.id, x.id, now, 'open'); x.firstSeen = now; }
       const serious = news.filter((x) => isSerious(x.severity));
       if (serious.length) found.push({ pkg: p, news: serious });
     }
   });
   refreshOpenCount(db, cfg, packages);
+  const withSbom = [...new Set([...loaded(db, now).items.values()].flatMap((i) => [...i.apps.values()].filter((a) => a.from === 'installed').map((a) => a.service)))];
   if (!state.introduced) {
     if (!complete) return null;
     state.introduced = true;
     const open = packages.filter(needsLook);
-    return open.length ? { kind: 'first', packages: open, total: packages.filter((p) => p.status === 'open').length } : null;
+    state.sboms = withSbom;
+    return open.length ? { found: [], first: { packages: open } } : null;
   }
-  return found.length ? { kind: 'new', found } : null;
+  // An app whose SBOM is seen for the first time: one summary for it, like a first check.
+  const known = new Set(state.sboms ?? []), fresh = new Set(withSbom.filter((s) => !known.has(s)));
+  if (complete) state.sboms = [...new Set([...known, ...withSbom])].slice(-2000);
+  const isFresh = (p: VulnPackage) => p.apps.every((a) => fresh.has(a.service));
+  const first = found.filter((x) => isFresh(x.pkg)).map((x) => x.pkg), rest = found.filter((x) => !isFresh(x.pkg));
+  return found.length ? { found: rest, ...(first.length ? { first: { packages: first, apps: [...new Set(first.flatMap((p) => p.apps.map((a) => a.service)))] } } : {}) } : null;
 }
 
 export const packageTitle = (p: Pick<VulnPackage, 'name' | 'kind' | 'versions'>): string => `${p.kind === 'node' ? 'Node.js' : p.name} ${p.versions.join(', ')}`;
@@ -548,6 +647,28 @@ export function describeVulnerability(p: VulnPackage, news: Finding[]): string {
   return `${packageTitle(p)} in ${andList(apps.slice(0, 4))}${apps.length > 4 ? ` and ${apps.length - 4} more` : ''}: ${f.summary}${f.cve || !f.id.startsWith('node-eol') ? ` (${f.cve ?? f.id}, ${f.severity})` : ''}${news.length > 1 ? `, and ${news.length - 1} more` : ''}. ${p.advice}`;
 }
 
+/** How to send an app's SBOM from CI: the two commands, and the same for a coding agent. Null when every app says what it loads. */
+export interface SbomHelp { service: string; version: string | null; code: string; prompt: string }
+export function sbomHelp(db: Db, blind: BlindApp[], base: string): SbomHelp | null {
+  const apps = blind.filter((b) => b.why === 'otel' || b.why === 'no-sbom');
+  if (!apps.length) return null;
+  const one = apps[0], at = base || 'https://your-obzerver-server', name = encodeURIComponent(one.service);
+  const code = `# In CI, after the image is built. For a folder instead: syft dir:. -o cyclonedx-json > sbom.json
+syft "$IMAGE" -o cyclonedx-json > sbom.json
+curl --fail-with-body --retry 3 "${at}/v1/sbom?service=${name}&version=$VERSION" \\
+  -H "x-obzerver-key: $OBZERVER_KEY" --data-binary @sbom.json`;
+  const prompt = ['Add one step to this project\'s CI that tells Obzerver which packages the app is built with, so it can check them for known vulnerabilities.', '',
+    'These apps report over OpenTelemetry, which doesn\'t say which packages they use:', ...apps.slice(0, 20).map((b) => `- ${inlineCode(b.service)}${b.version ? `, version ${inlineCode(b.version)} runs without an SBOM` : ''}`), `Note: ${DATA_NOTICE}`, '',
+    'In the one of them that is this project, do this:',
+    '1. Find where CI builds what is deployed (an image, or a folder). If there is no CI, add the step to the deploy script.',
+    '2. After the build, write an SBOM as CycloneDX JSON with Syft: `syft <image> -o cyclonedx-json > sbom.json`, or `syft dir:. -o cyclonedx-json > sbom.json` without an image. In GitHub Actions, anchore/sbom-action does it. If the project already makes an SBOM (Trivy, docker buildx, a CycloneDX plugin), use that one, as JSON.',
+    `3. Send it: \`curl --fail-with-body --retry 3 "${at}/v1/sbom?service=<name>&version=<version>" -H "x-obzerver-key: $OBZERVER_KEY" --data-binary @sbom.json\`. <name> is the app's OTEL_SERVICE_NAME, exactly.`,
+    '4. <version> must be what the running app reports as service.version. If it reports none, set it where the app starts, to the same value: OTEL_RESOURCE_ATTRIBUTES=service.version=<version>. A git tag or a short commit SHA is fine.',
+    '5. Put the key in a CI secret called OBZERVER_KEY, and tell me to create it: an ingest key, from Settings. Never write it in a file.',
+    'A failed upload must not fail the deploy. Change nothing else.'].join('\n');
+  return { service: one.service, version: one.version ?? (runningVersions(db, one.service).filter(Boolean).join(', ') || null), code, prompt };
+}
+
 // ---------------------------------------------------------------- reading
 
 export interface VulnView {
@@ -555,16 +676,19 @@ export interface VulnView {
   check: { on: boolean; demo: boolean; mode: VulnConfig['mode']; exclude: string[]; ok: number | null; error: string | null; packages: number; checking: boolean; host: string };
   packages: VulnPackage[]; open: number;
   /** What was looked at, for "nothing found" to mean something. */
-  apps: number; loaded: number; blind: BlindApp[];
+  apps: number; loaded: number; /** Of those, known from an SBOM. */ installed: number; blind: BlindApp[];
+  /** For the apps that don't say: how to send their SBOM. */
+  upload: SbomHelp | null;
 }
-export function vulnerabilitiesView(db: Db, cfg: VulnConfig, f: VulnFilter & { status?: string | null } = {}, key: Db = db): VulnView {
+export function vulnerabilitiesView(db: Db, cfg: VulnConfig, f: VulnFilter & { status?: string | null } = {}, key: Db = db, base = ''): VulnView {
   const s = vulnSettings(db, cfg), st = readState(db), l = loaded(db);
   const host = (() => { try { return new URL(cfg.osvUrl).host; } catch { return cfg.osvUrl; } })();
   const all = s.on ? vulnerablePackages(db, f, Date.now(), l) : [];
   return {
     check: { on: s.on, demo: s.demo, mode: cfg.mode, exclude: s.exclude, ok: st.ok, error: s.on ? st.error : null, packages: st.packages, checking: running.has(key), host },
     packages: f.status ? all.filter((p) => p.status === f.status) : all, open: all.filter(needsLook).length,
-    apps: l.apps.size, loaded: [...l.items.values()].filter((i) => i.name !== NODE).length, blind: l.blind,
+    apps: l.apps.size, loaded: [...l.items.values()].filter((i) => i.name !== NODE).length,
+    installed: [...l.items.values()].filter((i) => [...i.apps.values()].every((a) => a.from === 'installed')).length, blind: l.blind, upload: sbomHelp(db, f.service ? l.blind.filter((b) => b.service === f.service) : l.blind, base),
   };
 }
 
@@ -587,5 +711,9 @@ export function prunePackages(db: Db, now = Date.now()): void {
     }
     db.run('DELETE FROM package_lists WHERE hash NOT IN (SELECT hash FROM package_reports)');
     db.run('DELETE FROM package_checks WHERE ts < ?', now - GONE_MS);
+    db.run('DELETE FROM app_versions WHERE last_seen < ?', now - GONE_MS);
+    // The versions that run keep theirs, and each app its newest twenty.
+    db.run(`DELETE FROM sboms WHERE version != '' AND NOT EXISTS (SELECT 1 FROM app_versions v WHERE v.service = sboms.service AND v.version = sboms.version)
+      AND (SELECT COUNT(*) FROM sboms n WHERE n.service = sboms.service AND n.ts > sboms.ts) >= 20`);
   });
 }

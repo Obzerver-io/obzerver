@@ -1,0 +1,36 @@
+{
+ "id": "GHSA-h75v-3vvj-5mfj",
+ "modified": "2026-01-01T00:00:00Z",
+ "aliases": [
+  "CVE-2024-34064"
+ ],
+ "summary": "Jinja vulnerable to HTML attribute injection when passing user input as keys to xmlattr filter",
+ "published": "2024-05-06T14:20:59Z",
+ "affected": [
+  {
+   "package": {
+    "ecosystem": "PyPI",
+    "name": "jinja2"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "3.1.4"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "database_specific": {
+  "severity": "MODERATE",
+  "cwe_ids": [
+   "CWE-79"
+  ]
+ }
+}

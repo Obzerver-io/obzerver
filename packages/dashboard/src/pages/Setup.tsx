@@ -43,6 +43,11 @@ function recipe(lang: Lang, fw: string, key: string, endpoint: string): Recipe {
   const otel = `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=x-obzerver-key=${key}\nOTEL_SERVICE_NAME=my-api\nOTEL_RESOURCE_ATTRIBUTES=service.version=1.0.0,deployment.environment.name=production`;
   const env: Step = { title: 'Environment', code: lang === 'node' || (lang === 'nextjs' && fw !== 'vercel') ? obz : otel };
   const otelTraced = <>Requests (by route), outbound calls, database queries, errors with their stack traces, and logs, from the official OpenTelemetry instrumentation. Your own counters and histograms become custom metrics.</>;
+  // 0.33.4: OpenTelemetry doesn't say which packages an app uses; its build can.
+  const sbom: Step = { title: 'Known vulnerabilities (optional, in CI)', code: `# After the build, for each version you deploy. $VERSION = service.version above.
+syft "$IMAGE" -o cyclonedx-json > sbom.json     # without an image: syft dir:. -o cyclonedx-json
+curl --fail-with-body "${endpoint}/v1/sbom?service=my-api&version=$VERSION" \\
+  -H "x-obzerver-key: $OBZERVER_KEY" --data-binary @sbom.json` };
   const readme = { href: `${DOCS}/README.md#any-language-opentelemetry`, label: 'OpenTelemetry guide' };
   if (lang === 'node') {
     const traced = <>Every HTTP request (route templates, middleware and handler timings), thrown and {m('next(err)')} errors with source lines, console/pino logs, {m('pg')}, {m('mysql2')}, {m('mssql')}/{m('tedious')}, {m('ioredis')}, MongoDB, Prisma, tRPC procedures by name, BullMQ workers, {m('node-cron')} jobs, outbound {m('http')}/{m('fetch')} with {m('traceparent')} propagation, CPU/memory/event loop/GC, and every method of classes in {m('*.service.ts')} / {m('*.repository.ts')} files. Add other classes with {m('instrument(MyClass)')}, background functions with {m("job('name', fn)")}, and business numbers with {m('metrics.counter()')}.</>;
@@ -82,7 +87,7 @@ app.listen(3000);` }] };
     const run = fw === 'flask' ? 'opentelemetry-instrument flask run' : fw === 'django' ? '# Django: --noreload, so the instrumented process is the one serving\nDJANGO_SETTINGS_MODULE=mysite.settings opentelemetry-instrument python manage.py runserver --noreload' : 'opentelemetry-instrument uvicorn main:app';
     return { tested: fw === 'fastapi', traced: otelTraced, guide: readme, steps: [
       { title: 'Install', code: 'pip install opentelemetry-distro opentelemetry-exporter-otlp\nopentelemetry-bootstrap -a install   # adds the instrumentation for the libraries you use' },
-      env, { title: 'Run (no code changes)', code: `export OTEL_SEMCONV_STABILITY_OPT_IN=http   # sends the visitor's address, so password guessing can be seen\n${run}` },
+      env, { title: 'Run (no code changes)', code: `export OTEL_SEMCONV_STABILITY_OPT_IN=http   # sends the visitor's address, so password guessing can be seen\n${run}` }, sbom,
     ] };
   }
   if (lang === 'dotnet') {
@@ -97,13 +102,13 @@ dotnet add package OpenTelemetry.Instrumentation.SqlClient` },
     .WithTracing(t => t.AddAspNetCoreInstrumentation().AddHttpClientInstrumentation()
         .AddSqlClientInstrumentation().AddOtlpExporter())
     .WithMetrics(m => m.AddMeter("System.Runtime").AddOtlpExporter());
-builder.Logging.AddOpenTelemetry(l => { l.IncludeFormattedMessage = true; l.AddOtlpExporter(); });` },
+builder.Logging.AddOpenTelemetry(l => { l.IncludeFormattedMessage = true; l.AddOtlpExporter(); });` }, sbom,
     ] };
   }
   if (lang === 'java') {
     return { tested: false, traced: otelTraced, guide: readme, steps: [
       { title: 'Download the agent', code: 'curl -LO https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/latest/download/opentelemetry-javaagent.jar' },
-      env, { title: 'Run (no code changes)', code: 'java -javaagent:./opentelemetry-javaagent.jar -jar app.jar' },
+      env, { title: 'Run (no code changes)', code: 'java -javaagent:./opentelemetry-javaagent.jar -jar app.jar' }, sbom,
     ] };
   }
   if (lang === 'go') {
@@ -118,7 +123,7 @@ defer tp.Shutdown(ctx)
 otel.SetTracerProvider(tp)
 otel.SetTextMapPropagator(propagation.TraceContext{})
 
-http.ListenAndServe(":8080", otelhttp.NewHandler(mux, "server"))` },
+http.ListenAndServe(":8080", otelhttp.NewHandler(mux, "server"))` }, sbom,
     ] };
   }
   if (lang === 'nextjs' && fw !== 'vercel') {

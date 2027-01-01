@@ -44,7 +44,7 @@ type Tab = 'overview' | 'secrets' | 'vulnerabilities';
 const SUB: Record<Tab, string> = {
   overview: 'Attacks seen in the traffic your apps already report. Obzerver doesn\'t block anything: it shows who, what they tried, and whether it worked.',
   secrets: 'Passwords, tokens, keys and card numbers your code wrote to logs, errors or LLM prompts. Redacted before storage; each row is a place to fix.',
-  vulnerabilities: 'Packages your running apps have loaded that have a known vulnerability, and the version that fixes each one.',
+  vulnerabilities: 'Packages your running apps use that have a known vulnerability, and the version that fixes each one.',
 };
 
 /** 0.33.1: everything about security in one place. Overview: attacks in the traffic. Secret leaks: secrets the apps write. Vulnerabilities (0.33.2): packages to upgrade. */

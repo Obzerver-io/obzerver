@@ -1,0 +1,36 @@
+{
+ "id": "GHSA-cpwx-vrp4-4pq7",
+ "modified": "2026-01-01T00:00:00Z",
+ "aliases": [
+  "CVE-2025-27516"
+ ],
+ "summary": "Jinja2 vulnerable to sandbox breakout through attr filter selecting format method",
+ "published": "2025-03-05T20:40:14Z",
+ "affected": [
+  {
+   "package": {
+    "ecosystem": "PyPI",
+    "name": "jinja2"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "3.1.6"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "database_specific": {
+  "severity": "MODERATE",
+  "cwe_ids": [
+   "CWE-1336"
+  ]
+ }
+}

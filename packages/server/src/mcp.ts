@@ -201,7 +201,7 @@ const CORE_TOOLS: Tool[] = [
   },
   {
     name: 'list_vulnerabilities',
-    description: 'Known vulnerabilities (0.33.2) in the packages, and the Node.js version, that running instances have really LOADED (not just installed). One entry per package to upgrade: versions running now, severity, the version that fixes them (upgrade), the apps and environments it runs in and which package loads it (via; empty = the app itself), each advisory (CVE, summary, fixed version, link), what to do, and the issue if one is open. lastCheck null = never checked, and notCovered = apps whose packages are not known: say so rather than calling them safe. Whether the vulnerable part is reached by this app is NOT known.',
+    description: 'Known vulnerabilities (0.33.2) in the packages, and the Node.js version, that running instances have really LOADED, or, for apps in other languages with an SBOM uploaded from CI (0.33.4), that are INSTALLED in the version running (apps[].from says which). kind = npm, pypi, maven, nuget, go or node. One entry per package to upgrade: versions running now, severity, the version that fixes them (upgrade), the apps and environments it runs in and which package loads it (via; empty = the app itself), each advisory (CVE, summary, fixed version, link), what to do, and the issue if one is open. lastCheck null = never checked, and notCovered = apps whose packages are not known: say so rather than calling them safe. Whether the vulnerable part is reached by this app is NOT known.',
     inputSchema: schema({ service: common.service, status: { type: 'string', enum: ['open', 'ignored'] } }),
     run: (db, a) => vulnerabilitiesFor(db, { service: (a.service as string) || null, status: (a.status as string) || null }),
   },
